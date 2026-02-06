@@ -1,0 +1,171 @@
+import { useState, useEffect, useMemo } from 'react';
+import { Radio, Users } from 'lucide-react';
+import Navbar from '@/components/layout/Navbar';
+import ChannelCard from '@/components/ui/channel-card';
+import { ChannelCardSkeleton } from '@/components/ui/custom-skeleton';
+import PlayerModal from '@/components/ui/player-modal';
+import CreateRoomModal from '@/components/watch-party/CreateRoomModal';
+import { getLiveChannels, type Channel, type LiveChannels } from '@/lib/api';
+import { WatchRoom } from '@/lib/watch-party';
+
+export default function LiveTV() {
+  const [liveData, setLiveData] = useState<LiveChannels | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [selectedChannel, setSelectedChannel] = useState<Channel | null>(null);
+  const [showWatchPartyModal, setShowWatchPartyModal] = useState(false);
+  const [activeWatchRoom, setActiveWatchRoom] = useState<WatchRoom | null>(null);
+
+  useEffect(() => {
+    async function fetchChannels() {
+      try {
+        const data = await getLiveChannels();
+        setLiveData(data);
+      } catch (error) {
+        console.error('Error fetching channels:', error);
+      } finally {
+        setIsLoading(false);
+      }
+    }
+
+    fetchChannels();
+  }, []);
+
+  const categories = useMemo(() => {
+    if (!liveData) return [];
+    return [
+      { id: 'all', label: 'Toutes', count: liveData.total },
+      ...Object.entries(liveData.categories).map(([name, channels]) => ({
+        id: name,
+        label: name,
+        count: channels.length,
+      })),
+    ];
+  }, [liveData]);
+
+  const displayedChannels = useMemo(() => {
+    if (!liveData) return [];
+    if (selectedCategory === 'all') return liveData.all_channels;
+    return liveData.categories[selectedCategory] || [];
+  }, [liveData, selectedCategory]);
+
+  const handleChannelClick = (channel: Channel) => {
+    setSelectedChannel(channel);
+  };
+
+  // If watch party is active, show the player directly
+  if (activeWatchRoom && selectedChannel) {
+    const WatchPartyPlayer = require('@/components/watch-party/WatchPartyPlayer').default;
+    return (
+      <WatchPartyPlayer
+        room={activeWatchRoom}
+        streamUrl={activeWatchRoom.media_url}
+        onClose={() => {
+          setActiveWatchRoom(null);
+          setSelectedChannel(null);
+          setShowWatchPartyModal(false);
+        }}
+        streamingOptions={[
+          {
+            url: selectedChannel.player_url,
+            player: 'Live',
+            version: selectedChannel.category,
+          },
+        ]}
+      />
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-background">
+      <Navbar />
+
+      <div className="container mx-auto px-4 pt-24 pb-16 md:px-8">
+        {/* Header */}
+        <div className="mb-8 flex items-center gap-4">
+          <div className="live-badge">
+            <span className="live-dot" />
+            <span>EN DIRECT</span>
+          </div>
+          <h1 className="text-3xl font-bold md:text-4xl">Cha&icirc;nes TV</h1>
+        </div>
+
+        {/* Category Filters */}
+        <div className="mb-8 flex flex-wrap gap-2">
+          {isLoading
+            ? Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className="skeleton h-10 w-24 rounded-xl" />
+            ))
+            : categories.map((category) => (
+              <button
+                key={category.id}
+                onClick={() => setSelectedCategory(category.id)}
+                className={`filter-button ${selectedCategory === category.id ? 'active' : ''}`}
+              >
+                {category.label}
+                <span className="ml-2 rounded-full bg-glass-hover px-2 py-0.5 text-xs">
+                  {category.count}
+                </span>
+              </button>
+            ))}
+        </div>
+
+        {/* Channels Grid */}
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+          {isLoading
+            ? Array.from({ length: 18 }).map((_, i) => <ChannelCardSkeleton key={i} />)
+            : displayedChannels.map((channel, index) => (
+              <div
+                key={channel.newsid}
+                className="animate-fade-in-up"
+                style={{ animationDelay: `${(index % 12) * 0.05}s` }}
+              >
+                <ChannelCard channel={channel} onClick={handleChannelClick} />
+              </div>
+            ))}
+        </div>
+
+        {/* No Results */}
+        {!isLoading && displayedChannels.length === 0 && (
+          <div className="py-20 text-center">
+            <Radio className="mx-auto mb-4 h-16 w-16 text-muted-foreground" />
+            <p className="text-lg text-muted-foreground">Aucune cha&icirc;ne dans cette cat&eacute;gorie</p>
+          </div>
+        )}
+      </div>
+
+      {/* Player Modal */}
+      {selectedChannel && (
+        <PlayerModal
+          isOpen={!!selectedChannel}
+          onClose={() => setSelectedChannel(null)}
+          title={selectedChannel.name}
+          streamingOptions={[
+            {
+              url: selectedChannel.player_url,
+              player: 'Live',
+              version: selectedChannel.category,
+            },
+          ]}
+          onWatchParty={() => setShowWatchPartyModal(true)}
+        />
+      )}
+
+      {/* Watch Party Modal for Live */}
+      {selectedChannel && (
+        <CreateRoomModal
+          isOpen={showWatchPartyModal}
+          onClose={() => setShowWatchPartyModal(false)}
+          onRoomCreated={(room) => {
+            setShowWatchPartyModal(false);
+            setActiveWatchRoom(room);
+          }}
+          mediaTitle={selectedChannel.name}
+          mediaUrl={selectedChannel.player_url}
+          mediaType="live"
+          coverUrl={selectedChannel.logo}
+        />
+      )}
+    </div>
+  );
+}
