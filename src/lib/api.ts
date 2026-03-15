@@ -4,8 +4,7 @@ import { security } from './security';
 const API_BASE_URL = 'https://netfly-api.onrender.com';
 const API_KEY = 'netfly$404#581919';
 
-// Cache persistant avec localStorage
-const CACHE_KEY = 'netfly_api_cache_v3';
+const CACHE_KEY = 'netfly_api_cache_v4';
 const CACHE_TTL = {
   movies: 5 * 60 * 1000,
   series: 5 * 60 * 1000,
@@ -26,8 +25,8 @@ function getStorageCache(): Map<string, CacheEntry> {
       const parsed = JSON.parse(stored);
       return new Map(Object.entries(parsed));
     }
-  } catch (e) {
-    console.warn('Failed to load cache from localStorage:', e);
+  } catch {
+    // ignore
   }
   return new Map();
 }
@@ -39,12 +38,11 @@ function saveStorageCache(cache: Map<string, CacheEntry>) {
       obj[key] = value;
     });
     localStorage.setItem(CACHE_KEY, JSON.stringify(obj));
-  } catch (e) {
-    console.warn('Failed to save cache to localStorage:', e);
+  } catch {
+    // ignore
   }
 }
 
-// Nettoyer les entrées expirées périodiquement
 function cleanExpiredCache(cache: Map<string, CacheEntry>, maxTTL: number) {
   const now = Date.now();
   let hasChanges = false;
@@ -59,10 +57,8 @@ function cleanExpiredCache(cache: Map<string, CacheEntry>, maxTTL: number) {
   }
 }
 
-// Cache mémoire initialisé depuis localStorage
 let memoryCache = getStorageCache();
 
-// Nettoyer le cache au démarrage (entrées > 1 heure)
 cleanExpiredCache(memoryCache, 60 * 60 * 1000);
 
 async function cachedFetch<T>(url: string, ttl: number): Promise<T> {
@@ -71,26 +67,9 @@ async function cachedFetch<T>(url: string, ttl: number): Promise<T> {
     return cached.data as T;
   }
 
-  // Use Proxy to hide the URL in network tab
-  // REVERTED TEMPORARILY: Proxy causing issues in dev/deployment. Back to direct.
-  const useProxy = false;
-
-  let response;
-
-  if (useProxy && url.includes(API_BASE_URL)) {
-    // Proxy call
-    response = await fetch('/api/proxy', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ target: url }),
-    });
-  } else {
-    // Direct call (fallback or non-API)
-    console.log('Fetching Direct:', url);
-    response = await fetch(url, {
-      headers: { 'X-API-Key': API_KEY },
-    });
-  }
+  const response = await fetch(url, {
+    headers: { 'X-API-Key': API_KEY },
+  });
 
   if (!response.ok) {
     throw new Error(`API Error: ${response.status}`);
@@ -103,13 +82,11 @@ async function cachedFetch<T>(url: string, ttl: number): Promise<T> {
   return fixedData;
 }
 
-// Fonction pour vider le cache si besoin
 export function clearApiCache() {
   memoryCache = new Map();
   localStorage.removeItem(CACHE_KEY);
 }
 
-// Types
 export interface Movie {
   id: string;
   title: string;
@@ -222,9 +199,7 @@ export interface SearchResult {
   season_number?: number;
 }
 
-// API Functions
 export async function searchMovies(query: string, limit = 100) {
-  // Clean query: remove "- saison X", "- episode X", etc.
   const cleanQuery = query
     .replace(/-\s*saison\s*\d+/gi, '')
     .replace(/-\s*episode\s*\d+/gi, '')
@@ -238,7 +213,6 @@ export async function searchMovies(query: string, limit = 100) {
 }
 
 export async function searchSeries(query: string, limit = 100) {
-  // Clean query: remove "- saison X", "- episode X", etc.
   const cleanQuery = query
     .replace(/-\s*saison\s*\d+/gi, '')
     .replace(/-\s*episode\s*\d+/gi, '')
@@ -286,15 +260,14 @@ export async function getLiveChannels() {
   );
 }
 
-// Local Storage helpers
 export interface WatchingItem {
   type: 'movie' | 'series';
   url: string;
   title: string;
   cover: string;
-  progress: number; // Percentage 0-100
-  currentTime?: number; // Seconds watched
-  duration?: number; // Total duration in seconds
+  progress: number;
+  currentTime?: number;
+  duration?: number;
   lastWatched: number;
   episodeInfo?: string;
 }
@@ -311,7 +284,6 @@ export function saveProgress(item: Omit<WatchingItem, 'lastWatched'>) {
   const continueWatching = getContinueWatching();
   const existing = continueWatching.findIndex((i) => i.url === item.url);
 
-  // Calculate progress if we have currentTime and duration
   let progress = item.progress;
   if (item.currentTime && item.duration && item.duration > 0) {
     progress = Math.min(100, Math.round((item.currentTime / item.duration) * 100));
@@ -328,7 +300,6 @@ export function saveProgress(item: Omit<WatchingItem, 'lastWatched'>) {
   localStorage.setItem('continueWatching', JSON.stringify(continueWatching.slice(0, 20)));
 }
 
-// Update progress with currentTime tracking
 export function updateWatchProgress(url: string, currentTime: number, duration: number) {
   const continueWatching = getContinueWatching();
   const existing = continueWatching.findIndex((i) => i.url === url);
@@ -346,7 +317,6 @@ export function updateWatchProgress(url: string, currentTime: number, duration: 
   }
 }
 
-// Remove from continue watching (e.g., when finished)
 export function removeFromContinueWatching(url: string) {
   const continueWatching = getContinueWatching().filter((i) => i.url !== url);
   localStorage.setItem('continueWatching', JSON.stringify(continueWatching));
