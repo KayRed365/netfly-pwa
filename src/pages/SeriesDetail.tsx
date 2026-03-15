@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useSearchParams, Link, useLocation } from 'react-router-dom';
+import { useSearchParams, Link } from 'react-router-dom';
 import {
   Play,
   Plus,
@@ -28,7 +28,7 @@ import {
 } from '@/lib/api';
 import { normalizeRating } from '@/lib/ratings';
 import { WatchRoom } from '@/lib/watch-party';
-import { getUserVote, toggleLike } from '@/lib/votes';
+import { getUserVote } from '@/lib/votes';
 
 function getYoutubeEmbedUrl(url: string) {
   if (!url) return '';
@@ -50,12 +50,10 @@ type TabType = 'overview' | 'episodes' | 'cast' | 'videos';
 
 export default function SeriesDetail() {
   const [searchParams] = useSearchParams();
-  const location = useLocation();
   const seriesName = searchParams.get('name') || '';
 
-  const initialData = location.state?.initialData as SeriesDetails | null;
-  const [series, setSeries] = useState<SeriesDetails | null>(initialData || null);
-  const [isLoading, setIsLoading] = useState(!initialData);
+  const [series, setSeries] = useState<SeriesDetails | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
   const [isFav, setIsFav] = useState(false);
   const [selectedSeason, setSelectedSeason] = useState(0);
   const [activeTab, setActiveTab] = useState<TabType>('episodes');
@@ -70,8 +68,6 @@ export default function SeriesDetail() {
   const [showAllCast, setShowAllCast] = useState(false);
   const [showWatchPartyModal, setShowWatchPartyModal] = useState(false);
   const [activeWatchRoom, setActiveWatchRoom] = useState<WatchRoom | null>(null);
-  const [userVote, setUserVote] = useState<'like' | 'dislike' | null>(null);
-  const [likesCount, setLikesCount] = useState(0);
   const [watchPartyEpisode, setWatchPartyEpisode] = useState<{
     title: string;
     url: string;
@@ -81,20 +77,15 @@ export default function SeriesDetail() {
   useEffect(() => {
     async function fetchSeries() {
       if (!seriesName) return;
-
-      if (!series) setIsLoading(true);
-
+      setIsLoading(true);
       try {
         const cleanName = seriesName.replace(/\s*-\s*Saison\s*\d+/i, '').trim();
-        console.log('Fetching series:', cleanName);
-
         const data = await getSeriesDetails(cleanName);
         setSeries(data);
         setIsFav(isFavorite(seriesName));
-        setUserVote(getUserVote(seriesName));
-        setLikesCount(0); // Series don't have likes from API yet
-      } catch (error) {
-        console.error('Error fetching series:', error);
+        getUserVote(seriesName);
+      } catch {
+        // ignore
       } finally {
         setIsLoading(false);
       }
@@ -126,7 +117,6 @@ export default function SeriesDetail() {
       try {
         await navigator.share(shareData);
       } catch (err) {
-        // User cancelled share
         if ((err as Error).name !== 'AbortError') {
           copyToClipboard();
         }
@@ -140,7 +130,6 @@ export default function SeriesDetail() {
     try {
       await navigator.clipboard.writeText(window.location.href);
     } catch {
-      // Fallback for older browsers
       const textArea = document.createElement('textarea');
       textArea.value = window.location.href;
       textArea.style.position = 'fixed';
@@ -150,10 +139,8 @@ export default function SeriesDetail() {
       document.execCommand('copy');
       document.body.removeChild(textArea);
     }
-    // Show toast notification
     const toast = document.createElement('div');
     toast.className = 'fixed bottom-4 left-1/2 -translate-x-1/2 glass-button z-[9999] animate-fade-in-up';
-    // Fix: Unicode escape
     toast.textContent = '\u2713 Lien copi\u00E9 !';
     document.body.appendChild(toast);
     setTimeout(() => toast.remove(), 2000);
@@ -164,7 +151,6 @@ export default function SeriesDetail() {
       ...episode.streaming_vf.map((s) => ({ ...s, version: 'VF' })),
       ...episode.streaming_vostfr.map((s) => ({ ...s, version: 'VOSTFR' })),
     ];
-    // Filtre les lecteurs Premium pour les séries
     const filteredStreaming = filterPremiumPlayers(streaming);
     setSelectedEpisode({
       title: `${series?.series_name} - S${series?.seasons[selectedSeason].season_number}E${episode.episode_number}`,
@@ -180,10 +166,7 @@ export default function SeriesDetail() {
     ];
     const filteredStreaming = filterPremiumPlayers(streaming);
     const streamUrl = filteredStreaming[0]?.url || '';
-    if (!streamUrl) {
-      // No stable source
-      return;
-    }
+    if (!streamUrl) return;
     setWatchPartyEpisode({
       title: `${series?.series_name} - S${series?.seasons[selectedSeason].season_number}E${episode.episode_number}`,
       url: streamUrl,
@@ -197,9 +180,7 @@ export default function SeriesDetail() {
     setActiveWatchRoom(room);
   };
 
-  // If watch party is active, show the player
   if (activeWatchRoom && watchPartyEpisode) {
-    // Get streaming options for current episode
     const currentEpisode = series?.seasons[selectedSeason]?.episodes.find(
       ep => watchPartyEpisode.title.includes(`E${ep.episode_number}`)
     );
@@ -252,16 +233,12 @@ export default function SeriesDetail() {
   }
 
   const currentSeason = series.seasons[selectedSeason];
-
-  // Récupérer le casting de la première saison qui en contient un
   const seriesCast = series.seasons.find(s => s.cast && s.cast.length > 0)?.cast || [];
 
   const tabs = [
-    // Fix: Unicode escape for 'Épisodes' in JS string
     { id: 'episodes', label: '\u00C9pisodes' },
-    { id: 'overview', label: 'Vue d\'ensemble' },
+    { id: 'overview', label: "Vue d'ensemble" },
     { id: 'cast', label: 'Distribution' },
-    // Fix: Unicode escape for 'Vidéos' in JS string
     { id: 'videos', label: 'Vid\u00E9os' },
   ];
 
@@ -269,21 +246,18 @@ export default function SeriesDetail() {
     <div className="min-h-screen bg-background">
       <Navbar />
 
-      {/* Hero Backdrop */}
       <div className="relative min-h-[60vh]">
         <div className="absolute inset-0">
           {!imageLoaded && <Skeleton className="h-full w-full" />}
           <img
             src={currentSeason.cover}
             alt={series.series_name}
-            className={`h-full w-full object-cover transition-opacity duration-700 ${imageLoaded ? 'opacity-100' : 'opacity-0'
-              }`}
+            className={`h-full w-full object-cover transition-opacity duration-700 ${imageLoaded ? 'opacity-100' : 'opacity-0'}`}
             onLoad={() => setImageLoaded(true)}
           />
         </div>
         <div className="hero-gradient" />
 
-        {/* Back Button */}
         <Link
           to="/"
           className="glass-button !rounded-full !p-3 absolute left-4 top-24 z-20 md:left-8"
@@ -291,14 +265,11 @@ export default function SeriesDetail() {
           <ArrowLeft className="h-5 w-5" />
         </Link>
 
-        {/* Content */}
         <div className="container relative z-10 mx-auto flex min-h-[60vh] flex-col justify-end px-4 pb-8 md:px-8">
-          {/* Title */}
           <h1 className="mb-4 text-4xl font-bold leading-tight md:text-6xl animate-fade-in-up">
             {series.series_name}
           </h1>
 
-          {/* Meta */}
           <div className="mb-4 flex flex-wrap items-center gap-3 text-sm animate-fade-in-up stagger-1">
             {normalizeRating(currentSeason.rating) && (
               <span className="glass-button !py-1.5 !px-3 flex items-center gap-1.5">
@@ -343,14 +314,12 @@ export default function SeriesDetail() {
             )}
           </div>
 
-          {/* Description */}
           {currentSeason.description && (
             <p className="mb-6 max-w-3xl text-base text-muted-foreground leading-relaxed animate-fade-in-up stagger-1">
               {currentSeason.description}
             </p>
           )}
 
-          {/* Actions */}
           <div className="flex flex-wrap gap-3 animate-fade-in-up stagger-2">
             {currentSeason.trailer && (
               <button
@@ -370,8 +339,7 @@ export default function SeriesDetail() {
             )}
             <button
               onClick={handleFavorite}
-              className={`glass-button !px-6 !py-4 ${isFav ? 'bg-primary text-primary-foreground' : ''
-                }`}
+              className={`glass-button !px-6 !py-4 ${isFav ? 'bg-primary text-primary-foreground' : ''}`}
             >
               {isFav ? <Check className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
               {isFav ? 'Dans ma liste' : 'Ma Liste'}
@@ -383,9 +351,7 @@ export default function SeriesDetail() {
         </div>
       </div>
 
-      {/* Tabs & Content */}
       <div className="container mx-auto px-4 py-8 md:px-8">
-        {/* Tabs */}
         <div className="tabs-list mb-8">
           {tabs.map((tab) => (
             <button
@@ -398,11 +364,9 @@ export default function SeriesDetail() {
           ))}
         </div>
 
-        {/* Tab Content */}
         <div className="animate-fade-in">
           {activeTab === 'episodes' && (
             <>
-              {/* Season Selector */}
               <div className="relative mb-8">
                 <button
                   onClick={() => setIsSeasonDropdownOpen(!isSeasonDropdownOpen)}
@@ -410,8 +374,7 @@ export default function SeriesDetail() {
                 >
                   {currentSeason.title}
                   <ChevronDown
-                    className={`ml-2 h-5 w-5 transition-transform ${isSeasonDropdownOpen ? 'rotate-180' : ''
-                      }`}
+                    className={`ml-2 h-5 w-5 transition-transform ${isSeasonDropdownOpen ? 'rotate-180' : ''}`}
                   />
                 </button>
 
@@ -424,8 +387,7 @@ export default function SeriesDetail() {
                           setSelectedSeason(index);
                           setIsSeasonDropdownOpen(false);
                         }}
-                        className={`flex w-full items-center gap-4 px-4 py-3 text-left transition-colors first:rounded-t-xl last:rounded-b-xl hover:bg-glass-hover ${selectedSeason === index ? 'bg-primary/10 text-primary' : ''
-                          }`}
+                        className={`flex w-full items-center gap-4 px-4 py-3 text-left transition-colors first:rounded-t-xl last:rounded-b-xl hover:bg-glass-hover ${selectedSeason === index ? 'bg-primary/10 text-primary' : ''}`}
                       >
                         <img
                           src={season.cover}
@@ -444,7 +406,6 @@ export default function SeriesDetail() {
                 )}
               </div>
 
-              {/* Episodes List */}
               <div className="space-y-4">
                 {currentSeason.episodes.map((episode, index) => (
                   <div
@@ -452,7 +413,6 @@ export default function SeriesDetail() {
                     className="glass-card flex flex-col gap-4 p-4 md:flex-row md:items-center animate-fade-in-up"
                     style={{ animationDelay: `${index * 0.05}s` }}
                   >
-                    {/* Episode Thumbnail */}
                     <div className="relative aspect-video w-full overflow-hidden rounded-xl md:w-48 flex-shrink-0">
                       <img
                         src={episode.poster || currentSeason.cover}
@@ -469,7 +429,6 @@ export default function SeriesDetail() {
                       </div>
                     </div>
 
-                    {/* Episode Info */}
                     <div className="flex-1">
                       <div className="mb-2 flex items-center gap-2">
                         <span className="rounded-lg bg-glass-hover px-2 py-1 text-sm font-medium">
@@ -484,7 +443,6 @@ export default function SeriesDetail() {
                       )}
                     </div>
 
-                    {/* Episode Actions */}
                     <div className="flex gap-2">
                       {episode.streaming_vf.length > 0 && (
                         <button
@@ -533,7 +491,7 @@ export default function SeriesDetail() {
               <div className="lg:col-span-2">
                 <h3 className="mb-4 text-xl font-semibold">Synopsis</h3>
                 <p className="text-muted-foreground leading-relaxed">
-                  {currentSeason.description || "Aucun synopsis disponible pour cette saison."}
+                  {currentSeason.description || 'Aucun synopsis disponible pour cette saison.'}
                 </p>
               </div>
             </div>
@@ -565,8 +523,7 @@ export default function SeriesDetail() {
                 >
                   {showAllCast ? 'Voir moins' : `Voir tout le casting (${seriesCast.length})`}
                   <ChevronDown
-                    className={`h-4 w-4 transition-transform ${showAllCast ? 'rotate-180' : ''
-                      }`}
+                    className={`h-4 w-4 transition-transform ${showAllCast ? 'rotate-180' : ''}`}
                   />
                 </button>
               )}
@@ -591,7 +548,6 @@ export default function SeriesDetail() {
         </div>
       </div>
 
-      {/* Player Modal */}
       <PlayerModal
         isOpen={isPlayerOpen}
         onClose={() => setIsPlayerOpen(false)}
@@ -599,10 +555,9 @@ export default function SeriesDetail() {
         streamingOptions={selectedEpisode?.streaming || []}
         trailerUrl={selectedEpisode?.trailerUrl}
         trackingKey={selectedEpisode ? `${seriesName}_s${series.seasons[selectedSeason].season_number}_e${selectedEpisode.title.match(/E(\d+)/)?.[1] || '0'}` : undefined}
-        durationSeconds={2700} // Default 45 mins for series
+        durationSeconds={2700}
       />
 
-      {/* Watch Party Modal */}
       {watchPartyEpisode && (
         <CreateRoomModal
           isOpen={showWatchPartyModal}
