@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useSearchParams, Link, useNavigate, useLocation } from 'react-router-dom';
+import { useSearchParams, Link, useNavigate } from 'react-router-dom';
 import {
   Play,
   Plus,
@@ -54,14 +54,10 @@ type TabType = 'overview' | 'cast' | 'videos' | 'comments';
 export default function MovieDetail() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const location = useLocation(); // Hook for state
   const movieUrl = searchParams.get('url') || '';
 
-  // Initialize with passed state if available
-  const initialData = location.state?.initialData as MovieDetails | null;
-  const [movie, setMovie] = useState<MovieDetails | null>(initialData || null);
-  // If we have initial data, we are not "loading" the skeleton, but we are "fetching" updates
-  const [isLoading, setIsLoading] = useState(!initialData);
+  const [movie, setMovie] = useState<MovieDetails | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
   const [isFav, setIsFav] = useState(false);
   const [activeTab, setActiveTab] = useState<TabType>('overview');
   const [isPlayerOpen, setIsPlayerOpen] = useState(false);
@@ -75,17 +71,14 @@ export default function MovieDetail() {
   useEffect(() => {
     async function fetchMovie() {
       if (!movieUrl) return;
-
-      if (!movie) setIsLoading(true); // Only show full sceleton if no data at all
-
+      setIsLoading(true);
       try {
         const data = await getMovieDetails(movieUrl);
-        setMovie(data); // Update with full details
+        setMovie(data);
         setIsFav(isFavorite(movieUrl));
         setUserVote(getUserVote(movieUrl));
         setLikesCount(data.likes || 0);
 
-        // Save to continue watching with initial progress (don't overwrite if already exists)
         const continueWatching = JSON.parse(localStorage.getItem('continueWatching') || '[]');
         const existing = continueWatching.find((i: any) => i.url === movieUrl);
 
@@ -98,8 +91,8 @@ export default function MovieDetail() {
             progress: 0,
           });
         }
-      } catch (error) {
-        console.error('Error fetching movie:', error);
+      } catch {
+        // ignore
       } finally {
         setIsLoading(false);
       }
@@ -122,7 +115,6 @@ export default function MovieDetail() {
   const handleLike = () => {
     const newVote = toggleLike(movieUrl);
     setUserVote(newVote);
-    // Update local count
     if (newVote === 'like') {
       setLikesCount(prev => prev + 1);
     } else {
@@ -141,7 +133,6 @@ export default function MovieDetail() {
       try {
         await navigator.share(shareData);
       } catch (err) {
-        // User cancelled share
         if ((err as Error).name !== 'AbortError') {
           copyToClipboard();
         }
@@ -155,7 +146,6 @@ export default function MovieDetail() {
     try {
       await navigator.clipboard.writeText(window.location.href);
     } catch {
-      // Fallback for older browsers
       const textArea = document.createElement('textarea');
       textArea.value = window.location.href;
       textArea.style.position = 'fixed';
@@ -165,10 +155,8 @@ export default function MovieDetail() {
       document.execCommand('copy');
       document.body.removeChild(textArea);
     }
-    // Show toast notification
     const toast = document.createElement('div');
     toast.className = 'fixed bottom-4 left-1/2 -translate-x-1/2 glass-button z-[9999] animate-fade-in-up';
-    // Fix: Unicode escape for 'copié'
     toast.textContent = '\u2713 Lien copi\u00E9 !';
     document.body.appendChild(toast);
     setTimeout(() => toast.remove(), 2000);
@@ -179,7 +167,6 @@ export default function MovieDetail() {
     setActiveWatchRoom(room);
   };
 
-  // If watch party is active, show the player
   if (activeWatchRoom && movie) {
     const filteredStreaming = filterPremiumPlayers(movie.streaming || []);
     return (
@@ -224,9 +211,8 @@ export default function MovieDetail() {
   }
 
   const tabs = [
-    { id: 'overview', label: 'Vue d\'ensemble' },
+    { id: 'overview', label: "Vue d'ensemble" },
     { id: 'cast', label: 'Casting' },
-    // Fix: Unicode escape for 'Vidéos' in JS string
     { id: 'videos', label: 'Vid\u00E9os' },
     { id: 'comments', label: 'Commentaires' },
   ];
@@ -237,21 +223,18 @@ export default function MovieDetail() {
     <div className="min-h-screen bg-background">
       <Navbar />
 
-      {/* Hero Backdrop */}
       <div className="relative min-h-[70vh]">
         <div className="absolute inset-0">
           {!imageLoaded && <Skeleton className="h-full w-full" />}
           <img
             src={movie.cover}
             alt={movie.title}
-            className={`h-full w-full object-cover transition-opacity duration-700 ${imageLoaded ? 'opacity-100' : 'opacity-0'
-              }`}
+            className={`h-full w-full object-cover transition-opacity duration-700 ${imageLoaded ? 'opacity-100' : 'opacity-0'}`}
             onLoad={() => setImageLoaded(true)}
           />
         </div>
         <div className="hero-gradient" />
 
-        {/* Back Button */}
         <Link
           to="/"
           className="glass-button !rounded-full !p-3 absolute left-4 top-24 z-20 md:left-8"
@@ -259,21 +242,17 @@ export default function MovieDetail() {
           <ArrowLeft className="h-5 w-5" />
         </Link>
 
-        {/* Content */}
         <div className="container relative z-10 mx-auto flex min-h-[70vh] flex-col justify-end px-4 pb-8 md:px-8">
-          {/* Quality Badge */}
           {movie.details?.quality && (
             <span className="glass-badge mb-4 inline-block w-fit animate-fade-in-up">
               {movie.details.quality}
             </span>
           )}
 
-          {/* Title */}
           <h1 className="mb-4 text-4xl font-bold leading-tight md:text-6xl animate-fade-in-up stagger-1">
             {movie.title}
           </h1>
 
-          {/* Meta */}
           <div className="mb-4 flex flex-wrap items-center gap-3 text-sm animate-fade-in-up stagger-2">
             {normalizeRating(movie.rating) && (
               <span className="glass-button !py-1.5 !px-3 flex items-center gap-1.5">
@@ -313,7 +292,6 @@ export default function MovieDetail() {
             )}
           </div>
 
-          {/* Genres */}
           {movie.details?.genres && movie.details.genres.length > 0 && (
             <div className="mb-6 flex flex-wrap gap-2 animate-fade-in-up stagger-3">
               {movie.details.genres.map((genre) => (
@@ -324,7 +302,6 @@ export default function MovieDetail() {
             </div>
           )}
 
-          {/* Actions */}
           <div className="flex flex-wrap gap-3 animate-fade-in-up stagger-4">
             <button
               onClick={() => setIsPlayerOpen(true)}
@@ -343,15 +320,13 @@ export default function MovieDetail() {
             </button>
             <button
               onClick={handleFavorite}
-              className={`glass-button !p-4 ${isFav ? 'bg-primary text-primary-foreground' : ''
-                }`}
+              className={`glass-button !p-4 ${isFav ? 'bg-primary text-primary-foreground' : ''}`}
             >
               {isFav ? <Check className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
             </button>
             <button
               onClick={handleLike}
-              className={`glass-button !px-4 !py-4 flex items-center gap-2 ${userVote === 'like' ? 'bg-primary/20 text-primary' : ''
-                }`}
+              className={`glass-button !px-4 !py-4 flex items-center gap-2 ${userVote === 'like' ? 'bg-primary/20 text-primary' : ''}`}
             >
               <ThumbsUp className={`h-5 w-5 ${userVote === 'like' ? 'fill-current' : ''}`} />
               <span className="text-sm font-medium">{likesCount.toLocaleString()}</span>
@@ -363,9 +338,7 @@ export default function MovieDetail() {
         </div>
       </div>
 
-      {/* Tabs & Content */}
       <div className="container mx-auto px-4 py-8 md:px-8">
-        {/* Tabs */}
         <div className="tabs-list mb-8">
           {tabs.map((tab) => (
             <button
@@ -378,11 +351,9 @@ export default function MovieDetail() {
           ))}
         </div>
 
-        {/* Tab Content */}
         <div className="animate-fade-in">
           {activeTab === 'overview' && (
             <div className="grid gap-8 lg:grid-cols-3">
-              {/* Synopsis */}
               <div className="lg:col-span-2">
                 <h3 className="mb-4 text-xl font-semibold">Synopsis</h3>
                 <p className="text-muted-foreground leading-relaxed">
@@ -390,7 +361,6 @@ export default function MovieDetail() {
                 </p>
               </div>
 
-              {/* Details */}
               <div className="glass-card p-6">
                 <h3 className="mb-4 text-lg font-semibold">D&eacute;tails</h3>
                 <dl className="space-y-4">
@@ -415,17 +385,13 @@ export default function MovieDetail() {
                   {movie.vote_count && (
                     <div>
                       <dt className="text-sm text-muted-foreground">Votes</dt>
-                      <dd className="mt-1 font-medium">
-                        {movie.vote_count.toLocaleString()}
-                      </dd>
+                      <dd className="mt-1 font-medium">{movie.vote_count.toLocaleString()}</dd>
                     </div>
                   )}
                   {movie.likes && (
                     <div>
                       <dt className="text-sm text-muted-foreground">J'aime</dt>
-                      <dd className="mt-1 font-medium">
-                        {movie.likes.toLocaleString()}
-                      </dd>
+                      <dd className="mt-1 font-medium">{movie.likes.toLocaleString()}</dd>
                     </div>
                   )}
                 </dl>
@@ -459,8 +425,7 @@ export default function MovieDetail() {
                 >
                   {showAllCast ? 'Voir moins' : 'Voir tout le casting'}
                   <ChevronDown
-                    className={`h-4 w-4 transition-transform ${showAllCast ? 'rotate-180' : ''
-                      }`}
+                    className={`h-4 w-4 transition-transform ${showAllCast ? 'rotate-180' : ''}`}
                   />
                 </button>
               )}
@@ -484,7 +449,6 @@ export default function MovieDetail() {
           )}
         </div>
 
-        {/* Downloads- with updated HTML entities */}
         {movie.downloads && movie.downloads.length > 0 && (
           <div className="mt-12">
             <h3 className="mb-4 flex items-center gap-2 text-xl font-semibold">
@@ -493,23 +457,20 @@ export default function MovieDetail() {
             </h3>
             <div className="flex flex-wrap gap-3">
               {movie.downloads.map((dl, index) => (
-                <a
+                <button
                   key={index}
-                  href={dl.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                  onClick={() => window.open(dl.url, '_blank')}
                   className="glass-button"
                 >
                   <Download className="h-4 w-4" />
                   {dl.quality}
-                </a>
+                </button>
               ))}
             </div>
           </div>
         )}
       </div>
 
-      {/* Player Modal - Lecteurs Premium filtrés */}
       <PlayerModal
         isOpen={isPlayerOpen}
         onClose={() => setIsPlayerOpen(false)}
@@ -517,10 +478,9 @@ export default function MovieDetail() {
         streamingOptions={filterPremiumPlayers(movie.streaming || [])}
         trailerUrl={movie.trailer}
         trackingKey={movieUrl}
-        durationSeconds={movie.details?.duration ? parseInt(movie.details.duration) * 60 : 7200} // Approx parsing or default 2h
+        durationSeconds={movie.details?.duration ? parseInt(movie.details.duration) * 60 : 7200}
       />
 
-      {/* Watch Party Modal */}
       <CreateRoomModal
         isOpen={showWatchPartyModal}
         onClose={() => setShowWatchPartyModal(false)}
