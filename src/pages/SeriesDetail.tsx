@@ -463,14 +463,12 @@ export default function SeriesDetail() {
                         </button>
                       )}
                       {episode.downloads.length > 0 && (
-                        <a
-                          href={episode.downloads[0]?.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
+                        <button
+                          onClick={() => window.open(episode.downloads[0]?.url, '_blank')}
                           className="glass-button !py-2 !px-4 text-sm"
                         >
                           <Download className="h-4 w-4" />
-                        </a>
+                        </button>
                       )}
                       <button
                         onClick={() => handleWatchPartyEpisode(episode)}
