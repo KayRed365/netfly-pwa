@@ -3,7 +3,6 @@ import react from "@vitejs/plugin-react-swc";
 import path from "path";
 import { VitePWA } from 'vite-plugin-pwa';
 
-// https://vitejs.dev/config/
 export default defineConfig(({ mode }) => ({
   server: {
     host: "::",
@@ -14,6 +13,22 @@ export default defineConfig(({ mode }) => ({
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.ico', 'robots.txt', 'favicon.png'],
+      workbox: {
+        navigateFallbackDenylist: [/^\/api\//, /vidzy/, /uqload/, /fsvid/, /kakaflix/, /multiup/, /voe\.sx/, /bysewihe/],
+        runtimeCaching: [
+          {
+            urlPattern: /^https:\/\/netfly-api\.onrender\.com\/.*/i,
+            handler: 'NetworkFirst',
+            options: {
+              cacheName: 'api-cache',
+              expiration: {
+                maxEntries: 50,
+                maxAgeSeconds: 300,
+              },
+            },
+          },
+        ],
+      },
       manifest: {
         name: 'Netfly Streaming',
         short_name: 'Netfly',
@@ -21,7 +36,7 @@ export default defineConfig(({ mode }) => ({
         theme_color: '#d4af67',
         background_color: '#050505',
         display: 'standalone',
-        orientation: 'portrait',
+        orientation: 'any',
         icons: [
           {
             src: 'favicon.png',
@@ -31,13 +46,14 @@ export default defineConfig(({ mode }) => ({
           {
             src: 'favicon.png',
             sizes: '512x512',
-            type: 'image/png'
+            type: 'image/png',
+            purpose: 'any'
           },
           {
             src: 'favicon.png',
             sizes: '512x512',
             type: 'image/png',
-            purpose: 'any maskable'
+            purpose: 'maskable'
           }
         ]
       },
