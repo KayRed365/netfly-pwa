@@ -109,7 +109,7 @@ export default function SeriesDetail() {
   const handleShare = async () => {
     const shareData = {
       title: series?.series_name,
-      text: currentSeason?.description?.slice(0, 100),
+      text: `🎬 Je regarde ${series?.series_name} sur Netfly, la plateforme de streaming premium. Rejoins-moi !`,
       url: window.location.href,
     };
 
