@@ -2,13 +2,19 @@
   command = "npm run build"
   publish = "dist"
 
-# Proxy Redirect
+[[edge_functions]]
+  path = "/movie"
+  function = "og-tags"
+
+[[edge_functions]]
+  path = "/series"
+  function = "og-tags"
+
 [[redirects]]
   from = "/api/*"
   to = "/.netlify/functions/:splat"
   status = 200
 
-# Standard SPA Redirect - This is all we need
 [[redirects]]
   from = "/*"
   to = "/index.html"
