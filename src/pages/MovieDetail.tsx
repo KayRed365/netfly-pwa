@@ -125,7 +125,7 @@ export default function MovieDetail() {
   const handleShare = async () => {
     const shareData = {
       title: movie?.title,
-      text: movie?.description?.slice(0, 100),
+      text: `🎬 Je regarde ${movie?.title} sur Netfly, la plateforme de streaming premium. Rejoins-moi !`,
       url: window.location.href,
     };
 
