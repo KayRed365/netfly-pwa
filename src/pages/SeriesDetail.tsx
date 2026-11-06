@@ -22,9 +22,11 @@ import WatchPartyPlayer from '@/components/watch-party/WatchPartyPlayer';
 import { Skeleton } from '@/components/ui/custom-skeleton';
 import {
   getSeriesDetails,
+  getEpisodeStreams,
   toggleFavorite,
   isFavorite,
   type SeriesDetails,
+  type EpisodeStreams,
 } from '@/lib/api';
 import { normalizeRating } from '@/lib/ratings';
 import { WatchRoom } from '@/lib/watch-party';
@@ -47,6 +49,12 @@ function getYoutubeEmbedUrl(url: string) {
 }
 
 type TabType = 'overview' | 'episodes' | 'cast' | 'videos';
+type Ep = SeriesDetails['seasons'][0]['episodes'][0];
+
+const toOptions = (s: EpisodeStreams) => [
+  ...s.streaming_vf.map((x) => ({ ...x, version: 'VF' })),
+  ...s.streaming_vostfr.map((x) => ({ ...x, version: 'VOSTFR' })),
+];
 
 export default function SeriesDetail() {
   const [searchParams] = useSearchParams();
@@ -73,6 +81,9 @@ export default function SeriesDetail() {
     url: string;
     cover: string;
   } | null>(null);
+  // Liens d'épisodes chargés à la demande (clé "saison-épisode")
+  const [streamCache, setStreamCache] = useState<Record<string, EpisodeStreams>>({});
+  const [loadingEpisode, setLoadingEpisode] = useState<number | null>(null);
 
   useEffect(() => {
     async function fetchSeries() {
@@ -146,26 +157,41 @@ export default function SeriesDetail() {
     setTimeout(() => toast.remove(), 2000);
   };
 
-  const handlePlayEpisode = (episode: SeriesDetails['seasons'][0]['episodes'][0]) => {
-    const streaming = [
-      ...episode.streaming_vf.map((s) => ({ ...s, version: 'VF' })),
-      ...episode.streaming_vostfr.map((s) => ({ ...s, version: 'VOSTFR' })),
-    ];
-    const filteredStreaming = filterPremiumPlayers(streaming);
+  // Récupère les liens d'un épisode (déjà présents, en cache, ou via /series/episode)
+  const loadStreams = async (episode: Ep): Promise<EpisodeStreams> => {
+    const hasLinks =
+      episode.streaming_vf.length + episode.streaming_vostfr.length + episode.streaming_vo.length > 0;
+    if (hasLinks || !series?.tmdb) return episode;
+
+    const season = series.seasons[selectedSeason];
+    const key = `${season.season_number}-${episode.episode_number}`;
+    if (streamCache[key]) return streamCache[key];
+
+    try {
+      const data = await getEpisodeStreams(series.tmdb, season.season_number, episode.episode_number);
+      setStreamCache((c) => ({ ...c, [key]: data }));
+      return data;
+    } catch {
+      return episode;
+    }
+  };
+
+  const handlePlayEpisode = async (episode: Ep) => {
+    setLoadingEpisode(episode.episode_number);
+    const streams = await loadStreams(episode);
+    setLoadingEpisode(null);
     setSelectedEpisode({
       title: `${series?.series_name} - S${series?.seasons[selectedSeason].season_number}E${episode.episode_number}`,
-      streaming: filteredStreaming,
+      streaming: filterPremiumPlayers(toOptions(streams)),
     });
     setIsPlayerOpen(true);
   };
 
-  const handleWatchPartyEpisode = (episode: SeriesDetails['seasons'][0]['episodes'][0]) => {
-    const streaming = [
-      ...episode.streaming_vf.map((s) => ({ ...s, version: 'VF' })),
-      ...episode.streaming_vostfr.map((s) => ({ ...s, version: 'VOSTFR' })),
-    ];
-    const filteredStreaming = filterPremiumPlayers(streaming);
-    const streamUrl = filteredStreaming[0]?.url || '';
+  const handleWatchPartyEpisode = async (episode: Ep) => {
+    setLoadingEpisode(episode.episode_number);
+    const streams = await loadStreams(episode);
+    setLoadingEpisode(null);
+    const streamUrl = filterPremiumPlayers(toOptions(streams))[0]?.url || '';
     if (!streamUrl) return;
     setWatchPartyEpisode({
       title: `${series?.series_name} - S${series?.seasons[selectedSeason].season_number}E${episode.episode_number}`,
@@ -184,10 +210,13 @@ export default function SeriesDetail() {
     const currentEpisode = series?.seasons[selectedSeason]?.episodes.find(
       ep => watchPartyEpisode.title.includes(`E${ep.episode_number}`)
     );
-    const streamingOpts = currentEpisode ? [
-      ...currentEpisode.streaming_vf.map((s) => ({ ...s, version: 'VF' })),
-      ...currentEpisode.streaming_vostfr.map((s) => ({ ...s, version: 'VOSTFR' })),
-    ].filter((s) => !s.player.toLowerCase().includes('premium')) : [];
+    const cached =
+      currentEpisode &&
+      streamCache[`${series?.seasons[selectedSeason].season_number}-${currentEpisode.episode_number}`];
+    const source = cached || currentEpisode;
+    const streamingOpts = source
+      ? toOptions(source).filter((s) => !s.player.toLowerCase().includes('premium'))
+      : [];
 
     return (
       <WatchPartyPlayer
@@ -444,24 +473,13 @@ export default function SeriesDetail() {
                     </div>
 
                     <div className="flex gap-2">
-                      {episode.streaming_vf.length > 0 && (
-                        <button
-                          onClick={() => handlePlayEpisode(episode)}
-                          className="glass-button !py-2 !px-4 text-sm"
-                        >
-                          <Play className="h-4 w-4" />
-                          VF
-                        </button>
-                      )}
-                      {episode.streaming_vostfr.length > 0 && (
-                        <button
-                          onClick={() => handlePlayEpisode(episode)}
-                          className="glass-button !py-2 !px-4 text-sm"
-                        >
-                          <Play className="h-4 w-4" />
-                          VOSTFR
-                        </button>
-                      )}
+                      <button
+                        onClick={() => handlePlayEpisode(episode)}
+                        className="glass-button !py-2 !px-4 text-sm"
+                      >
+                        <Play className="h-4 w-4" />
+                        {loadingEpisode === episode.episode_number ? '...' : episode.version || 'Lire'}
+                      </button>
                       {episode.downloads.length > 0 && (
                         <button
                           onClick={() => window.open(episode.downloads[0]?.url, '_blank')}
