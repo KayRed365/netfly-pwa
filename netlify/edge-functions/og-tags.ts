@@ -73,7 +73,8 @@ export default async function handler(request: Request, context: Context) {
       if (!name) return context.next();
 
       const cleanName = name.replace(/\s*-\s*Saison\s*\d+/i, "").trim();
-      const res = await fetch(`${API_BASE}/series/details?q=${encodeURIComponent(cleanName)}&max_seasons=1`, {
+      // resolve=0 : réponse rapide, sans résoudre les liens des épisodes
+      const res = await fetch(`${API_BASE}/series/details?q=${encodeURIComponent(cleanName)}&max_seasons=1&resolve=0`, {
         headers: { "X-API-Key": API_KEY }
       });
       if (!res.ok) return context.next();
