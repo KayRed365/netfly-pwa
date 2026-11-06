@@ -16,6 +16,7 @@ import {
   getContinueWatching,
   getMovieDetails,
   getSeriesDetails,
+  getEpisodeStreams,
   type Movie,
   type Series,
   type Channel,
@@ -40,28 +41,31 @@ export default function Index() {
 
   useEffect(() => {
     async function fetchData() {
-      try {
-        const [moviesData, seriesData, liveData] = await Promise.all([
-          getTopMovies(1),
-          getTopSeries(1),
-          getLiveChannels(),
-        ]);
+      // allSettled : une requête en échec ne bloque plus toute la page d'accueil
+      const [moviesRes, seriesRes, liveRes] = await Promise.allSettled([
+        getTopMovies(1),
+        getTopSeries(1),
+        getLiveChannels(),
+      ]);
 
-        setMovies(moviesData.movies);
-        setSeries(seriesData.series);
-        setChannels(liveData.all_channels.slice(0, 8));
-
+      if (moviesRes.status === 'fulfilled') {
+        setMovies(moviesRes.value.movies);
         // Random hero from top 5
-        const topMovies = moviesData.movies.slice(0, 5);
-        setHeroMovie(topMovies[Math.floor(Math.random() * topMovies.length)]);
-
-        // Load continue watching
-        setContinueWatching(getContinueWatching());
-      } catch (error) {
-        console.error('Error fetching data:', error);
-      } finally {
-        setIsLoading(false);
+        const topMovies = moviesRes.value.movies.slice(0, 5);
+        if (topMovies.length > 0) {
+          setHeroMovie(topMovies[Math.floor(Math.random() * topMovies.length)]);
+        }
       }
+      if (seriesRes.status === 'fulfilled') {
+        setSeries(seriesRes.value.series);
+      }
+      if (liveRes.status === 'fulfilled') {
+        setChannels(liveRes.value.all_channels.slice(0, 8));
+      }
+
+      // Load continue watching
+      setContinueWatching(getContinueWatching());
+      setIsLoading(false);
     }
 
     fetchData();
@@ -88,48 +92,24 @@ export default function Index() {
           }
         }
       } else {
-        // For series, extract the URL from continue watching
+        // Séries : le titre enregistré est du type "Nom - S1E2"
         const cleanName = item.title.replace(/\s*-\s*S\d+E\d+$/i, '').trim();
+        const match = item.title.match(/S(\d+)E(\d+)/i);
         const details = await getSeriesDetails(cleanName);
 
-        if (details?.seasons && details.seasons.length > 0) {
-          // Find the episode by matching title
-          for (const season of details.seasons) {
-            for (const ep of season.episodes) {
-              if (item.title.includes(`E${ep.episode_number}`)) {
-                const streaming = [
-                  ...ep.streaming_vf.map((s) => ({ ...s, version: 'VF' })),
-                  ...ep.streaming_vostfr.map((s) => ({ ...s, version: 'VOSTFR' })),
-                ];
-                const filtered = filterPremiumPlayers(streaming);
-                if (filtered.length > 0) {
-                  setResumePlayer({
-                    isOpen: true,
-                    title: `${details.series_name} - S${season.season_number}E${ep.episode_number}`,
-                    streamingOptions: filtered,
-                    resumePercent: item.progress,
-                  });
-                  return;
-                }
-              }
-            }
-          }
-          // Fallback: use first episode of first season
-          const firstEp = details.seasons[0].episodes[0];
-          if (firstEp) {
-            const streaming = [
-              ...firstEp.streaming_vf.map((s) => ({ ...s, version: 'VF' })),
-              ...firstEp.streaming_vostfr.map((s) => ({ ...s, version: 'VOSTFR' })),
-            ];
-            const filtered = filterPremiumPlayers(streaming);
-            if (filtered.length > 0) {
-              setResumePlayer({
-                isOpen: true,
-                title: item.title,
-                streamingOptions: filtered,
-                resumePercent: item.progress,
-              });
-            }
+        if (details?.tmdb && match) {
+          const streams = await getEpisodeStreams(details.tmdb, Number(match[1]), Number(match[2]));
+          const filtered = filterPremiumPlayers([
+            ...streams.streaming_vf.map((s) => ({ ...s, version: 'VF' })),
+            ...streams.streaming_vostfr.map((s) => ({ ...s, version: 'VOSTFR' })),
+          ]);
+          if (filtered.length > 0) {
+            setResumePlayer({
+              isOpen: true,
+              title: item.title,
+              streamingOptions: filtered,
+              resumePercent: item.progress,
+            });
           }
         }
       }
