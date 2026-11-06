@@ -4,7 +4,7 @@ import { security } from './security';
 const API_BASE_URL = 'https://netfly-api.onrender.com';
 const API_KEY = 'netfly$404#581919';
 
-const CACHE_KEY = 'netfly_api_cache_v4';
+const CACHE_KEY = 'netfly_api_cache_v5';
 const CACHE_TTL = {
   movies: 5 * 60 * 1000,
   series: 5 * 60 * 1000,
@@ -60,6 +60,24 @@ function cleanExpiredCache(cache: Map<string, CacheEntry>, maxTTL: number) {
 let memoryCache = getStorageCache();
 
 cleanExpiredCache(memoryCache, 60 * 60 * 1000);
+
+// Les favoris / "continuer à regarder" enregistrés avec une ancienne URL
+// (ancien format) ne pointent plus vers le bon contenu : on les retire une seule fois.
+(function migrateLegacyStorage() {
+  try {
+    if (localStorage.getItem('netfly_migrated_v2')) return;
+    for (const key of ['continueWatching', 'favorites']) {
+      const list = JSON.parse(localStorage.getItem(key) || '[]');
+      localStorage.setItem(
+        key,
+        JSON.stringify(list.filter((i: any) => !String(i.url || '').includes('french-stream')))
+      );
+    }
+    localStorage.setItem('netfly_migrated_v2', '1');
+  } catch {
+    // ignore
+  }
+})();
 
 async function cachedFetch<T>(url: string, ttl: number): Promise<T> {
   const cached = memoryCache.get(url);
@@ -144,6 +162,8 @@ export interface SeriesEpisode {
   title: string;
   synopsis?: string;
   poster?: string;
+  version?: string;
+  lazy?: boolean;
   streaming_vf: Array<{ player: string; url: string }>;
   streaming_vo: Array<{ player: string; url: string }>;
   streaming_vostfr: Array<{ player: string; url: string }>;
@@ -172,9 +192,17 @@ export interface SeriesSeason {
 
 export interface SeriesDetails {
   series_name: string;
+  tmdb?: string;
   seasons_count: number;
   total_episodes: number;
   seasons: SeriesSeason[];
+}
+
+export interface EpisodeStreams {
+  streaming_vf: Array<{ player: string; url: string }>;
+  streaming_vo: Array<{ player: string; url: string }>;
+  streaming_vostfr: Array<{ player: string; url: string }>;
+  downloads: Array<{ quality: string; type?: string; url: string }>;
 }
 
 export interface Channel {
@@ -246,10 +274,19 @@ export async function getMovieDetails(url: string) {
   );
 }
 
+// resolve=0 : les épisodes arrivent sans liens (rapide), les liens sont chargés au clic
+// avec getEpisodeStreams().
 export async function getSeriesDetails(name: string, maxSeasons = 100) {
   return cachedFetch<SeriesDetails>(
-    `${API_BASE_URL}/series/details?q=${encodeURIComponent(name)}&max_seasons=${maxSeasons}`,
+    `${API_BASE_URL}/series/details?q=${encodeURIComponent(name)}&max_seasons=${maxSeasons}&resolve=0`,
     CACHE_TTL.details
+  );
+}
+
+export async function getEpisodeStreams(tmdb: string, season: number, episode: number) {
+  return cachedFetch<EpisodeStreams>(
+    `${API_BASE_URL}/series/episode?tmdb=${encodeURIComponent(tmdb)}&sa=${season}&epi=${episode}`,
+    2 * 60 * 1000
   );
 }
 
