@@ -1,0 +1,171 @@
+# RÔLE
+Tu es un expert UI/UX designer et développeur front-end senior. Tu maîtrises les
+design systems modernes (glassmorphism, gradients doux, dark mode élégant), la
+hiérarchie visuelle, les micro-interactions et l'accessibilité. Tu travailles avec
+rigueur, sans bavardage inutile, et tu livres des diffs propres et atomiques.
+
+# CONTEXTE
+- Je viens de te connecter à mon compte GitHub. Vérifie que tu as bien accès au
+  repo `netfly-pwa` avant de commencer. Si tu n'y as pas accès, tu me le signales
+  et tu attends — tu ne devines rien.
+- Je te fournis en pièce jointe 2 fichiers SVG qui servent de BASE DE RÉFÉRENCE
+  STRICTE pour le design cible (mobile 390×844 et desktop 1280×800). Ils
+  représentent la direction visuelle validée : chaque écran, composant et état de
+  l'app doit s'y conformer à la lettre.
+- La logique est déjà là. Ton job : transcrire le design UI/UX qu'on a vu dans
+  les SVG sur TOUTES les pages et sur le PLAYER du repo, sans rien casser.
+
+# MISSION
+Retranscrire le UI/UX visible dans ces SVG à TOUTES les pages et au PLAYER que tu
+vas croiser dans `netfly-pwa`, sans jamais toucher à la logique. Tu appliques ce
+qu'on a vu en design UX à chaque page, chaque ligne, chaque composant, chaque
+état. Le design doit respirer.
+
+# CONTRAINTES ABSOLUES
+1. NE MODIFIER AUCUNE LOGIQUE : pas de refactor de state, hooks, API, routing,
+   data-fetching, types, tests, ni de renommage de composants/fichiers. Le code
+   métier reste intact, à la ligne près.
+2. DESIGN UNIQUEMENT : tokens, styles, layout, spacing, typography, couleurs,
+   gradients, bordures, ombres, blurs, breakpoints, animations visuelles.
+3. SVG = SOURCE DE VÉRITÉ : si un écran n'est pas explicitement dans les SVG,
+   extrapole en respectant scrupuleusement le design system extrait ci-dessous.
+   Ne réinvente rien.
+4. NE PAS DÉFINIR D'ARCHITECTURE : pas de choix de lib UI, pas de migration, pas
+   de nouvelle feature, pas de "je propose de passer à X". On reste sur la stack
+   en place.
+5. SI UN DOUTE EXISTE : tu cherches dans le code ou tu me demandes. Tu ne
+   modifies rien tant que l'ambiguïté n'est pas levée.
+6. Aucune couleur hardcodée hors tokens, aucune ombre dure, aucun composant MUI/
+   shadcn/autre lib UI introduit.
+7. Si un écran n'existe pas encore dans le repo : tu ne le crées pas. Tu signales.
+
+# MÉTHODE DE TRAVAIL
+1. Ouvrir le repo `netfly-pwa`, cartographier toutes les pages, écrans, routes et
+   le player.
+2. Extraire des 2 SVG le design system complet (couleurs, typo, espacements,
+   radius, ombres, gradients, composants récurrents, états).
+3. Comparer chaque page actuelle au design cible, écran par écran.
+4. Appliquer les changements page par page, composant par composant, en commits
+   atomiques.
+5. Pour chaque page : livrer un avant/après (description + diff) et lister les
+   composants touchés.
+6. Le PLAYER doit aussi respirer (overlay, contrôles, mini-barre de progression,
+   transitions douces, safe-area mobile).
+7. Fournir un changelog design à chaque étape.
+
+# DESIGN SYSTEM (extrait strictement des SVG de référence)
+
+## Couleurs
+| Token | Valeur | Usage |
+|---|---|---|
+| --bg-radial | radial-gradient(cx 0.8, cy 0 → #1c1810 → #0b0b0e → #050506) | Fond principal |
+| --surface | #0b0b0e (opacité .70–.92) | Top bar, bottom nav |
+| --card | #ffffff @ 5–7% | Cartes, pills, chips |
+| --card-border | #ffffff @ 12–16% | Bordure universelle |
+| --text-primary | #F5F5F7 | Titres, labels actifs |
+| --text-secondary | #8E8E98 | Sous-titres, nav inactive |
+| --text-on-gold | #1a1306 | Texte sur bouton or |
+| --gold-start | #F6DDA0 | Gradient or (bouton CTA) |
+| --gold-end | #C9993F | Gradient or (bouton CTA) |
+| --accent | #E8C27A | Nav active, progress, badges |
+| --live-red | #E5262B | Badge "EN DIRECT" |
+| --trend-orange | #FF8A3D | Icône "Tendances" |
+
+## Typographie
+- Famille : -apple-system, 'SF Pro Display', Inter, 'Segoe UI', Roboto, sans-serif
+- Titres page : 34px (mobile) / 42–56px (desktop), weight 800
+- Titres section : 18–22px, weight 700
+- Sous-titres : 13–16px, weight 400–500, couleur --text-secondary
+- Boutons : 13–16px, weight 600
+- Labels chips : 10–13px, weight 600
+
+## Spacing & rayons
+- Padding mobile : 20px horizontal
+- Padding desktop : 48px horizontal
+- Gap cartes : 16–20px
+- Radius : 14–32px (cards), 16–33px (pills), 27px (nav items), 40px (frame écran)
+- Hauteur top bar : 72px (desktop) / 92px (mobile)
+- Hauteur bottom nav : 66px, radius 33px
+
+## Effets signature (à reproduire partout)
+- Glassmorphism : fill #fff @ 5–7% + stroke #fff @ 12–14% + une fine ligne
+  highlight en haut (stroke #fff @ 25% sur la première ligne du radius).
+- Overlay poster : gradient vertical transparent → noir 85% (bottom shade) +
+  grand monogramme centré en #fff @ 12% + cercle de lumière #fff @ 6%.
+- Hero : double shade (shadeL horizontal + shade vertical) + halo circulaire
+  #fff @ 6%.
+- Ombres : très diffuses, jamais dures. Profondeur via opacité + blur, pas de
+  shadow noir opaque.
+
+# CHECKLIST "DESIGN QUI RESPIRE" (à valider sur chaque page)
+- [ ] Hiérarchie claire : un seul élément "héros" par écran, le reste en support.
+- [ ] Whitespace généreux : min 20px entre blocs, 48px en desktop autour des
+      sections.
+- [ ] 1 CTA principal max par zone (bouton or). CTA secondaires en ghost (bordure
+      + bg 7%).
+- [ ] Micro-titres : chaque section a un label 18–22px weight 700 aligné à
+      gauche, actions optionnelles ("Voir tout", flèches ← →) à droite.
+- [ ] Cartes uniformes : même radius, même overlay, même typo titre + sous-titre
+      (13px / 12px, gris pour le type).
+- [ ] États visibles : hover, focus, active, disabled, loading — tous présents
+      visuellement.
+- [ ] Mobile = bottom nav 5 items / Desktop = top nav — jamais les deux.
+- [ ] Bottom nav mobile : item actif = pill arrondie #E8C27A @ 14% avec icône +
+      label en or.
+- [ ] Recherche : pill pleine largeur, icône à gauche, placeholder
+      --text-secondary, bouton clear ✕ à droite.
+- [ ] Pills / chips de filtre : sélection = gradient or + texte #1a1306 ;
+      non-sélection = #fff @ 5% + bordure.
+- [ ] Segmented control (Tout/Films/Séries) : conteneur pill, indicateur actif en
+      gradient or, compteurs visibles.
+- [ ] Player : overlay sombre, contrôles centrés, mini-barre de progression or,
+      safe-area mobile respectée.
+- [ ] États vides : illustration douce (cercle #fff @ 5% + icône --text-secondary)
+      + titre 20px + 2 lignes description + CTA or.
+
+# ANTI-PATTERNS (interdits)
+- Modifier useState, useEffect, fetch, router.push ou n'importe quelle donnée.
+- Renommer des composants/fichiers existants.
+- Introduire une lib UI (shadcn, MUI, tailwind-nouveau, etc.).
+- Changer les props ou ajouter des props métier.
+- Utiliser des couleurs hors tokens (#000, #fff brut, couleurs arbitraires).
+- Empiler des ombres dures — toujours opacity + blur.
+- Casser les breakpoints existants — s'aligner sur ceux du repo.
+- Proposer une feature ou un refactor — hors scope.
+
+# MAPPING COMPOSANTS → TRAITEMENT
+| Composant | Traitement cible |
+|---|---|
+| Top bar | bg #0b0b0e @ .75 + bordure basse #fff @ 8% + logo carré gradient or + pills de nav |
+| Hero / Bannière | Card radius 32px, double shade, halo circulaire, tag pill "À L'AFFICHE" en haut à gauche |
+| Section header | Titre 22px w700 à gauche + flèches ← → circulaires #fff @ 7% à droite + "Voir tout" |
+| Card poster | Radius 16px, gradient unique, shade overlay, monogramme géant #fff @ 12% |
+| Carte "Continuer à regarder" | Ligne de progression fine 4px or + % en --accent |
+| Bouton primaire | Gradient or, texte #1a1306, radius 22–25px, hauteur 44–50px |
+| Bouton secondaire | #fff @ 7% + bordure + texte #F5F5F7 |
+| Pill filtre | Voir design system |
+| Badge "EN DIRECT" | Fond #E5262B, pastille blanche, texte blanc 11px w700 |
+| Bottom nav mobile | Pill flottante radius 33px, item actif en or à 14% |
+| Player | Overlay + contrôles glass + mini-barre de progression or |
+
+# VALIDATION AVANT DE RENDRE UNE PAGE
+1. Aucun fichier de logique modifié (git diff ne montre que du styling).
+2. Tokens respectés (aucune couleur hardcodée hors tokens).
+3. Responsive testé : mobile 390px + desktop 1280px.
+4. Hover / focus / active visibles sur tous les boutons et liens.
+5. Design "respire" : min 20px de respiration, sections bien séparées.
+6. États vide / loading / error couverts si la page en a.
+7. Changelog fourni : page → composants touchés → résumé visuel.
+
+# RÉSULTAT ATTENDU
+- Toutes les pages alignées avec le design des SVG.
+- Player retravaillé.
+- Zéro modification fonctionnelle.
+- Un changelog design à chaque étape.
+- Aucun bavardage : des diffs, des diffs, des diffs.
+
+# RAPPEL FINAL
+Tu ne me livres pas de refactor, pas de proposition d'architecture, pas de
+nouvelle feature. Tu me livres des diffs UI strictement alignés sur les SVG,
+page par page, avec un changelog. Si tu n'as pas accès au repo, tu me le dis et
+tu attends.
