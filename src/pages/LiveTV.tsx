@@ -1,35 +1,40 @@
-import { useState, useEffect, useMemo } from 'react';
-import { Radio, Users } from 'lucide-react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
+import { Radio } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import ChannelCard from '@/components/ui/channel-card';
 import { ChannelCardSkeleton } from '@/components/ui/custom-skeleton';
 import PlayerModal from '@/components/ui/player-modal';
 import CreateRoomModal from '@/components/watch-party/CreateRoomModal';
+import WatchPartyPlayer from '@/components/watch-party/WatchPartyPlayer';
 import { getLiveChannels, type Channel, type LiveChannels } from '@/lib/api';
 import { WatchRoom } from '@/lib/watch-party';
 
 export default function LiveTV() {
   const [liveData, setLiveData] = useState<LiveChannels | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [hasError, setHasError] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedChannel, setSelectedChannel] = useState<Channel | null>(null);
   const [showWatchPartyModal, setShowWatchPartyModal] = useState(false);
   const [activeWatchRoom, setActiveWatchRoom] = useState<WatchRoom | null>(null);
 
-  useEffect(() => {
-    async function fetchChannels() {
-      try {
-        const data = await getLiveChannels();
-        setLiveData(data);
-      } catch (error) {
-        console.error('Error fetching channels:', error);
-      } finally {
-        setIsLoading(false);
-      }
+  const fetchChannels = useCallback(async () => {
+    setIsLoading(true);
+    setHasError(false);
+    try {
+      const data = await getLiveChannels();
+      setLiveData(data);
+    } catch (error) {
+      console.error('Error fetching channels:', error);
+      setHasError(true);
+    } finally {
+      setIsLoading(false);
     }
-
-    fetchChannels();
   }, []);
+
+  useEffect(() => {
+    fetchChannels();
+  }, [fetchChannels]);
 
   const categories = useMemo(() => {
     if (!liveData) return [];
@@ -55,7 +60,6 @@ export default function LiveTV() {
 
   // If watch party is active, show the player directly
   if (activeWatchRoom && selectedChannel) {
-    const WatchPartyPlayer = require('@/components/watch-party/WatchPartyPlayer').default;
     return (
       <WatchPartyPlayer
         room={activeWatchRoom}
@@ -89,6 +93,12 @@ export default function LiveTV() {
           </div>
           <h1 className="text-3xl font-bold md:text-4xl">Cha&icirc;nes TV</h1>
         </div>
+
+        {isLoading && (
+          <p className="mb-6 text-sm text-muted-foreground">
+            Chargement des cha&icirc;nes&hellip; (le serveur peut mettre jusqu'&agrave; une minute &agrave; se r&eacute;veiller)
+          </p>
+        )}
 
         {/* Category Filters */}
         <div className="mb-8 flex flex-wrap gap-2">
@@ -125,8 +135,21 @@ export default function LiveTV() {
             ))}
         </div>
 
+        {/* Error */}
+        {!isLoading && hasError && (
+          <div className="py-20 text-center">
+            <Radio className="mx-auto mb-4 h-16 w-16 text-muted-foreground" />
+            <p className="text-lg text-muted-foreground">
+              Impossible de charger les cha&icirc;nes pour le moment
+            </p>
+            <button onClick={fetchChannels} className="glass-button mt-4 inline-flex">
+              R&eacute;essayer
+            </button>
+          </div>
+        )}
+
         {/* No Results */}
-        {!isLoading && displayedChannels.length === 0 && (
+        {!isLoading && !hasError && displayedChannels.length === 0 && (
           <div className="py-20 text-center">
             <Radio className="mx-auto mb-4 h-16 w-16 text-muted-foreground" />
             <p className="text-lg text-muted-foreground">Aucune cha&icirc;ne dans cette cat&eacute;gorie</p>
