@@ -1,12 +1,23 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react-swc";
 import path from "path";
 import { VitePWA } from 'vite-plugin-pwa';
 
-export default defineConfig(({ mode }) => ({
+export default defineConfig(({ mode }) => {
+// En développement : /api est relayé vers API_UPSTREAM avec la clé API_KEY lues dans .env (jamais envoyées au navigateur)
+const env = loadEnv(mode, process.cwd(), '');
+return {
   server: {
     host: "::",
     port: 8080,
+    proxy: env.API_UPSTREAM ? {
+      '/api': {
+        target: env.API_UPSTREAM,
+        changeOrigin: true,
+        rewrite: (p: string) => p.replace(/^\/api/, ''),
+        headers: env.API_KEY ? { 'X-API-Key': env.API_KEY } : {},
+      },
+    } : undefined,
   },
   plugins: [
     react(),
@@ -17,7 +28,7 @@ export default defineConfig(({ mode }) => ({
         navigateFallbackDenylist: [/^\/api\//, /vidzy/, /uqload/, /fsvid/, /kakaflix/, /multiup/, /voe\.sx/, /bysewihe/],
         runtimeCaching: [
           {
-            urlPattern: /^https:\/\/netfly-api\.onrender\.com\/.*/i,
+            urlPattern: /\/api\/.*/i,
             handler: 'NetworkFirst',
             options: {
               cacheName: 'api-cache',
@@ -79,4 +90,5 @@ export default defineConfig(({ mode }) => ({
       "@": path.resolve(__dirname, "./src"),
     },
   },
-}));
+};
+});

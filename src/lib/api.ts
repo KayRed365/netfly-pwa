@@ -1,8 +1,7 @@
 import { fixObjectEncoding } from './encoding';
 import { security } from './security';
 
-const API_BASE_URL = 'https://netfly-api.onrender.com';
-const API_KEY = 'netfly$404#581919';
+import { API_BASE_URL } from '@/config';
 
 const CACHE_KEY = 'netfly_api_cache_v5';
 const CACHE_TTL = {
@@ -85,9 +84,7 @@ async function cachedFetch<T>(url: string, ttl: number): Promise<T> {
     return cached.data as T;
   }
 
-  const response = await fetch(url, {
-    headers: { 'X-API-Key': API_KEY },
-  });
+  const response = await fetch(url);
 
   if (!response.ok) {
     throw new Error(`API Error: ${response.status}`);

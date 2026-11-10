@@ -1,8 +1,11 @@
 import type { Context } from "https://edge.netlify.com";
 
-const API_BASE = "https://netfly-api.onrender.com";
-const API_KEY = "netfly$404#581919";
-const SITE_URL = "https://netflystreaming517.netlify.app";
+// Mêmes variables d'environnement Netlify que la fonction /api (API_UPSTREAM, API_KEY) : un seul endroit à modifier.
+const API_BASE = () => (Netlify.env.get("API_UPSTREAM") || "").replace(/\/+$/, "");
+const API_KEY = () => Netlify.env.get("API_KEY") || "";
+
+const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] as string));
+const safeImg = (u: unknown, fallback: string) => (typeof u === "string" && /^https:\/\//.test(u) ? u : fallback);
 
 const BOT_AGENTS = [
   "whatsapp", "telegrambot", "twitterbot", "facebookexternalhit",
@@ -14,7 +17,8 @@ function isBot(userAgent: string): boolean {
   return BOT_AGENTS.some(bot => ua.includes(bot));
 }
 
-function buildHtml(title: string, description: string, image: string, url: string): string {
+function buildHtml(t: string, d: string, i: string, u: string): string {
+  const title = esc(t), description = esc(d), image = esc(i), url = esc(u);
   return `<!DOCTYPE html>
 <html lang="fr">
 <head>
@@ -46,6 +50,8 @@ export default async function handler(request: Request, context: Context) {
   }
 
   const url = new URL(request.url);
+  const SITE_URL = url.origin;
+  if (!API_BASE() || !API_KEY()) return context.next();
   const pathname = url.pathname;
 
   try {
@@ -53,15 +59,15 @@ export default async function handler(request: Request, context: Context) {
       const movieUrl = url.searchParams.get("url");
       if (!movieUrl) return context.next();
 
-      const res = await fetch(`${API_BASE}/movies/details?url=${encodeURIComponent(movieUrl)}`, {
-        headers: { "X-API-Key": API_KEY }
+      const res = await fetch(`${API_BASE()}/movies/details?url=${encodeURIComponent(movieUrl)}`, {
+        headers: { "X-API-Key": API_KEY() }
       });
       if (!res.ok) return context.next();
 
       const data = await res.json();
       const title = `${data.title} - Netfly Streaming`;
       const description = `🎬 Regardez ${data.title} sur Netfly, la plateforme de streaming premium.`;
-      const image = data.cover || `${SITE_URL}/favicon.png`;
+      const image = safeImg(data.cover, `${SITE_URL}/favicon.png`);
 
       return new Response(buildHtml(title, description, image, request.url), {
         headers: { "content-type": "text/html;charset=UTF-8" }
@@ -74,8 +80,8 @@ export default async function handler(request: Request, context: Context) {
 
       const cleanName = name.replace(/\s*-\s*Saison\s*\d+/i, "").trim();
       // resolve=0 : réponse rapide, sans résoudre les liens des épisodes
-      const res = await fetch(`${API_BASE}/series/details?q=${encodeURIComponent(cleanName)}&max_seasons=1&resolve=0`, {
-        headers: { "X-API-Key": API_KEY }
+      const res = await fetch(`${API_BASE()}/series/details?q=${encodeURIComponent(cleanName)}&max_seasons=1&resolve=0`, {
+        headers: { "X-API-Key": API_KEY() }
       });
       if (!res.ok) return context.next();
 
@@ -83,7 +89,7 @@ export default async function handler(request: Request, context: Context) {
       const season = data.seasons?.[0];
       const title = `${data.series_name} - Netfly Streaming`;
       const description = `🎬 Regardez ${data.series_name} sur Netfly, la plateforme de streaming premium.`;
-      const image = season?.cover || `${SITE_URL}/favicon.png`;
+      const image = safeImg(season?.cover, `${SITE_URL}/favicon.png`);
 
       return new Response(buildHtml(title, description, image, request.url), {
         headers: { "content-type": "text/html;charset=UTF-8" }
