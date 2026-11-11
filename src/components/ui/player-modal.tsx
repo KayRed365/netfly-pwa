@@ -276,7 +276,41 @@ export default function PlayerModal({
     return () => window.clearInterval(interval);
   }, [durationSeconds, isOpen, isProtectionActive, showTrailer, trackingKey]);
 
+  // Lecteur Netfly intégré (?embed=1) : il remplace entièrement l'ancienne interface (pas de cadre, pas de double barre)
+  const isNative = useMemo(() => {
+    try { return new URL(currentStreamUrl).searchParams.get('embed') === '1'; } catch { return false; }
+  }, [currentStreamUrl]);
+
+  useEffect(() => {
+    if (!isOpen || !isNative) return;
+    let origin = '';
+    try { origin = new URL(currentStreamUrl).origin; } catch { return; }
+    const onMsg = (e: MessageEvent) => {
+      if (e.origin !== origin) return;
+      const d = e.data as { netfly?: string } | null;
+      if (d?.netfly === 'close') onClose();
+      else if (d?.netfly === 'watchparty') onWatchParty?.();
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, [isOpen, isNative, currentStreamUrl, onClose, onWatchParty]);
+
   if (!isOpen) return null;
+
+  if (isNative && !showTrailer) {
+    return (
+      <div className="fixed inset-0 z-[9999] bg-black" style={{ width: '100dvw', height: '100dvh' }}>
+        <iframe
+          key={currentStreamUrl}
+          src={currentStreamUrl}
+          title={title}
+          className="absolute inset-0 h-full w-full border-0 bg-black"
+          allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+          allowFullScreen
+        />
+      </div>
+    );
+  }
 
   return (
     <div
