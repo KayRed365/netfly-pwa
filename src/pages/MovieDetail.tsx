@@ -82,13 +82,13 @@ export default function MovieDetail() {
         const continueWatching = JSON.parse(localStorage.getItem('continueWatching') || '[]');
         const existing = continueWatching.find((i: any) => i.url === movieUrl);
 
-        if (!existing || !existing.cover) {
+        if (!existing) {
           saveProgress({
             type: 'movie',
             url: movieUrl,
             title: data.title,
             cover: data.cover,
-            progress: existing?.progress ?? 0,
+            progress: 0,
           });
         }
       } catch {

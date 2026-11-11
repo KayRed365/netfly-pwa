@@ -10,23 +10,12 @@
   path = "/series"
   function = "og-tags"
 
-# /api/* est servi par netlify/functions/api.mts (config.path) — relais avec clé côté serveur
+[[redirects]]
+  from = "/api/*"
+  to = "/.netlify/functions/:splat"
+  status = 200
 
 [[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200
-
-# En-têtes de sécurité (fichiers statiques). CSP volontairement limitée à frame-ancestors : le lecteur charge des hébergeurs vidéo tiers.
-[[headers]]
-  for = "/*"
-  [headers.values]
-    X-Content-Type-Options = "nosniff"
-    Referrer-Policy = "strict-origin-when-cross-origin"
-    Permissions-Policy = "camera=(), geolocation=()"
-    Content-Security-Policy = "frame-ancestors 'self'; base-uri 'self'; object-src 'none'"
-
-[[headers]]
-  for = "/assets/*"
-  [headers.values]
-    Cache-Control = "public, max-age=31536000, immutable"

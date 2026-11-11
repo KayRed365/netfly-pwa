@@ -1,0 +1,12 @@
+Mon application de streaming a un big d'affichage sur les pages de details, mais uniquement sur les pages de details series et pas film :
+
+Jai essayer d'intercepter les erreurs mais rien n'est capturé comme erreur ce qui ne nous facilite pas la tâche.
+
+Alors jai tester l'api de mon site jai testé cette enpoint :
+
+curl -X GET 'https://netfly-api.onrender.com/series/details?q=Fallout&max_seasons=100' -H 'X-API-Key:netfly$404#581919
+
+Et c'est nickel : 
+
+
+Alors je pense que le souci vient de mon code

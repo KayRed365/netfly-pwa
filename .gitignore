@@ -1,28 +1,27 @@
-
-!.env.example
-!.vscode/extensions.json
-# Editor directories and files
-# Local Netlify folder
 # Logs
-*.local
-*.log
-*.njsproj
-*.ntvs*
-*.sln
-*.suo
-*.sw?
-.DS_Store
-.env
-.env.*
-.idea
-.netlify
-.vscode/*
-dist
-dist-ssr
-lerna-debug.log*
 logs
-node_modules
+*.log
 npm-debug.log*
-pnpm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Local Netlify folder
+.netlify
