@@ -57,8 +57,8 @@ export default function EpisodeSelectorModal({
 
     const season = seriesData.seasons[selectedSeason];
     const streaming = [
-      ...episode.streaming_vf.map((s) => ({ ...s, version: 'VF' })),
-      ...episode.streaming_vostfr.map((s) => ({ ...s, version: 'VOSTFR' })),
+      ...(episode.streaming_vf || []).map((s) => ({ ...s, version: 'VF' })),
+      ...(episode.streaming_vostfr || []).map((s) => ({ ...s, version: 'VOSTFR' })),
     ].filter((s) => !s.player.toLowerCase().includes('premium'));
 
     if (!streaming.length) return;
@@ -164,7 +164,7 @@ export default function EpisodeSelectorModal({
             <div className="space-y-2">
               {currentSeason.episodes.map((episode) => {
                 const hasStreaming =
-                  episode.streaming_vf.length > 0 || episode.streaming_vostfr.length > 0;
+                  (episode.streaming_vf?.length || 0) > 0 || (episode.streaming_vostfr?.length || 0) > 0;
 
                 return (
                   <button
@@ -211,12 +211,12 @@ export default function EpisodeSelectorModal({
                         </p>
                       )}
                       <div className="flex items-center gap-2 mt-1">
-                        {episode.streaming_vf.length > 0 && (
+                        {(episode.streaming_vf?.length || 0) > 0 && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-green-500/20 text-green-400">
                             VF
                           </span>
                         )}
-                        {episode.streaming_vostfr.length > 0 && (
+                        {(episode.streaming_vostfr?.length || 0) > 0 && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-400">
                             VOSTFR
                           </span>

@@ -52,8 +52,8 @@ type TabType = 'overview' | 'episodes' | 'cast' | 'videos';
 type Ep = SeriesDetails['seasons'][0]['episodes'][0];
 
 const toOptions = (s: EpisodeStreams) => [
-  ...s.streaming_vf.map((x) => ({ ...x, version: 'VF' })),
-  ...s.streaming_vostfr.map((x) => ({ ...x, version: 'VOSTFR' })),
+  ...(s.streaming_vf || []).map((x) => ({ ...x, version: 'VF' })),
+  ...(s.streaming_vostfr || []).map((x) => ({ ...x, version: 'VOSTFR' })),
 ];
 
 export default function SeriesDetail() {
@@ -160,7 +160,10 @@ export default function SeriesDetail() {
   // Récupère les liens d'un épisode (déjà présents, en cache, ou via /series/episode)
   const loadStreams = async (episode: Ep): Promise<EpisodeStreams> => {
     const hasLinks =
-      episode.streaming_vf.length + episode.streaming_vostfr.length + episode.streaming_vo.length > 0;
+      (episode.streaming_vf?.length || 0) +
+        (episode.streaming_vostfr?.length || 0) +
+        (episode.streaming_vo?.length || 0) >
+      0;
     if (hasLinks || !series?.tmdb) return episode;
 
     const season = series.seasons[selectedSeason];
@@ -480,7 +483,7 @@ export default function SeriesDetail() {
                         <Play className="h-4 w-4" />
                         {loadingEpisode === episode.episode_number ? '...' : episode.version || 'Lire'}
                       </button>
-                      {episode.downloads.length > 0 && (
+                      {episode.downloads?.length > 0 && (
                         <button
                           onClick={() => window.open(episode.downloads[0]?.url, '_blank')}
                           className="glass-button !py-2 !px-4 text-sm"

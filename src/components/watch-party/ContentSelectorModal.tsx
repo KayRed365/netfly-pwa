@@ -164,8 +164,8 @@ export default function ContentSelectorModal({
         const firstEp = firstSeason.episodes[0];
         if (firstEp) {
           const streaming = [
-            ...firstEp.streaming_vf.map((s) => ({ ...s, version: 'VF' })),
-            ...firstEp.streaming_vostfr.map((s) => ({ ...s, version: 'VOSTFR' })),
+            ...(firstEp.streaming_vf || []).map((s) => ({ ...s, version: 'VF' })),
+            ...(firstEp.streaming_vostfr || []).map((s) => ({ ...s, version: 'VOSTFR' })),
           ].filter((s) => !s.player.toLowerCase().includes('premium'));
 
           // [New] Check downloads for direct links (Sync Ready) - STRICT FILTER
