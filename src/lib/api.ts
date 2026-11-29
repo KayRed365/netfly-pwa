@@ -1,8 +1,10 @@
 import { fixObjectEncoding } from './encoding';
 import { security } from './security';
 
-const API_BASE_URL = 'https://netfly-api.onrender.com';
-const API_KEY = 'netfly$404#581919';
+// Surchargeable via VITE_API_BASE_URL/VITE_API_KEY (build-time) pour pointer temporairement
+// vers un autre déploiement de netfly-api (ex: pendant que le backend habituel est suspendu).
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'https://netfly-api.onrender.com';
+const API_KEY = import.meta.env.VITE_API_KEY || 'netfly$404#581919';
 
 const CACHE_KEY = 'netfly_api_cache_v5';
 const CACHE_TTL = {
