@@ -105,6 +105,13 @@
     font-family: 'Urbanist', -apple-system, BlinkMacSystemFont, sans-serif;
   }
 
+  /* Breathing room above the floating mobile bottom nav */
+  @media (max-width: 767px) {
+    body {
+      padding-bottom: calc(90px + env(safe-area-inset-bottom, 0px));
+    }
+  }
+
   /* Custom scrollbar */
   ::-webkit-scrollbar {
     width: 8px;
@@ -462,6 +469,32 @@
 
   .tab-trigger.active {
     @apply bg-primary text-primary-foreground;
+  }
+
+  /* Bottom navigation (mobile only) */
+  .bottom-nav {
+    @apply fixed inset-x-3 bottom-3 z-50 flex items-center justify-around gap-1 px-2 py-2 md:hidden;
+    height: 66px;
+    border-radius: 33px;
+    background: hsl(var(--background) / 0.85);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border: 1px solid hsla(var(--glass-border));
+    box-shadow: var(--shadow-glass);
+    padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
+  }
+
+  .bottom-nav-item {
+    @apply relative flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full py-1.5 text-[10px] font-medium text-muted-foreground transition-colors;
+  }
+
+  .bottom-nav-item.active {
+    background: hsl(var(--primary) / 0.14);
+    color: hsl(var(--primary));
+  }
+
+  .bottom-nav-item .bn-badge {
+    @apply absolute right-2 top-0.5 flex h-2 w-2;
   }
 }
 

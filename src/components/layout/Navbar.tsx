@@ -1,13 +1,12 @@
 import { useState, useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Search, Tv, Radio, Heart, Menu, X, Users } from 'lucide-react';
+import { Search, Home, Tv, Radio, Heart, Users } from 'lucide-react';
 import logoImage from '@/assets/logo.png';
 import PWAInstallButton from '@/components/pwa/PWAInstallButton';
 
 export default function Navbar() {
   const location = useLocation();
   const [isScrolled, setIsScrolled] = useState(false);
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -18,7 +17,7 @@ export default function Navbar() {
   }, []);
 
   const navLinks = [
-    { to: '/', label: 'Accueil', icon: null },
+    { to: '/', label: 'Accueil', icon: Home },
     { to: '/browse', label: 'Explorer', icon: Tv },
     { to: '/live', label: 'Live TV', icon: Radio },
     { to: '/watch-party', label: 'Watch Party', icon: Users, badge: 'WIP' },
@@ -28,6 +27,7 @@ export default function Navbar() {
   const isActive = (path: string) => location.pathname === path || location.pathname.startsWith(path + '/');
 
   return (
+    <>
     <nav
       className={`fixed left-0 right-0 top-0 z-50 transition-all duration-500 ${isScrolled
         ? 'bg-background/80 backdrop-blur-xl border-b border-glass-border'
@@ -74,45 +74,29 @@ export default function Navbar() {
           >
             <Search className="h-5 w-5" />
           </Link>
-
-          {/* Mobile Menu Button */}
-          <button
-            onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-            className="glass-button !rounded-full !p-3 md:hidden"
-          >
-            {isMobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-          </button>
         </div>
       </div>
-
-      {/* Mobile Menu */}
-      {isMobileMenuOpen && (
-        <div className="absolute left-0 right-0 top-full border-b border-glass-border bg-background/95 backdrop-blur-xl md:hidden animate-fade-in">
-          <div className="container mx-auto px-4 py-4">
-            {navLinks.map((link) => (
-              <Link
-                key={link.to}
-                to={link.to}
-                onClick={() => setIsMobileMenuOpen(false)}
-                className={`flex items-center gap-3 rounded-xl px-4 py-3 transition-colors ${isActive(link.to)
-                  ? 'bg-primary/10 text-primary'
-                  : 'text-muted-foreground hover:bg-glass-hover hover:text-foreground'
-                  }`}
-              >
-                <div className="flex items-center gap-3">
-                  {link.icon && <link.icon className="h-5 w-5" />}
-                  {link.label}
-                </div>
-                {link.badge && (
-                  <span className="bg-primary/20 text-primary text-[10px] px-1.5 py-0.5 rounded-full font-bold">
-                    {link.badge}
-                  </span>
-                )}
-              </Link>
-            ))}
-          </div>
-        </div>
-      )}
     </nav>
+
+    {/* Bottom navigation (mobile only) */}
+    <nav className="bottom-nav">
+      {navLinks.map((link) => (
+        <Link
+          key={link.to}
+          to={link.to}
+          className={`bottom-nav-item ${isActive(link.to) ? 'active' : ''}`}
+        >
+          {link.badge && (
+            <span className="bn-badge">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary opacity-75"></span>
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-primary"></span>
+            </span>
+          )}
+          {link.icon && <link.icon className="h-5 w-5" />}
+          <span>{link.label === 'Watch Party' ? 'Party' : link.label}</span>
+        </Link>
+      ))}
+    </nav>
+    </>
   );
 }
