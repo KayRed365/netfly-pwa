@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Urbanist:wght@300;400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&display=swap');
 
 @tailwind base;
 @tailwind components;
@@ -48,6 +48,18 @@
     --ring: 40 50% 62%;
 
     --radius: 1rem;
+    /* Échelle de rayons du Netfly Player (il n'utilise pas un radius unique partout) */
+    --radius-pill: 24px;   /* barre de recherche, boutons principaux, chips */
+    --radius-card: 12px;   /* cartes live/grille */
+    --radius-poster: 14px; /* affiches films/séries */
+    --radius-hero: 28px;   /* conteneur lecteur/hero */
+
+    /* Dégradé or exact du Netfly Player (4 arrêts, 135deg) — à utiliser pour
+       les CTA principaux, logo, barres de progression, au lieu d'un à-plat */
+    --gradient-gold: linear-gradient(135deg, #8f6b2a, #f0d28f 45%, #b98c3e 70%, #e6c47e);
+    --gold-solid: #d2ae6d;
+    --gold-bright: #f0d28f;
+    --live-green: #2fc26b;
 
     /* Glass effects - Premium glassmorphism */
     --glass-bg: 0 0% 100% / 0.05;
@@ -183,9 +195,10 @@
     transform: scale(0.98);
   }
 
-  /* Button styles - Glass */
+  /* Button styles - Glass (forme pilule comme sur le Netfly Player : .tab/.chip/.search-bar button) */
   .glass-button {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 font-medium transition-all;
+    @apply inline-flex items-center justify-center gap-2 rounded-full px-5 py-2.5 font-medium transition-all;
+    max-width: 100%;
     background: hsla(var(--glass-bg));
     backdrop-filter: blur(10px);
     border: 1px solid hsla(var(--glass-border));
@@ -200,17 +213,17 @@
     transform: scale(0.98);
   }
 
-  /* Primary Button - Gold accent */
+  /* Primary Button - dégradé or exact du Player (.btn / .cb.main / .search-bar button) */
   .glass-button-primary {
     @apply glass-button;
-    background: hsl(var(--primary));
-    color: hsl(var(--primary-foreground));
+    background: var(--gradient-gold);
+    color: #111;
     border: none;
     font-weight: 600;
   }
 
   .glass-button-primary:hover {
-    background: hsl(40 50% 55%);
+    filter: brightness(1.08);
     box-shadow: var(--shadow-glow);
   }
 
@@ -225,6 +238,14 @@
     @apply h-2 w-2 rounded-full;
     background: hsl(var(--live-foreground));
     animation: pulse-live 2s ease-in-out infinite;
+  }
+
+  /* Pastille verte des chaines Live TV — exactement .dot.alive sur le Netfly Player
+     (point vert qui "brille", pas rouge/blanc comme .live-badge ci-dessus) */
+  .channel-live-dot {
+    @apply inline-block h-1.5 w-1.5 rounded-full;
+    background: var(--live-green);
+    box-shadow: 0 0 5px var(--live-green);
   }
 
   /* Quality Badge - Glass style */

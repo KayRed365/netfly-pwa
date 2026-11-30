@@ -82,7 +82,7 @@ export default {
         "3xl": "2rem",
       },
       fontFamily: {
-        sans: ['Urbanist', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+        sans: ['Outfit', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
       },
       boxShadow: {
         glass: "var(--shadow-glass)",

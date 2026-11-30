@@ -214,6 +214,13 @@ export interface Channel {
   logo: string;
   category: string;
   player_url: string;
+  // Champs additionnels (optionnels pour rester compatible avec un backend
+  // qui ne les renverrait pas encore) : pays/drapeau + qualité par chaîne.
+  category_id?: string;
+  country?: string | null;
+  country_code?: string | null;
+  quality?: string;
+  live?: boolean;
 }
 
 export interface LiveChannels {
