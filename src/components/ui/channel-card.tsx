@@ -9,13 +9,29 @@ interface ChannelCardProps {
 
 // Drapeau pays (comme flag()/NETFLY_FLAGS sur le Netfly Player) : lookup
 // dynamique par code ISO sur le set SVG de country-flag-icons.
-function CountryFlag({ code }: { code?: string | null }) {
+export function CountryFlag({
+  code,
+  size = 'sm',
+  className = '',
+}: {
+  code?: string | null;
+  size?: 'sm' | 'md';
+  className?: string;
+}) {
   if (!code) return null;
   const Flag = (Flags as Record<string, React.ComponentType<{ className?: string; title?: string }>>)[
     code.toUpperCase()
   ];
   if (!Flag) return null;
-  return <Flag title={code} className="h-3 w-4 shrink-0 rounded-[2px] object-cover" />;
+  // Tailles/rayons exacts du Netfly Player : .fg.s (24x16, radius 4px) et .fg (52x36, radius 9px)
+  const dims = size === 'sm' ? 'h-4 w-6 rounded-[4px]' : 'h-9 w-[52px] rounded-[9px]';
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center justify-center overflow-hidden border border-white/10 bg-[#1a1a1a] ${dims} ${className}`}
+    >
+      <Flag title={code} className="h-full w-full object-cover" />
+    </span>
+  );
 }
 
 export default function ChannelCard({ channel, onClick }: ChannelCardProps) {
@@ -27,7 +43,7 @@ export default function ChannelCard({ channel, onClick }: ChannelCardProps) {
       onClick={() => onClick(channel)}
       className="channel-card group w-full"
     >
-      {/* Logo */}
+      {/* Logo + drapeau en badge dans le coin, comme .lc .fg.s sur le Player */}
       <div className="relative mb-3 h-20 w-20 overflow-hidden rounded-2xl bg-glass-hover p-2">
         {!imageLoaded && !imageError && (
           <div className="skeleton absolute inset-0" />
@@ -42,6 +58,11 @@ export default function ChannelCard({ channel, onClick }: ChannelCardProps) {
           onLoad={() => setImageLoaded(true)}
           onError={() => setImageError(true)}
         />
+        {channel.country_code && (
+          <div className="absolute right-1 top-1">
+            <CountryFlag code={channel.country_code} size="sm" />
+          </div>
+        )}
       </div>
 
       {/* Statut live — pastille verte qui brille, comme .dot.alive sur le Netfly Player */}
@@ -52,10 +73,7 @@ export default function ChannelCard({ channel, onClick }: ChannelCardProps) {
 
       {/* Info */}
       <h4 className="line-clamp-2 text-sm font-semibold">{channel.name}</h4>
-      <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
-        <CountryFlag code={channel.country_code} />
-        <span className="truncate">{channel.category}</span>
-      </div>
+      <p className="mt-1 truncate text-xs text-muted-foreground">{channel.category}</p>
     </button>
   );
 }

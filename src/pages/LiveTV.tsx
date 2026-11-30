@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { Radio } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
-import ChannelCard from '@/components/ui/channel-card';
+import ChannelCard, { CountryFlag } from '@/components/ui/channel-card';
 import { ChannelCardSkeleton } from '@/components/ui/custom-skeleton';
 import PlayerModal from '@/components/ui/player-modal';
 import CreateRoomModal from '@/components/watch-party/CreateRoomModal';
@@ -14,6 +14,7 @@ export default function LiveTV() {
   const [isLoading, setIsLoading] = useState(true);
   const [hasError, setHasError] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [selectedCountry, setSelectedCountry] = useState<string>('all');
   const [visibleCount, setVisibleCount] = useState(60);
   const [selectedChannel, setSelectedChannel] = useState<Channel | null>(null);
   const [showWatchPartyModal, setShowWatchPartyModal] = useState(false);
