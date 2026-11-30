@@ -1,10 +1,17 @@
 import { fixObjectEncoding } from './encoding';
 import { security } from './security';
 
-// Surchargeable via VITE_API_BASE_URL/VITE_API_KEY (build-time) pour pointer temporairement
-// vers un autre déploiement de netfly-api (ex: pendant que le backend habituel est suspendu).
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'https://netfly-api.onrender.com';
-const API_KEY = import.meta.env.VITE_API_KEY || 'netfly$404#581919';
+// Configuration build-time (Vite). ATTENTION : toute variable VITE_* finit dans le JavaScript livré
+// au navigateur, elle n'est donc PAS secrète. Sprint 1 remplacera cet appel direct par un BFF
+// (backend-for-frontend) qui détiendra la clé côté serveur. En attendant, plus aucune valeur
+// n'est écrite en dur ici : sans configuration, l'application signale l'erreur au lieu d'utiliser
+// une clé connue de tous.
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+const API_KEY = import.meta.env.VITE_API_KEY || '';
+
+if (!API_BASE_URL || !API_KEY) {
+  console.error('[netfly] VITE_API_BASE_URL ou VITE_API_KEY manquante au build : les appels API échoueront.');
+}
 
 const CACHE_KEY = 'netfly_api_cache_v5';
 const CACHE_TTL = {
@@ -85,6 +92,10 @@ async function cachedFetch<T>(url: string, ttl: number): Promise<T> {
   const cached = memoryCache.get(url);
   if (cached && Date.now() - cached.timestamp < ttl) {
     return cached.data as T;
+  }
+
+  if (!API_BASE_URL || !API_KEY) {
+    throw new Error('API non configurée (VITE_API_BASE_URL / VITE_API_KEY)');
   }
 
   const response = await fetch(url, {
