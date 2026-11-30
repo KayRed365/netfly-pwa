@@ -14,6 +14,7 @@ export default function LiveTV() {
   const [isLoading, setIsLoading] = useState(true);
   const [hasError, setHasError] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [visibleCount, setVisibleCount] = useState(60);
   const [selectedChannel, setSelectedChannel] = useState<Channel | null>(null);
   const [showWatchPartyModal, setShowWatchPartyModal] = useState(false);
   const [activeWatchRoom, setActiveWatchRoom] = useState<WatchRoom | null>(null);
@@ -48,11 +49,22 @@ export default function LiveTV() {
     ];
   }, [liveData]);
 
-  const displayedChannels = useMemo(() => {
+  const filteredChannels = useMemo(() => {
     if (!liveData) return [];
     if (selectedCategory === 'all') return liveData.all_channels;
     return liveData.categories[selectedCategory] || [];
   }, [liveData, selectedCategory]);
+
+  // Avec ~3000 chaines, tout monter d'un coup (3000 <img> + noeuds DOM) fait
+  // exploser la RAM de l'onglet : on n'affiche qu'un lot a la fois.
+  const displayedChannels = useMemo(
+    () => filteredChannels.slice(0, visibleCount),
+    [filteredChannels, visibleCount]
+  );
+
+  useEffect(() => {
+    setVisibleCount(60);
+  }, [selectedCategory]);
 
   const handleChannelClick = (channel: Channel) => {
     setSelectedChannel(channel);
@@ -134,6 +146,18 @@ export default function LiveTV() {
               </div>
             ))}
         </div>
+
+        {/* Charger plus (pagination cote client, evite de tout monter d'un coup) */}
+        {!isLoading && !hasError && visibleCount < filteredChannels.length && (
+          <div className="mt-6 flex justify-center">
+            <button
+              onClick={() => setVisibleCount((c) => c + 60)}
+              className="glass-button"
+            >
+              Afficher plus ({filteredChannels.length - visibleCount} restantes)
+            </button>
+          </div>
+        )}
 
         {/* Error */}
         {!isLoading && hasError && (

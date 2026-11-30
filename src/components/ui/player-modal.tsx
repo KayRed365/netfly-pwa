@@ -10,7 +10,16 @@ import {
   ShieldOff,
   Users,
 } from 'lucide-react';
+import Hls from 'hls.js';
 import { updateWatchProgress } from '@/lib/api';
+
+// Flux live (ParaTV/Samsung TV Plus) = liens .m3u8 directs, pas des pages a
+// iframer : on les joue avec un vrai <video> + hls.js (comme le watch party),
+// sinon le navigateur essaie de charger le flux comme une page et affiche
+// une icone de fichier casse.
+function isHlsUrl(url?: string): boolean {
+  return !!url && /\.m3u8(\?|$)/i.test(url);
+}
 
 interface StreamOption {
   url: string;
@@ -95,6 +104,7 @@ export default function PlayerModal({
   onWatchParty,
 }: PlayerModalProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const hideControlsTimeoutRef = useRef<number | null>(null);
 
   const [selectedPlayer, setSelectedPlayer] = useState(initialPlayer);
@@ -115,6 +125,37 @@ export default function PlayerModal({
     () => normalizeStreamUrl(currentStream?.url),
     [currentStream?.url]
   );
+  const isLiveHls = !showTrailer && isHlsUrl(currentStreamUrl);
+
+  // Flux live HLS : <video> + hls.js (pas d'iframe, pas de calque "protection anti-pub")
+  useEffect(() => {
+    if (!isLiveHls) return;
+    const video = videoRef.current;
+    if (!video || !currentStreamUrl) return;
+
+    let hls: Hls | null = null;
+
+    if (video.canPlayType('application/vnd.apple.mpegurl')) {
+      video.src = currentStreamUrl;
+    } else if (Hls.isSupported()) {
+      hls = new Hls({ enableWorker: true, lowLatencyMode: true });
+      hls.loadSource(currentStreamUrl);
+      hls.attachMedia(video);
+    }
+
+    const playPromise = video.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {
+        // autoplay bloqué par le navigateur : l'utilisateur lancera via les controles natifs
+      });
+    }
+
+    return () => {
+      hls?.destroy();
+      video.removeAttribute('src');
+      video.load();
+    };
+  }, [isLiveHls, currentStreamUrl]);
 
   // Auto-hide controls in fullscreen
   const resetHideControlsTimer = useCallback(
@@ -404,8 +445,8 @@ export default function PlayerModal({
               </div>
             )}
 
-            {/* Protection Toggle */}
-            {!showTrailer && hasStreamingOptions && (
+            {/* Protection Toggle (sans objet pour un flux live HLS direct) */}
+            {!showTrailer && hasStreamingOptions && !isLiveHls && (
               <button
                 onClick={() => {
                   toggleProtection();
@@ -462,6 +503,14 @@ export default function PlayerModal({
               className="absolute inset-0 h-full w-full"
               allowFullScreen
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+            />
+          ) : isLiveHls ? (
+            <video
+              ref={videoRef}
+              className="absolute inset-0 h-full w-full"
+              controls
+              autoPlay
+              playsInline
             />
           ) : currentStreamUrl ? (
             <>
