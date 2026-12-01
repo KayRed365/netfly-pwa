@@ -1,210 +1,103 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Film, Tv, Radio, SlidersHorizontal } from 'lucide-react';
+import { Film, Tv, Star, Flame } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
-import MediaCard from '@/components/ui/media-card';
+import TitleCard from '@/components/ui/title-card';
 import { MediaCardSkeleton } from '@/components/ui/custom-skeleton';
-import { getTopMovies, getTopSeries, type Movie, type Series } from '@/lib/api';
+import { getChart, type ChartName, type TitleCard as Card } from '@/lib/catalog';
 
-type ContentType = 'all' | 'movies' | 'series';
-type SortOption = 'popularity' | 'rating' | 'title';
+/**
+ * Explorateur : 100 % IMDb.
+ *
+ * Avant, cette page appelait getTopMovies/getTopSeries, c'est-à-dire le "top"
+ * de French-Stream. Le classement dépendait donc d'un site scrapé, de ses choix
+ * éditoriaux et de son domaine du moment. On part maintenant des classements
+ * IMDb : populaires et mieux notés, films et séries.
+ */
+
+const TABS: { id: ChartName; label: string; icon: typeof Film }[] = [
+  { id: 'popular_movies', label: 'Films populaires', icon: Flame },
+  { id: 'popular_series', label: 'Séries populaires', icon: Tv },
+  { id: 'top_movies', label: 'Films les mieux notés', icon: Star },
+  { id: 'top_series', label: 'Séries les mieux notées', icon: Film },
+];
 
 export default function Browse() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const [contentType, setContentType] = useState<ContentType>(
-    (searchParams.get('type') as ContentType) || 'all'
+  const initial = (searchParams.get('chart') as ChartName) || 'popular_movies';
+  const [chart, setChart] = useState<ChartName>(
+    TABS.some((t) => t.id === initial) ? initial : 'popular_movies'
   );
-  const [sortBy, setSortBy] = useState<SortOption>('popularity');
-  const [movies, setMovies] = useState<Movie[]>([]);
-  const [series, setSeries] = useState<Series[]>([]);
-  const [moviesPage, setMoviesPage] = useState(1);
-  const [seriesPage, setSeriesPage] = useState(1);
+  const [items, setItems] = useState<Card[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [hasMoreMovies, setHasMoreMovies] = useState(true);
-  const [hasMoreSeries, setHasMoreSeries] = useState(true);
-  const observerRef = useRef<IntersectionObserver | null>(null);
-  const loadMoreRef = useRef<HTMLDivElement>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  const fetchContent = useCallback(async () => {
+  const load = useCallback(async (name: ChartName) => {
     setIsLoading(true);
+    setError(null);
     try {
-      const promises: Promise<any>[] = [];
-
-      if (contentType === 'all' || contentType === 'movies') {
-        promises.push(getTopMovies(moviesPage));
-      }
-      if (contentType === 'all' || contentType === 'series') {
-        promises.push(getTopSeries(seriesPage));
-      }
-
-      const results = await Promise.all(promises);
-
-      let resultIndex = 0;
-      if (contentType === 'all' || contentType === 'movies') {
-        const moviesData = results[resultIndex++];
-        if (moviesPage === 1) {
-          setMovies(moviesData.movies);
-        } else {
-          setMovies((prev) => [...prev, ...moviesData.movies]);
-        }
-        setHasMoreMovies(moviesData.movies.length > 0);
-      }
-
-      if (contentType === 'all' || contentType === 'series') {
-        const seriesData = results[resultIndex];
-        if (seriesPage === 1) {
-          setSeries(seriesData.series);
-        } else {
-          setSeries((prev) => [...prev, ...seriesData.series]);
-        }
-        setHasMoreSeries(seriesData.series.length > 0);
-      }
-    } catch (error) {
-      console.error('Error fetching content:', error);
+      const data = await getChart(name, 50);
+      setItems(data.items || []);
+    } catch {
+      setItems([]);
+      setError('Catalogue momentanément indisponible.');
     } finally {
       setIsLoading(false);
     }
-  }, [contentType, moviesPage, seriesPage]);
+  }, []);
 
   useEffect(() => {
-    fetchContent();
-  }, [fetchContent]);
+    load(chart);
+  }, [chart, load]);
 
-  useEffect(() => {
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0].isIntersecting && !isLoading) {
-          if ((contentType === 'all' || contentType === 'movies') && hasMoreMovies) {
-            setMoviesPage((p) => p + 1);
-          }
-          if ((contentType === 'all' || contentType === 'series') && hasMoreSeries) {
-            setSeriesPage((p) => p + 1);
-          }
-        }
-      },
-      { threshold: 0.1 }
-    );
-
-    observerRef.current = observer;
-
-    if (loadMoreRef.current) {
-      observer.observe(loadMoreRef.current);
-    }
-
-    return () => observer.disconnect();
-  }, [contentType, hasMoreMovies, hasMoreSeries, isLoading]);
-
-  const handleTypeChange = (type: ContentType) => {
-    setContentType(type);
-    setMovies([]);
-    setSeries([]);
-    setMoviesPage(1);
-    setSeriesPage(1);
-    setSearchParams({ type });
+  const select = (name: ChartName) => {
+    setChart(name);
+    setSearchParams({ chart: name });
   };
-
-  const sortContent = <T extends { title: string; rating?: number }>(
-    items: T[]
-  ): T[] => {
-    return [...items].sort((a, b) => {
-      switch (sortBy) {
-        case 'rating':
-          return (b.rating || 0) - (a.rating || 0);
-        case 'title':
-          return a.title.localeCompare(b.title);
-        default:
-          return 0;
-      }
-    });
-  };
-
-  const allContent = [
-    ...sortContent(movies).map((m) => ({ ...m, type: 'movie' as const })),
-    ...sortContent(series).map((s) => ({ ...s, type: 'series' as const })),
-  ];
-
-  const displayContent =
-    contentType === 'all'
-      ? allContent
-      : contentType === 'movies'
-        ? sortContent(movies).map((m) => ({ ...m, type: 'movie' as const }))
-        : sortContent(series).map((s) => ({ ...s, type: 'series' as const }));
-
-  const filters = [
-    { id: 'all', label: 'Tout', icon: SlidersHorizontal },
-    { id: 'movies', label: 'Films', icon: Film },
-    { id: 'series', label: 'S\u00E9ries', icon: Tv },
-  ];
 
   return (
     <div className="min-h-screen bg-background">
       <Navbar />
 
-      <div className="container mx-auto px-4 pt-24 pb-16 md:px-8">
-        {/* Header */}
-        <div className="mb-8">
-          <h1 className="mb-2 text-3xl font-bold md:text-4xl">Explorer</h1>
-          <p className="text-muted-foreground">
-            D&eacute;couvrez notre catalogue de films et s&eacute;ries
+      <div className="pad-safe-top pb-16">
+        <div className="page-x mb-6 pt-6">
+          <h1 className="hero-title !text-[clamp(24px,1.4vw+16px,38px)]">Explorer</h1>
+          <p className="mt-1 text-muted-foreground">
+            Classements IMDb, mis à jour chaque jour.
           </p>
         </div>
 
-        {/* Filters */}
-        <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex gap-2">
-            {filters.map((filter) => (
-              <button
-                key={filter.id}
-                onClick={() => handleTypeChange(filter.id as ContentType)}
-                className={`filter-button ${contentType === filter.id ? 'active' : ''}`}
-              >
-                <filter.icon className="h-4 w-4" />
-                {filter.label}
-              </button>
-            ))}
-          </div>
-
-          <select
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as SortOption)}
-            className="glass-button cursor-pointer !py-2 !px-4 text-sm"
-          >
-            <option value="popularity">Popularit&eacute;</option>
-            <option value="rating">Note</option>
-            <option value="title">A-Z</option>
-          </select>
+        <div className="page-x mb-6 flex flex-wrap gap-2">
+          {TABS.map((tab) => (
+            <button
+              key={tab.id}
+              onClick={() => select(tab.id)}
+              className={`filter-button ${chart === tab.id ? 'active' : ''}`}
+            >
+              <tab.icon className="h-4 w-4" />
+              {tab.label}
+            </button>
+          ))}
         </div>
 
-        {/* Content Grid */}
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-          {displayContent.map((item, index) => (
-            <div key={`${item.type}-${item.url}-${index}`} className="animate-fade-in-up" style={{ animationDelay: `${(index % 12) * 0.05}s` }}>
-              <MediaCard
-                type={item.type}
-                title={item.title}
-                url={item.url}
-                cover={item.cover}
-                rating={item.rating}
-                quality={'quality' in item ? item.quality : undefined}
-                episodes={'episodes' in item ? item.episodes : undefined}
-              />
+        <div className="grid-fluid">
+          {items.map((item, index) => (
+            <div
+              key={item.id}
+              className="animate-fade-in-up"
+              style={{ animationDelay: `${(index % 12) * 0.04}s` }}
+            >
+              <TitleCard item={item} />
             </div>
           ))}
 
-          {/* Loading Skeletons */}
           {isLoading &&
-            Array.from({ length: 12 }).map((_, i) => (
-              <MediaCardSkeleton key={`skeleton-${i}`} />
-            ))}
+            Array.from({ length: 18 }).map((_, i) => <MediaCardSkeleton key={`sk-${i}`} />)}
         </div>
 
-        {/* Load More Trigger */}
-        <div ref={loadMoreRef} className="mt-8 h-10" />
-
-        {/* No Results */}
-        {!isLoading && displayContent.length === 0 && (
-          <div className="py-20 text-center">
-            <p className="text-lg text-muted-foreground">Aucun contenu trouv&eacute;</p>
+        {!isLoading && items.length === 0 && (
+          <div className="page-x py-20 text-center text-muted-foreground">
+            {error || 'Aucun contenu trouvé'}
           </div>
         )}
       </div>
