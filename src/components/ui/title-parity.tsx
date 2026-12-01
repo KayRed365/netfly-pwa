@@ -1,6 +1,7 @@
+import type { ReactNode, CSSProperties } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  TrendingUp, TrendingDown, Users, Trophy, Star, MessageSquareQuote,
+  Users, Trophy, Star, MessageSquareQuote,
   Gauge, Music2, ShieldAlert, Film, Clapperboard, CalendarDays, Clock,
 } from 'lucide-react';
 import type { TitleExtra } from '@/lib/catalog-extra';
@@ -16,6 +17,10 @@ function fmtDate(value?: string) {
 
 function tone(score: number) {
   return score >= 61 ? 'critic-good' : score >= 40 ? 'critic-mixed' : 'critic-bad';
+}
+
+function ring(value: number): CSSProperties {
+  return { ['--v' as string]: value } as CSSProperties;
 }
 
 /** Classifications d'age, France en premier. */
@@ -44,7 +49,7 @@ export function TitleNumbers({ extra, kind }: { extra: TitleExtra | null; kind: 
   const box = kind === 'movie' ? extra.box_office : undefined;
   const ratio = extra.glance?.profit_ratio;
 
-  const success: { label: string; value: string; trend?: JSX.Element }[] = [];
+  const success: { label: string; value: string; trend?: ReactNode }[] = [];
   if (s.votes) success.push({ label: 'Votes IMDb', value: nf.format(s.votes) });
   if (s.popularity_rank) {
     const t = s.popularity_trend;
@@ -139,13 +144,13 @@ export function TitleCritics({ extra, kind }: { extra: TitleExtra | null; kind: 
             <div className="flex flex-wrap gap-6">
               {typeof meta === 'number' && (
                 <div className="critic">
-                  <div className={`critic-ring ${tone(meta)}`} style={{ ['--v' as string]: meta }}><span>{meta}</span></div>
+                  <div className={`critic-ring ${tone(meta)}`} style={ring(meta)}><span>{meta}</span></div>
                   <p>Metascore<small>{metaAvg ? 'moyenne des saisons' : 'presse spécialisée'}</small></p>
                 </div>
               )}
               {typeof tomato === 'number' && (
                 <div className="critic">
-                  <div className={`critic-ring ${tone(tomato)}`} style={{ ['--v' as string]: tomato }}><span>{tomato}%</span></div>
+                  <div className={`critic-ring ${tone(tomato)}`} style={ring(tomato)}><span>{tomato}%</span></div>
                   <p>Rotten Tomatoes<small>{c.tomatometer_is_average ? 'moyenne des saisons' : 'critiques positives'}</small></p>
                 </div>
               )}
@@ -164,7 +169,12 @@ export function TitleCritics({ extra, kind }: { extra: TitleExtra | null; kind: 
             <p className="panel-label"><MessageSquareQuote className="h-4 w-4" strokeWidth={1.75} /> L’avis le plus utile</p>
             <blockquote>« {review.text} »</blockquote>
             <footer>
-              {typeof review.rating === 'number' && <><Star className="mr-1 inline h-3.5 w-3.5 text-[#f0d28f]" fill="currentColor" /><b>{review.rating}/10</b> · </>}
+              {typeof review.rating === 'number' && (
+                <>
+                  <Star className="mr-1 inline h-3.5 w-3.5 text-[#f0d28f]" fill="currentColor" />
+                  <b>{review.rating}/10</b> ·{' '}
+                </>
+              )}
               Spectateur IMDb
             </footer>
           </figure>
@@ -265,5 +275,3 @@ export function TitleMoreFacts({ extra }: { extra: TitleExtra | null }) {
     </section>
   );
 }
-
-export { TrendingUp, TrendingDown };
