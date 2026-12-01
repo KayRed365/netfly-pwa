@@ -14,6 +14,7 @@ import LiveTV from "./pages/LiveTV";
 import Favorites from "./pages/Favorites";
 import WatchParty from "./pages/WatchParty";
 import NotFound from "./pages/NotFound";
+import AppPromo from "./components/pwa/AppPromo";
 
 const queryClient = new QueryClient();
 
@@ -32,6 +33,7 @@ const App = () => {
       <TooltipProvider>
         <Toaster />
         <Sonner />
+        <AppPromo />
         <BrowserRouter>
           <Routes>
             <Route path="/" element={<Index />} />

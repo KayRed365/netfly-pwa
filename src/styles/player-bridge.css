@@ -1,0 +1,35 @@
+/* Pont Netfly Player : seul le lecteur est affiché, plein écran, au-dessus de tout. */
+.pb-backdrop{position:fixed;inset:0;z-index:10000;background:#000;animation:pbIn .28s cubic-bezier(.2,.8,.2,1)}
+.pb-shell{position:absolute;inset:0;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.pb-frame{width:100%;height:100%;border:0;display:block;background:#000}
+.pb-tools{position:absolute;top:calc(env(safe-area-inset-top) + 12px);right:calc(env(safe-area-inset-right) + 64px);display:flex;gap:8px;z-index:2;opacity:.92;transition:opacity .3s}
+.pb-tools:hover{opacity:1}
+.pb-chip{padding:8px 12px!important;font-size:13px!important;min-height:40px}
+.pb-menu{position:absolute;right:0;top:calc(100% + 6px);min-width:220px;max-height:50vh;overflow:auto;border-radius:16px;padding:6px;display:flex;flex-direction:column;gap:2px;animation:pbIn .2s}
+.pb-menu button{display:flex;justify-content:space-between;gap:10px;text-align:left;padding:9px 12px;border-radius:10px;font-size:13px;color:rgba(255,255,255,.85)}
+.pb-menu button:hover{background:rgba(255,255,255,.08)}
+.pb-menu button.on{color:#f0d28f;background:rgba(210,174,109,.14)}
+.pb-menu em{font-style:normal;font-size:11px;color:#9a9a9a}
+.pb-empty,.pb-fail{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:#fff;gap:12px}
+.pb-fail{background:rgba(0,0,0,.6)}
+.pb-fail-card{max-width:420px;margin:0 16px;padding:24px;border-radius:22px}
+.pb-fail-card h3{font-weight:700;font-size:18px;margin-bottom:6px}
+.pb-fail-card p{color:#9a9a9a;font-size:14px}
+.pb-fail-actions{display:flex;gap:8px;justify-content:center;margin-top:16px}
+@keyframes pbIn{from{opacity:0;transform:scale(.985)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.pb-backdrop,.pb-menu{animation:none}}
+
+/* Popup app native */
+.ap-backdrop{position:fixed;inset:0;z-index:9500;display:grid;place-items:center;padding:16px;background:rgba(0,0,0,.55);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);animation:pbIn .3s cubic-bezier(.2,.8,.2,1)}
+.ap-card{position:relative;width:min(440px,100%);border-radius:24px;padding:24px;color:#fff}
+.ap-badge{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:700;letter-spacing:.06em;color:#f0d28f;background:rgba(210,174,109,.14);border:1px solid rgba(210,174,109,.45)}
+.ap-title{margin-top:12px;font-size:22px;font-weight:700;line-height:1.15}
+.ap-gold{background:linear-gradient(135deg,#8f6b2a,#f0d28f 45%,#b98c3e 70%,#e6c47e);-webkit-background-clip:text;background-clip:text;color:transparent}
+.ap-list{margin-top:14px;display:grid;gap:8px;font-size:14px;color:rgba(255,255,255,.82)}
+.ap-list li{display:flex;gap:10px;align-items:flex-start}
+.ap-list svg{flex:none;margin-top:2px;color:#d2ae6d}
+.ap-actions{margin-top:18px;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.ap-actions a{justify-content:center}
+.ap-check{margin-top:14px;display:flex;align-items:center;gap:8px;font-size:13px;color:#9a9a9a;cursor:pointer;user-select:none}
+.ap-check input{width:16px;height:16px;accent-color:#d2ae6d}
+.ap-close{position:absolute;top:12px;right:12px}
