@@ -22,8 +22,39 @@ async function v2<T>(path: string): Promise<T> {
   return res.json();
 }
 
-/** Mots-cles chauds du moment pour la page Recherche. */
+export interface HotKeyword {
+  label: string;
+  heat: 'ultra' | 'hot';
+}
+
+/** Mots-cles chauds du moment, avec leur niveau de chaleur. */
+export async function getHotKeywords(): Promise<HotKeyword[]> {
+  const data = await v2<{ keywords?: HotKeyword[]; items?: string[] }>('/suggestions');
+  if (data.keywords?.length) return data.keywords;
+  // Compatibilite avec l'ancienne forme de reponse.
+  return (data.items || []).map((label, i) => ({ label, heat: i < 3 ? 'ultra' : 'hot' }));
+}
+
+/** Ancien nom, conserve pour les appels existants. */
 export async function getSuggestions(): Promise<string[]> {
-  const data = await v2<{ items?: string[] }>('/suggestions');
-  return data.items || [];
+  return (await getHotKeywords()).map((k) => k.label);
+}
+
+export interface EpisodeSource {
+  id: string;
+  provider: string;
+  hoster: string;
+  lang: string;
+}
+
+export interface SeasonSources {
+  season: number;
+  /** cle = numero d'episode sous forme de chaine */
+  episodes: Record<string, EpisodeSource[]>;
+  status: 'matched' | 'empty' | 'no_match' | 'not_series';
+}
+
+/** Lecteurs disponibles pour chaque episode d'une saison. */
+export async function getSeasonSources(token: string, season: number): Promise<SeasonSources> {
+  return v2<SeasonSources>(`/title/${encodeURIComponent(token)}/season/${season}/sources`);
 }
