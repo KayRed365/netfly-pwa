@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Search as SearchIcon, X, Clock, Film, Tv, Layers } from 'lucide-react';
+import { Search as SearchIcon, X, Clock, Film, Tv, Layers, Flame } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import TitleCard from '@/components/ui/title-card';
 import { MediaCardSkeleton } from '@/components/ui/custom-skeleton';
 import { getSearchHistory, saveSearchHistory, clearSearchHistory } from '@/lib/api';
 import { searchTitles, getTrending, type TitleCard as Card } from '@/lib/catalog';
+import { getSuggestions } from '@/lib/catalog-extra';
 
 type TabType = 'all' | 'movie' | 'series';
 
@@ -16,11 +17,8 @@ const TABS: { id: TabType; label: string; icon: typeof Film }[] = [
 
 /**
  * Recherche unifiée : une carte par œuvre, jamais une par site scrapé.
- *
- * Les résultats viennent d'IMDb puis sont enrichis côté API (note, genres,
- * synopsis, durée) : la carte retournable montre donc la même chose que sur
- * l'accueil. Les courts-métrages, clips et fiches sans affiche sont écartés
- * côté serveur, ce qui supprime les résultats incohérents.
+ * Avant la frappe : mots-clés chauds du moment (titres les plus populaires),
+ * historique, puis une rangée de séries du moment.
  */
 export default function Search() {
   const [query, setQuery] = useState('');
@@ -30,10 +28,14 @@ export default function Search() {
   const [history, setHistory] = useState<string[]>([]);
   const [hasSearched, setHasSearched] = useState(false);
   const [trending, setTrending] = useState<Card[]>([]);
+  const [hot, setHot] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setHistory(getSearchHistory());
+    getSuggestions()
+      .then(setHot)
+      .catch(() => setHot([]));
     getTrending('series', 12)
       .then((data) => setTrending(data.items || []))
       .catch(() => setTrending([]));
@@ -59,7 +61,6 @@ export default function Search() {
     }
   }, []);
 
-  // Recherche à la frappe, avec une pause pour ne pas marteler l'API.
   useEffect(() => {
     if (query.trim().length < 2) {
       setResults([]);
@@ -84,7 +85,6 @@ export default function Search() {
       <Navbar />
 
       <div className="pad-safe-top pb-16">
-        {/* Barre de recherche */}
         <div className="page-x pt-6">
           <div className="mx-auto w-full max-w-3xl">
             <div className="search-input">
@@ -110,9 +110,6 @@ export default function Search() {
           </div>
         </div>
 
-        {/* Onglets : conteneur dédié et centré. Auparavant ils vivaient dans un
-            flex justify-between partagé avec d'autres éléments, ce qui les
-            collait à gauche et dupliquait le fond sur certains écrans. */}
         {hasSearched && (
           <div className="page-x mt-5">
             <div className="mx-auto flex w-full max-w-3xl items-center justify-center gap-2">
@@ -124,16 +121,13 @@ export default function Search() {
                 >
                   <tab.icon className="h-4 w-4" />
                   <span>{tab.label}</span>
-                  {counts[tab.id] > 0 && (
-                    <span className="ml-1 opacity-60">{counts[tab.id]}</span>
-                  )}
+                  {counts[tab.id] > 0 && <span className="ml-1 opacity-60">{counts[tab.id]}</span>}
                 </button>
               ))}
             </div>
           </div>
         )}
 
-        {/* Résultats */}
         {hasSearched ? (
           <div className="mt-7">
             {isLoading ? (
@@ -156,14 +150,35 @@ export default function Search() {
               </div>
             ) : (
               <div className="page-x py-20 text-center">
-                <p className="text-muted-foreground">
-                  {error || `Aucun résultat pour « ${query} »`}
-                </p>
+                <p className="text-muted-foreground">{error || `Aucun résultat pour « ${query} »`}</p>
               </div>
             )}
           </div>
         ) : (
           <div className="mt-8 space-y-10">
+            {hot.length > 0 && (
+              <section>
+                <div className="row-head">
+                  <h2 className="row-title flex items-center gap-2">
+                    <Flame className="h-4 w-4 text-[var(--gold-solid)]" strokeWidth={1.9} />
+                    Mots-clés chauds
+                  </h2>
+                </div>
+                <div className="page-x flex flex-wrap gap-2">
+                  {hot.map((word, i) => (
+                    <button
+                      key={word}
+                      onClick={() => setQuery(word)}
+                      className="glass-button !py-2 !text-sm animate-fade-in-up"
+                      style={{ animationDelay: `${i * 0.03}s` }}
+                    >
+                      {word}
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+
             {history.length > 0 && (
               <section>
                 <div className="row-head">
@@ -183,11 +198,7 @@ export default function Search() {
                 </div>
                 <div className="page-x flex flex-wrap gap-2">
                   {history.map((term) => (
-                    <button
-                      key={term}
-                      onClick={() => setQuery(term)}
-                      className="glass-button !py-2 !text-sm"
-                    >
+                    <button key={term} onClick={() => setQuery(term)} className="glass-button !py-2 !text-sm">
                       {term}
                     </button>
                   ))}
