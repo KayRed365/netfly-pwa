@@ -3,6 +3,7 @@ import App from "./App.tsx";
 import "./index.css";
 import "./styles/legacy.css";
 import "./styles/refine.css";
+import "./styles/live.css";
 import "@/lib/security"; // Initialize security defenses
 import { armImmersive } from "@/lib/pwa";
 
