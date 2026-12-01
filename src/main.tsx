@@ -7,6 +7,7 @@ import "./styles/live.css";
 import "./styles/watch-party.css";
 import "./styles/watch-party-room.css";
 import "./styles/title-parity.css";
+import "./styles/search.css";
 import "@/lib/security"; // Initialize security defenses
 import { armImmersive } from "@/lib/pwa";
 import { preloadChannels } from "@/lib/channels";

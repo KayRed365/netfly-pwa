@@ -1,13 +1,15 @@
 import { useState } from 'react';
-import { Clock, CalendarClock, Play, Loader2 } from 'lucide-react';
+import { Clock, CalendarClock, Play, Loader2, AlignLeft } from 'lucide-react';
 import ImdbIcon from '@/components/ui/imdb-icon';
 import EpisodeSheet, { formatAirDate, type EpisodeView } from '@/components/ui/episode-sheet';
 
 /**
  * Rangée d'épisodes.
- *  - diffusé + source trouvée : lecture directe (bouton Lire au survol)
+ *  - diffusé + source trouvée : bouton « Regarder » toujours visible sous la carte
  *  - diffusé sans source : image grisée + « Bientôt sur Netfly »
  *  - à venir : image grisée + « À venir · 12 déc. »
+ * « Lire la suite » ouvre le résumé complet. La miniature n'est plus le seul
+ * point d'entrée (pratique au tactile et quand les flux média arriveront).
  */
 export default function EpisodeRow({
   episodes,
@@ -80,29 +82,34 @@ export default function EpisodeRow({
                     </span>
                   )}
                 </div>
-                <div className="media-card-info">
-                  <h3 className="media-card-title">{ep.title || `Épisode ${ep.episode}`}</h3>
-                  {ep.synopsis && (
-                    <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-muted-foreground">{ep.synopsis}</p>
-                  )}
-                </div>
               </button>
 
-              {canPlay && onPlayEpisode && (
-                <button
-                  type="button"
-                  onClick={() => onPlayEpisode(ep.episode)}
-                  disabled={busy}
-                  className="glass-icon absolute right-2 bottom-[46px] !h-9 !w-9 opacity-0 transition-opacity duration-300 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
-                  aria-label={`Lire l'épisode ${ep.episode}`}
-                >
-                  {busy ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Play className="h-4 w-4 fill-current text-[var(--gold-bright)]" />
+              <div className="media-card-info">
+                <h3 className="media-card-title">{ep.title || `Épisode ${ep.episode}`}</h3>
+                {ep.synopsis && (
+                  <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-muted-foreground">{ep.synopsis}</p>
+                )}
+                <div className="ep-actions">
+                  {canPlay && onPlayEpisode && (
+                    <button
+                      type="button"
+                      onClick={() => onPlayEpisode(ep.episode)}
+                      disabled={busy}
+                      className="ep-action play"
+                      aria-label={`Regarder l'épisode ${ep.episode}`}
+                    >
+                      {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5 fill-current" />}
+                      Regarder
+                    </button>
                   )}
-                </button>
-              )}
+                  {(ep.synopsis || ep.title) && (
+                    <button type="button" onClick={() => setOpen(ep)} className="ep-action">
+                      <AlignLeft className="h-3.5 w-3.5" strokeWidth={1.9} />
+                      Lire la suite
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
           );
         })}
