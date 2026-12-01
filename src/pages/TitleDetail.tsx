@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import Hls from 'hls.js';
-import { ArrowLeft, Play, Film, Loader2, Plus, Check, X } from 'lucide-react';
+import { ArrowLeft, Play, Film, Loader2, Plus, Check, X, Clock } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import ImdbIcon from '@/components/ui/imdb-icon';
 import PlayerModal from '@/components/ui/player-modal';
+import Lightbox, { type LightboxSource } from '@/components/ui/lightbox';
 import { isFavorite, toggleFavorite } from '@/lib/api';
 import {
   getSeason,
@@ -18,7 +19,7 @@ import {
   type TitleDetails,
 } from '@/lib/catalog';
 
-/** Bande-annonce IMDb lue directement (HLS ou MP4), sans YouTube. */
+/** Bande-annonce IMDb lue directement (HLS ou MP4), sans passer par nos serveurs. */
 function TrailerPlayer({ hls, mp4, onClose }: { hls?: string | null; mp4?: string | null; onClose: () => void }) {
   const ref = useRef<HTMLVideoElement | null>(null);
 
@@ -44,15 +45,14 @@ function TrailerPlayer({ hls, mp4, onClose }: { hls?: string | null; mp4?: strin
   }, [hls, mp4]);
 
   return (
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/95 p-2" onClick={onClose}>
-      <div className="relative w-full max-w-5xl overflow-hidden rounded-2xl border border-white/10" onClick={(e) => e.stopPropagation()}>
-        <button
-          onClick={onClose}
-          className="absolute right-3 top-3 z-10 glass-button !rounded-full !p-2"
-          aria-label="Fermer"
-        >
-          <X className="h-4 w-4" />
-        </button>
+    <div className="lightbox p-3" onClick={onClose}>
+      <button onClick={onClose} className="glass-icon absolute right-4 top-4 z-10" aria-label="Fermer">
+        <X className="h-5 w-5" strokeWidth={1.75} />
+      </button>
+      <div
+        className="w-full max-w-5xl overflow-hidden rounded-[var(--radius-sheet)] border border-white/10 animate-scale-in"
+        onClick={(e) => e.stopPropagation()}
+      >
         <video ref={ref} className="aspect-video w-full bg-black" controls playsInline />
       </div>
     </div>
@@ -64,6 +64,12 @@ function formatRuntime(minutes?: number) {
   const h = Math.floor(minutes / 60);
   const m = minutes % 60;
   return h ? `${h}h${String(m).padStart(2, '0')}` : `${m} min`;
+}
+
+interface LightboxState {
+  items: LightboxSource[];
+  index: number;
+  origin: DOMRect | null;
 }
 
 export default function TitleDetail() {
@@ -83,8 +89,8 @@ export default function TitleDetail() {
   const [playError, setPlayError] = useState<string | null>(null);
   const [showTrailer, setShowTrailer] = useState(false);
   const [isFav, setIsFav] = useState(() => isFavorite(`/t/${token}`));
+  const [lightbox, setLightbox] = useState<LightboxState | null>(null);
 
-  // Affichage immédiat avec la carte déjà connue, puis complétion par la fiche.
   const view: TitleDetails | null = details || (state.preview as TitleDetails) || null;
 
   useEffect(() => {
@@ -95,6 +101,7 @@ export default function TitleDetail() {
     setEpisodes([]);
     setSources([]);
     setSourcesState('idle');
+    window.scrollTo({ top: 0 });
     getTitle(token)
       .then((data) => {
         if (cancelled) return;
@@ -107,7 +114,6 @@ export default function TitleDetail() {
     };
   }, [token]);
 
-  // Sources : chargées en arrière-plan, la fiche s'affiche sans les attendre.
   useEffect(() => {
     if (!details) return;
     let cancelled = false;
@@ -147,7 +153,6 @@ export default function TitleDetail() {
     if (!view || playableSources.length === 0) return;
     setPlayError(null);
     try {
-      // Les jetons sont résolus au clic uniquement : aucun lien réel dans la page.
       const resolved = await Promise.allSettled(playableSources.map((s) => resolvePlayUrl(s.id as string)));
       const options = resolved
         .map((result, index) =>
@@ -171,7 +176,6 @@ export default function TitleDetail() {
     }
   }
 
-  // « Regarder » depuis l'accueil : lancement dès que les sources sont prêtes.
   const autoplayDone = useRef(false);
   useEffect(() => {
     if (!state.autoplay || autoplayDone.current) return;
@@ -193,15 +197,29 @@ export default function TitleDetail() {
     setIsFav(added);
   }
 
+  function openLightbox(items: LightboxSource[], index: number, event: React.MouseEvent<HTMLElement>) {
+    setLightbox({ items, index, origin: event.currentTarget.getBoundingClientRect() });
+  }
+
+  // Bouton retour : historique si on vient de l'app, sinon accueil.
+  function goBack() {
+    if (window.history.length > 1) navigate(-1);
+    else navigate('/');
+  }
+
+  const backButton = (
+    <button onClick={goBack} className="back-fab glass-icon" aria-label="Retour">
+      <ArrowLeft className="h-5 w-5" strokeWidth={1.9} />
+    </button>
+  );
+
   if (error && !view) {
     return (
       <div className="min-h-screen bg-background">
         <Navbar />
-        <div className="container mx-auto px-4 pt-32 text-center">
-          <p className="text-lg text-muted-foreground">{error}</p>
-          <button onClick={() => navigate(-1)} className="glass-button mt-6 !px-6 !py-3">
-            <ArrowLeft className="h-4 w-4" /> Retour
-          </button>
+        {backButton}
+        <div className="page-x pt-40 text-center">
+          <p className="text-muted-foreground">{error}</p>
         </div>
       </div>
     );
@@ -211,6 +229,7 @@ export default function TitleDetail() {
     return (
       <div className="min-h-screen bg-background">
         <Navbar />
+        {backButton}
         <div className="flex min-h-screen items-center justify-center">
           <Loader2 className="h-8 w-8 animate-spin text-primary" />
         </div>
@@ -222,42 +241,51 @@ export default function TitleDetail() {
   const runtime = formatRuntime(view.runtime_minutes);
   const hasTrailer = !!(view.trailer?.hls || view.trailer?.mp4);
   const isMovie = view.kind === 'movie';
+  const gallery: LightboxSource[] = (view.backdrops || []).map((src) => ({ src, caption: view.title }));
+  const castGallery: LightboxSource[] = (view.cast || [])
+    .filter((p) => !!p.photo)
+    .map((p) => ({ src: p.photo as string, caption: p.role ? `${p.name} · ${p.role}` : p.name }));
+  const posterGallery: LightboxSource[] = [{ src: posterFor(view.poster, 'full'), caption: view.title }];
+  const seasonHasLinks = season !== null && seasonsWithLinks.has(season);
 
   return (
     <div className="min-h-screen bg-background">
-      <div className="ambient-glow" />
       <Navbar />
+      {backButton}
 
-      <section className="hero-section">
-        <div className="hero-backdrop">
-          <img src={backdrop} alt="" decoding="async" style={{ objectFit: 'cover' }} />
+      <section className="hero" style={{ height: 'auto', minHeight: 'min(78vh, 760px)' }}>
+        <div className="hero-media">
+          <img src={backdrop} alt="" decoding="async" fetchPriority="high" style={{ objectPosition: 'center 28%' }} />
         </div>
-        <div className="hero-gradient" />
+        <div className="hero-scrim" />
 
-        <div className="hero-content min-h-[70vh] pt-28">
-          <button onClick={() => navigate(-1)} className="glass-button mb-6 !px-4 !py-2 text-sm">
-            <ArrowLeft className="h-4 w-4" /> Retour
-          </button>
+        <div
+          className="relative z-10 flex min-h-[min(78vh,760px)] flex-col justify-end page-x"
+          style={{ paddingTop: 'calc(var(--safe-top) + var(--nav-h) + 72px)', paddingBottom: 'clamp(28px, 4vh, 56px)' }}
+        >
+          <div className="flex flex-col gap-5 md:flex-row md:items-end">
+            <button
+              type="button"
+              onClick={(e) => openLightbox(posterGallery, 0, e)}
+              className="hidden w-[clamp(130px,12vw,200px)] shrink-0 overflow-hidden rounded-[var(--radius-poster)] shadow-2xl transition-transform duration-300 hover:scale-[1.03] md:block"
+              aria-label="Agrandir l'affiche"
+            >
+              <img src={posterFor(view.poster, 'card')} alt={view.title} className="w-full" />
+            </button>
 
-          <div className="flex flex-col gap-6 md:flex-row md:items-end">
-            <img
-              src={posterFor(view.poster, 'card')}
-              alt={view.title}
-              className="hidden w-48 shrink-0 rounded-[var(--radius-poster,10px)] shadow-2xl md:block"
-            />
-            <div className="min-w-0">
-              <h1 className="mb-3 text-3xl font-bold leading-tight md:text-5xl">{view.title}</h1>
+            <div className="min-w-0 max-w-3xl">
+              <h1 className="hero-title animate-fade-in-up">{view.title}</h1>
               {view.original_title && view.original_title !== view.title && (
-                <p className="mb-3 text-sm text-muted-foreground">{view.original_title}</p>
+                <p className="mt-1 text-[var(--fs-meta)] text-muted-foreground">{view.original_title}</p>
               )}
 
-              <div className="mb-4 flex flex-wrap items-center gap-2 text-sm">
+              <div className="mt-3 flex flex-wrap items-center gap-1.5 animate-fade-in-up stagger-1">
                 {typeof view.rating === 'number' && view.rating > 0 && (
-                  <span className="glass-badge flex items-center gap-1.5">
-                    <ImdbIcon className="h-3.5 w-3.5 text-primary" />
+                  <span className="glass-badge !text-[var(--gold-bright)]">
+                    <ImdbIcon className="h-3 w-3" />
                     {view.rating.toFixed(1)}
                     {view.vote_count ? (
-                      <span className="text-muted-foreground">· {view.vote_count.toLocaleString('fr-FR')}</span>
+                      <span className="font-normal text-white/50">· {view.vote_count.toLocaleString('fr-FR')}</span>
                     ) : null}
                   </span>
                 )}
@@ -268,47 +296,61 @@ export default function TitleDetail() {
                   </span>
                 )}
                 {runtime && <span className="glass-badge">{runtime}</span>}
+                {view.kind === 'series' && details?.seasons?.length ? (
+                  <span className="glass-badge">
+                    {details.seasons.length} saison{details.seasons.length > 1 ? 's' : ''}
+                  </span>
+                ) : null}
                 {view.certifications?.[0] && <span className="glass-badge">{view.certifications[0].split(':')[1]}</span>}
-                {view.genres?.map((genre) => (
-                  <span key={genre} className="glass-badge">{genre}</span>
+                {view.genres?.slice(0, 4).map((genre) => (
+                  <span key={genre} className="glass-badge !text-white/70">{genre}</span>
                 ))}
               </div>
 
-              {view.synopsis && <p className="mb-6 max-w-2xl text-base text-muted-foreground md:text-lg">{view.synopsis}</p>}
+              {view.synopsis && (
+                <p className="mt-3 max-w-[62ch] text-[var(--fs-body)] leading-relaxed text-white/70 line-clamp-3 animate-fade-in-up stagger-2">
+                  {view.synopsis}
+                </p>
+              )}
 
-              <div className="flex flex-wrap gap-3">
+              <div className="mt-5 flex flex-wrap gap-2.5 animate-fade-in-up stagger-3">
                 {isMovie && (
                   <button
                     onClick={playMovie}
                     disabled={sourcesState !== 'done' || playableSources.length === 0}
-                    className="glass-button-primary !px-8 !py-4 text-lg disabled:opacity-50"
+                    className="glass-button-primary disabled:opacity-50"
+                    style={{ padding: '11px 24px' }}
                   >
                     {sourcesState === 'loading' ? (
-                      <Loader2 className="h-5 w-5 animate-spin" />
+                      <Loader2 className="h-4 w-4 animate-spin" />
                     ) : (
-                      <Play className="h-5 w-5 fill-current" />
+                      <Play className="h-4 w-4 fill-current" />
                     )}
                     {sourcesState === 'loading'
                       ? 'Recherche des sources…'
                       : playableSources.length > 0
                         ? 'Regarder'
-                        : 'Aucune source'}
+                        : 'Bientôt disponible'}
                   </button>
                 )}
                 {hasTrailer && (
-                  <button onClick={() => setShowTrailer(true)} className="glass-button !px-6 !py-4">
-                    <Film className="h-5 w-5" /> Bande-annonce
+                  <button onClick={() => setShowTrailer(true)} className="glass-button" style={{ padding: '11px 20px' }}>
+                    <Film className="h-4 w-4" strokeWidth={1.75} /> Bande-annonce
                   </button>
                 )}
-                <button onClick={onToggleFavorite} className="glass-button !px-6 !py-4">
-                  {isFav ? <Check className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
+                <button
+                  onClick={onToggleFavorite}
+                  className={`glass-button ${isFav ? 'glass-gold' : ''}`}
+                  style={{ padding: '11px 20px' }}
+                >
+                  {isFav ? <Check className="h-4 w-4" /> : <Plus className="h-4 w-4" strokeWidth={1.75} />}
                   {isFav ? 'Dans ma liste' : 'Ma liste'}
                 </button>
               </div>
 
               {playError && <p className="mt-3 text-sm text-red-400">{playError}</p>}
               {isMovie && sourcesState === 'done' && playableSources.length > 0 && (
-                <p className="mt-3 text-xs text-muted-foreground">
+                <p className="mt-2.5 text-[11px] text-muted-foreground">
                   {playableSources.length} source{playableSources.length > 1 ? 's' : ''} disponible{playableSources.length > 1 ? 's' : ''}
                 </p>
               )}
@@ -317,81 +359,161 @@ export default function TitleDetail() {
         </div>
       </section>
 
-      <div className="relative z-10 mx-auto max-w-7xl space-y-12 px-4 pb-16 md:px-8">
+      <div className="relative z-10 pb-16 pt-6">
         {view.kind === 'series' && details?.seasons && details.seasons.length > 0 && (
-          <section>
-            <div className="mb-4 flex flex-wrap items-center gap-2">
-              <h2 className="mr-2 text-xl font-bold md:text-2xl">Épisodes</h2>
+          <section className="section">
+            <div className="row-head !items-center">
+              <h2 className="row-title">
+                Épisodes
+                {!episodesLoading && episodes.length > 0 && (
+                  <span className="ml-2 text-[var(--fs-meta)] font-normal text-muted-foreground">
+                    {episodes.length} épisode{episodes.length > 1 ? 's' : ''}
+                  </span>
+                )}
+              </h2>
+            </div>
+
+            <div className="row !pb-3" style={{ ['--n' as string]: 'auto' }}>
               {details.seasons.map((n) => (
                 <button
                   key={n}
                   onClick={() => setSeason(n)}
-                  className={`rounded-full px-4 py-1.5 text-sm font-medium transition-all ${
-                    season === n
-                      ? 'bg-primary text-primary-foreground'
-                      : 'border border-white/10 bg-white/5 text-white/70 hover:bg-white/10'
-                  }`}
+                  className={`filter-button !flex-none ${season === n ? 'active' : ''}`}
                 >
                   Saison {n}
-                  {seasonsWithLinks.has(n) && <span className="ml-1.5 inline-block h-1.5 w-1.5 rounded-full bg-[hsl(var(--live-green,142_71%_45%))] align-middle" />}
+                  {seasonsWithLinks.has(n) && <span className="channel-live-dot" />}
                 </button>
               ))}
             </div>
 
-            {episodesLoading ? (
-              <div className="flex justify-center py-10">
-                <Loader2 className="h-6 w-6 animate-spin text-primary" />
-              </div>
-            ) : (
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {episodes.map((ep) => (
-                  <article key={`${ep.season}-${ep.episode}`} className="overflow-hidden rounded-[var(--radius-card,14px)] border border-white/10 bg-white/[0.04]">
-                    <div className="relative aspect-video bg-black/40">
-                      {ep.still && <img src={ep.still} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />}
-                      <span className="glass-badge absolute left-2 top-2 text-[10px]">Épisode {ep.episode}</span>
+            <div className="row row-wide py-2">
+              {episodesLoading
+                ? Array.from({ length: 6 }).map((_, i) => (
+                    <div key={i}>
+                      <div className="skeleton aspect-video" />
+                      <div className="mt-2 h-3 w-2/3 rounded-full bg-white/5" />
                     </div>
-                    <div className="p-3">
-                      <h3 className="line-clamp-1 text-sm font-semibold">{ep.title || `Épisode ${ep.episode}`}</h3>
-                      {ep.synopsis && <p className="mt-1 line-clamp-3 text-xs text-muted-foreground">{ep.synopsis}</p>}
-                    </div>
-                  </article>
-                ))}
-              </div>
-            )}
-            <p className="mt-4 text-xs text-muted-foreground">
-              La lecture par épisode arrive avec la prochaine mise à jour. Le point vert indique les saisons déjà trouvées chez nos sources.
+                  ))
+                : episodes.map((ep) => {
+                    const available = seasonHasLinks;
+                    return (
+                      <article key={`${ep.season}-${ep.episode}`} className="media-card">
+                        <div className="media-card-image-wrapper wide">
+                          {ep.still ? (
+                            <button
+                              type="button"
+                              className="h-full w-full"
+                              onClick={(e) =>
+                                openLightbox(
+                                  episodes.filter((x) => !!x.still).map((x) => ({ src: x.still as string, caption: `É${x.episode} · ${x.title || ''}` })),
+                                  episodes.filter((x) => !!x.still).findIndex((x) => x.episode === ep.episode),
+                                  e
+                                )
+                              }
+                              aria-label={`Agrandir l'image de l'épisode ${ep.episode}`}
+                            >
+                              <img
+                                src={ep.still}
+                                alt=""
+                                loading="lazy"
+                                decoding="async"
+                                className={`media-card-image ${available ? '' : 'grayscale-[.85] opacity-60'}`}
+                              />
+                            </button>
+                          ) : (
+                            <div className="coming-soon">
+                              <Clock className="h-5 w-5" strokeWidth={1.5} />
+                              <span className="text-[10px] font-semibold uppercase tracking-[.14em]">Bientôt</span>
+                            </div>
+                          )}
+                          <span className="glass-badge absolute left-2 top-2 !text-[10px]">É{ep.episode}</span>
+                          {typeof ep.rating === 'number' && ep.rating > 0 && (
+                            <span className="card-rating !left-auto !right-2 !top-2">
+                              <ImdbIcon className="h-2.5 w-2.5" />
+                              {ep.rating.toFixed(1)}
+                            </span>
+                          )}
+                          {!available && (
+                            <span className="absolute bottom-2 left-2 rounded-full bg-black/60 px-2 py-0.5 text-[9.5px] font-semibold uppercase tracking-[.12em] text-white/60">
+                              Coming soon
+                            </span>
+                          )}
+                        </div>
+                        <div className="media-card-info">
+                          <h3 className="media-card-title">{ep.title || `Épisode ${ep.episode}`}</h3>
+                          {ep.synopsis && <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-muted-foreground">{ep.synopsis}</p>}
+                        </div>
+                      </article>
+                    );
+                  })}
+            </div>
+            <p className="page-x mt-1 text-[11px] text-muted-foreground">
+              Le point vert indique les saisons déjà trouvées chez nos sources. La lecture épisode par épisode arrive juste après.
             </p>
           </section>
         )}
 
-        {view.cast && view.cast.length > 0 && (
-          <section>
-            <h2 className="mb-4 text-xl font-bold md:text-2xl">Distribution</h2>
-            <div className="carousel-scroll gap-4">
-              {view.cast.map((person, index) => (
-                <div key={`${person.name}-${index}`} className="carousel-item w-28 shrink-0 text-center">
-                  <div className="mx-auto mb-2 h-24 w-24 overflow-hidden rounded-full border border-white/10 bg-white/5">
-                    {person.photo && <img src={person.photo} alt={person.name} loading="lazy" className="h-full w-full object-cover" />}
+        {gallery.length > 1 && (
+          <section className="section">
+            <div className="row-head">
+              <h2 className="row-title">Images</h2>
+            </div>
+            <div className="row row-wide py-2">
+              {gallery.map((item, index) => (
+                <button
+                  key={item.src}
+                  type="button"
+                  onClick={(e) => openLightbox(gallery, index, e)}
+                  className="media-card"
+                  aria-label={`Agrandir l'image ${index + 1}`}
+                >
+                  <div className="media-card-image-wrapper wide">
+                    <img src={item.src} alt="" loading="lazy" decoding="async" className="media-card-image" />
                   </div>
-                  <p className="line-clamp-1 text-xs font-semibold">{person.name}</p>
-                  {person.role && <p className="line-clamp-1 text-[11px] text-muted-foreground">{person.role}</p>}
-                </div>
+                </button>
               ))}
             </div>
           </section>
         )}
 
-        {view.backdrops && view.backdrops.length > 1 && (
-          <section>
-            <h2 className="mb-4 text-xl font-bold md:text-2xl">Images</h2>
-            <div className="carousel-scroll gap-4">
-              {view.backdrops.slice(1).map((src) => (
-                <img key={src} src={src} alt="" loading="lazy" className="carousel-item h-40 w-72 shrink-0 rounded-[var(--radius-card,14px)] object-cover" />
-              ))}
+        {view.cast && view.cast.length > 0 && (
+          <section className="section">
+            <div className="row-head">
+              <h2 className="row-title">Distribution</h2>
+            </div>
+            <div className="row py-2" style={{ ['--n' as string]: 'auto' }}>
+              {view.cast.map((person, index) => {
+                const photoIndex = castGallery.findIndex((p) => p.src === person.photo);
+                return (
+                  <div key={`${person.name}-${index}`} className="!flex-[0_0_clamp(76px,7vw,108px)] text-center">
+                    <button
+                      type="button"
+                      disabled={!person.photo}
+                      onClick={(e) => person.photo && openLightbox(castGallery, photoIndex, e)}
+                      className="mx-auto mb-2 block aspect-square w-full overflow-hidden rounded-full border border-white/10 bg-white/5 transition-transform duration-300 hover:scale-105 hover:border-[rgba(210,174,109,.5)]"
+                      aria-label={person.name}
+                    >
+                      {person.photo && <img src={person.photo} alt="" loading="lazy" className="h-full w-full object-cover" />}
+                    </button>
+                    <p className="line-clamp-1 text-[11px] font-semibold">{person.name}</p>
+                    {person.role && <p className="line-clamp-1 text-[10px] text-muted-foreground">{person.role}</p>}
+                  </div>
+                );
+              })}
             </div>
           </section>
         )}
       </div>
+
+      {lightbox && (
+        <Lightbox
+          items={lightbox.items}
+          index={lightbox.index}
+          origin={lightbox.origin}
+          onClose={() => setLightbox(null)}
+          onIndexChange={(index) => setLightbox((current) => (current ? { ...current, index, origin: null } : current))}
+        />
+      )}
 
       {showTrailer && hasTrailer && (
         <TrailerPlayer hls={view.trailer?.hls} mp4={view.trailer?.mp4} onClose={() => setShowTrailer(false)} />
