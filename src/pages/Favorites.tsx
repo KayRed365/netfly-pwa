@@ -1,8 +1,16 @@
-import { useState, useEffect } from 'react';
-import { Heart, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Heart, X } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
-import MediaCard from '@/components/ui/media-card';
 import { getFavorites, toggleFavorite, type FavoriteItem } from '@/lib/api';
+
+/** Un favori ajoute depuis la nouvelle fiche est deja /t/nf_... ; les anciens
+ *  favoris gardent l'ancienne route pour ne rien casser. */
+function hrefFor(item: FavoriteItem) {
+  if (item.url.startsWith('/')) return item.url;
+  const route = item.type === 'series' ? '/series' : '/movie';
+  return `${route}?url=${encodeURIComponent(item.url)}`;
+}
 
 export default function Favorites() {
   const [favorites, setFavorites] = useState<FavoriteItem[]>([]);
@@ -11,13 +19,8 @@ export default function Favorites() {
     setFavorites(getFavorites());
   }, []);
 
-  const handleRemove = (item: FavoriteItem) => {
-    toggleFavorite({
-      type: item.type,
-      url: item.url,
-      title: item.title,
-      cover: item.cover,
-    });
+  const remove = (item: FavoriteItem) => {
+    toggleFavorite({ type: item.type, url: item.url, title: item.title, cover: item.cover });
     setFavorites(getFavorites());
   };
 
@@ -25,47 +28,62 @@ export default function Favorites() {
     <div className="min-h-screen bg-background">
       <Navbar />
 
-      <div className="container mx-auto px-4 pt-24 pb-16 md:px-8">
-        {/* Header */}
-        <div className="mb-8">
-          <h1 className="mb-2 text-3xl font-bold md:text-4xl">Ma Liste</h1>
-          <p className="text-muted-foreground">
-            {favorites.length} &eacute;l&eacute;ment{favorites.length !== 1 ? 's' : ''} dans votre liste
+      <div className="pad-safe-top pb-16">
+        <div className="page-x pt-6">
+          <h1 className="hero-title !text-[clamp(26px,1.6vw+16px,44px)]">Ma liste</h1>
+          <p className="mt-1 text-[var(--fs-meta)] text-muted-foreground">
+            {favorites.length} titre{favorites.length !== 1 ? 's' : ''}
           </p>
         </div>
 
-        {/* Content */}
         {favorites.length > 0 ? (
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+          <div className="grid-fluid mt-7">
             {favorites.map((item, index) => (
               <div
                 key={item.url}
-                className="animate-fade-in-up group relative"
-                style={{ animationDelay: `${index * 0.05}s` }}
+                className="media-card group relative animate-fade-in-up"
+                style={{ animationDelay: `${(index % 12) * 0.04}s` }}
               >
-                <MediaCard
-                  type={item.type}
-                  title={item.title}
-                  url={item.url}
-                  cover={item.cover}
-                />
+                <Link to={hrefFor(item)} className="block">
+                  <div className="media-card-image-wrapper">
+                    <img
+                      src={item.cover || '/placeholder.svg'}
+                      alt={item.title}
+                      loading="lazy"
+                      decoding="async"
+                      className="media-card-image"
+                      onError={(e) => ((e.currentTarget as HTMLImageElement).src = '/placeholder.svg')}
+                    />
+                    <span className="glass-badge absolute bottom-2 left-2 !text-[10px]">
+                      {item.type === 'series' ? 'Série' : 'Film'}
+                    </span>
+                  </div>
+                  <div className="media-card-info">
+                    <h3 className="media-card-title">{item.title}</h3>
+                  </div>
+                </Link>
                 <button
-                  onClick={() => handleRemove(item)}
-                  className="absolute right-2 top-2 z-10 rounded-full bg-destructive p-2 text-destructive-foreground opacity-0 transition-opacity group-hover:opacity-100"
-                  title="Retirer de ma liste"
+                  onClick={() => remove(item)}
+                  className="glass-icon absolute right-2 top-2 !h-8 !w-8 opacity-0 transition-opacity duration-300 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
+                  aria-label={`Retirer ${item.title} de ma liste`}
                 >
-                  <Trash2 className="h-4 w-4" />
+                  <X className="h-4 w-4" strokeWidth={1.9} />
                 </button>
               </div>
             ))}
           </div>
         ) : (
-          <div className="py-20 text-center">
-            <Heart className="mx-auto mb-4 h-16 w-16 text-muted-foreground" />
-            <p className="text-lg text-muted-foreground">Votre liste est vide</p>
-            <p className="mt-2 text-sm text-muted-foreground">
-              Ajoutez des films et s&eacute;ries &agrave; votre liste pour les retrouver ici
+          <div className="page-x flex flex-col items-center py-24 text-center">
+            <span className="glass-icon mb-5 !h-16 !w-16">
+              <Heart className="h-7 w-7 text-[var(--gold-bright)]" strokeWidth={1.6} />
+            </span>
+            <h2 className="row-title">Votre liste est vide</h2>
+            <p className="mt-2 max-w-sm text-[var(--fs-body)] text-muted-foreground">
+              Ajoutez des films et des séries avec le bouton « Ma liste » sur leur fiche.
             </p>
+            <Link to="/browse" className="glass-button-primary mt-6" style={{ padding: '11px 24px' }}>
+              Explorer le catalogue
+            </Link>
           </div>
         )}
       </div>

@@ -1,20 +1,16 @@
-import { useState, useEffect, useMemo } from 'react';
-import { X, Search, Film, Tv, Radio, Loader2 } from 'lucide-react';
-import { Input } from '@/components/ui/input';
+import { useEffect, useState } from 'react';
+import { X, Search, Film, Tv, Radio, Upload, Loader2, Check } from 'lucide-react';
 import { toast } from 'sonner';
+import ImdbIcon from '@/components/ui/imdb-icon';
+import { getLiveChannels } from '@/lib/api';
 import {
-  getTopMovies,
-  getTopSeries,
-  getLiveChannels,
-  searchMovies,
-  searchSeries,
-  getMovieDetails,
-  getSeriesDetails,
-  type Movie,
-  type Series,
-  type Channel,
-} from '@/lib/api';
-import { Upload } from 'lucide-react';
+  getSources,
+  getTrending,
+  posterFor,
+  resolvePlayUrl,
+  searchTitles,
+  type TitleCard,
+} from '@/lib/catalog';
 import CustomMediaTab from './CustomMediaTab';
 
 interface ContentSelectorModalProps {
@@ -26,424 +22,256 @@ interface ContentSelectorModalProps {
     mediaType: 'movie' | 'series' | 'live';
     coverUrl: string;
     streamingOptions?: Array<{ url: string; player: string; version: string }>;
-    rawFile?: File; // For P2P Transfer
+    rawFile?: File;
   }) => void;
 }
 
-type ContentType = 'movies' | 'series' | 'live' | 'custom';
+type Tab = 'movie' | 'series' | 'live' | 'custom';
 
-export default function ContentSelectorModal({
-  isOpen,
-  onClose,
-  onSelectContent,
-}: ContentSelectorModalProps) {
-  const [activeTab, setActiveTab] = useState<ContentType>('movies');
-  const [movies, setMovies] = useState<Movie[]>([]);
-  const [series, setSeries] = useState<Series[]>([]);
-  const [channels, setChannels] = useState<Channel[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isLoadingContent, setIsLoadingContent] = useState(false);
+const TABS: { id: Tab; label: string; icon: typeof Film }[] = [
+  { id: 'movie', label: 'Films', icon: Film },
+  { id: 'series', label: 'Séries', icon: Tv },
+  { id: 'live', label: 'Live', icon: Radio },
+  { id: 'custom', label: 'Mon fichier', icon: Upload },
+];
 
-  // Global search (movies/series)
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<{ movies: Movie[]; series: Series[] }>({
-    movies: [],
-    series: [],
-  });
-  const [isSearching, setIsSearching] = useState(false);
-
-  // Live search (inside live tab)
-  const [liveSearchQuery, setLiveSearchQuery] = useState('');
+/**
+ * Selecteur de contenu de la Watch Party.
+ * Le catalogue vient d'IMDb (comme l'accueil), plus de French-Stream ici.
+ * Les liens de lecture d'un film sont resolus au clic par l'API.
+ */
+export default function ContentSelectorModal({ isOpen, onClose, onSelectContent }: ContentSelectorModalProps) {
+  const [tab, setTab] = useState<Tab>('movie');
+  const [query, setQuery] = useState('');
+  const [items, setItems] = useState<TitleCard[]>([]);
+  const [channels, setChannels] = useState<any[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [resolving, setResolving] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
 
-    async function loadData() {
-      setIsLoading(true);
-      try {
-        const [moviesData, seriesData, liveData] = await Promise.all([
-          getTopMovies(1),
-          getTopSeries(1),
-          getLiveChannels(),
-        ]);
-        // Increased preview limits
-        setMovies(moviesData.movies.slice(0, 40));
-        setSeries(seriesData.series.slice(0, 40));
-        setChannels(liveData.all_channels.slice(0, 90));
-      } catch (error) {
-        console.error('Error loading content:', error);
-      } finally {
-        setIsLoading(false);
-      }
-    }
-
-    loadData();
-  }, [isOpen]);
-
+  // Catalogue (tendances ou recherche) pour films et series.
   useEffect(() => {
-    if (!searchQuery.trim()) {
-      setSearchResults({ movies: [], series: [] });
-      setIsSearching(false);
-      return;
-    }
+    if (!isOpen || (tab !== 'movie' && tab !== 'series')) return;
+    let cancelled = false;
+    setLoading(true);
+    const term = query.trim();
+    const timer = setTimeout(
+      () => {
+        const request =
+          term.length >= 2
+            ? searchTitles(term).then((d) => (d.items || []).filter((i) => i.kind === tab))
+            : getTrending(tab, 24).then((d) => d.items || []);
+        request
+          .then((list) => !cancelled && setItems(list))
+          .catch(() => !cancelled && setItems([]))
+          .finally(() => !cancelled && setLoading(false));
+      },
+      term.length >= 2 ? 380 : 0
+    );
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isOpen, tab, query]);
 
-    const timer = setTimeout(async () => {
-      setIsSearching(true);
-      try {
-        const [moviesRes, seriesRes] = await Promise.all([
-          searchMovies(searchQuery, 20),
-          searchSeries(searchQuery, 20),
-        ]);
-        setSearchResults({
-          movies: moviesRes.results as unknown as Movie[],
-          series: seriesRes.results as unknown as Series[],
-        });
-      } catch (error) {
-        console.error('Search error:', error);
-      } finally {
-        setIsSearching(false);
-      }
-    }, 450);
-
-    return () => clearTimeout(timer);
-  }, [searchQuery]);
-
-  const liveFilteredChannels = useMemo(() => {
-    const q = liveSearchQuery.trim().toLowerCase();
-    if (!q) return channels;
-    return channels.filter((c) => c.name.toLowerCase().includes(q));
-  }, [channels, liveSearchQuery]);
-
-  const handleSelectMovie = async (movie: Movie) => {
-    setIsLoadingContent(true);
-    try {
-      const details = await getMovieDetails(movie.url);
-      const nonPremium = (details?.streaming || []).filter(
-        (s) => !s.player.toLowerCase().includes('premium')
-      );
-
-      // [New] Check downloads for direct links (Sync Ready) - STRICT FILTER
-      const isDirectVideo = (u: string) => /\.(mp4|m3u8|webm|mkv)(\?|$)/i.test(u);
-
-      const syncSources = (details?.downloads || []).map(d => ({
-        url: d.url,
-        player: `Serveur Synchro (${d.quality})`,
-        version: 'MP4'
-      })).filter(s => isDirectVideo(s.url));
-
-      const allOptions = [...syncSources, ...nonPremium];
-
-      if (!allOptions.length) {
-        toast.error('Aucune source stable disponible pour ce film');
-        return;
-      }
-
-      onSelectContent({
-        title: details.title,
-        mediaUrl: allOptions[0].url,
-        mediaType: 'movie',
-        coverUrl: details.cover,
-        streamingOptions: allOptions,
-      });
-      onClose();
-    } catch (error) {
-      console.error('Error loading movie details:', error);
-      toast.error('Erreur lors du chargement');
-    } finally {
-      setIsLoadingContent(false);
-    }
-  };
-
-  const handleSelectSeries = async (show: Series) => {
-    setIsLoadingContent(true);
-    try {
-      const cleanName = show.title.replace(/\s*-\s*Saison\s*\d+/i, '').trim();
-      const details = await getSeriesDetails(cleanName);
-      if (details?.seasons && details.seasons.length > 0) {
-        const firstSeason = details.seasons[0];
-        const firstEp = firstSeason.episodes[0];
-        if (firstEp) {
-          const streaming = [
-            ...(firstEp.streaming_vf || []).map((s) => ({ ...s, version: 'VF' })),
-            ...(firstEp.streaming_vostfr || []).map((s) => ({ ...s, version: 'VOSTFR' })),
-          ].filter((s) => !s.player.toLowerCase().includes('premium'));
-
-          // [New] Check downloads for direct links (Sync Ready) - STRICT FILTER
-          const isDirectVideo = (u: string) => /\.(mp4|m3u8|webm|mkv)(\?|$)/i.test(u);
-
-          const syncSources = (firstEp.downloads || []).map(d => ({
-            url: d.url,
-            player: `Serveur Synchro (${d.quality})`,
-            version: d.type || 'MP4'
-          })).filter(s => isDirectVideo(s.url));
-
-          const allOptions = [...syncSources, ...streaming];
-
-          if (!allOptions.length) {
-            toast.error('Aucune source stable disponible pour cette série');
-            return;
-          }
-
-          onSelectContent({
-            title: `${details.series_name} - S${firstSeason.season_number}E${firstEp.episode_number}`,
-            mediaUrl: allOptions[0].url,
-            mediaType: 'series',
-            coverUrl: firstSeason.cover,
-            streamingOptions: allOptions,
-          });
-          onClose();
-        }
-      }
-    } catch (error) {
-      console.error('Error loading series details:', error);
-      toast.error('Erreur lors du chargement');
-    } finally {
-      setIsLoadingContent(false);
-    }
-  };
-
-  const handleSelectChannel = (channel: Channel) => {
-    onSelectContent({
-      title: channel.name,
-      mediaUrl: channel.player_url,
-      mediaType: 'live',
-      coverUrl: channel.logo,
-    });
-    onClose();
-  };
+  // Chaines live (catalogue Live TV existant).
+  useEffect(() => {
+    if (!isOpen || tab !== 'live' || channels.length) return;
+    setLoading(true);
+    Promise.resolve(getLiveChannels() as any)
+      .then((data: any) => setChannels(Array.isArray(data) ? data : data?.channels || data?.items || []))
+      .catch(() => setChannels([]))
+      .finally(() => setLoading(false));
+  }, [isOpen, tab, channels.length]);
 
   if (!isOpen) return null;
 
-  const tabs = [
-    { id: 'movies', label: 'Films', icon: Film },
-    { id: 'series', label: 'Séries', icon: Tv },
-    { id: 'live', label: 'Live TV', icon: Radio },
-    { id: 'custom', label: 'Média Perso', icon: Upload },
-  ] as const;
+  async function pickTitle(item: TitleCard) {
+    if (item.kind === 'series') {
+      toast.info('La Watch Party par épisode arrive avec la lecture des séries.');
+      return;
+    }
+    setResolving(item.id);
+    try {
+      const data = await getSources(item.id);
+      const playable = (data.sources || []).filter((s) => !!s.id);
+      const resolved = await Promise.allSettled(playable.map((s) => resolvePlayUrl(s.id as string)));
+      const options = resolved
+        .map((r, i) =>
+          r.status === 'fulfilled'
+            ? { url: r.value.url, player: playable[i].hoster || 'Lecteur', version: playable[i].lang || 'VF' }
+            : null
+        )
+        .filter((o): o is { url: string; player: string; version: string } => !!o)
+        .filter((o) => !o.player.toLowerCase().includes('premium'));
+      if (!options.length) {
+        toast.error('Aucune source disponible pour ce titre pour le moment.');
+        return;
+      }
+      onSelectContent({
+        title: item.title,
+        mediaUrl: options[0].url,
+        mediaType: 'movie',
+        coverUrl: posterFor(item.poster, 'card'),
+        streamingOptions: options,
+      });
+    } catch {
+      toast.error('Impossible de récupérer les sources.');
+    } finally {
+      setResolving(null);
+    }
+  }
 
-  const hasSearchResults =
-    searchQuery && (searchResults.movies.length > 0 || searchResults.series.length > 0);
+  function pickChannel(c: any) {
+    const url = c.url || c.stream_url || c.streamUrl;
+    if (!url) return toast.error('Flux indisponible');
+    onSelectContent({
+      title: c.name || 'Live',
+      mediaUrl: url,
+      mediaType: 'live',
+      coverUrl: c.logo || c.image || '',
+      streamingOptions: [{ url, player: 'Live', version: c.quality || 'HD' }],
+    });
+  }
+
+  const liveVisible = channels
+    .filter((c) => !query.trim() || String(c.name || '').toLowerCase().includes(query.trim().toLowerCase()))
+    .slice(0, 120);
 
   return (
     <div
-      className="fixed inset-0 z-[200] flex items-center justify-center bg-black/80 backdrop-blur-sm"
+      className="fixed inset-0 z-[70] flex items-end justify-center bg-black/70 backdrop-blur-md animate-fade-in sm:items-center sm:p-6"
       onClick={onClose}
     >
       <div
-        className="relative w-full max-w-4xl max-h-[80vh] mx-4 rounded-2xl overflow-hidden"
-        style={{
-          background:
-            'linear-gradient(180deg, rgba(28,28,30,0.98) 0%, rgba(18,18,20,0.98) 100%)',
-          backdropFilter: 'blur(25px)',
-          border: '1px solid rgba(255,255,255,0.1)',
-        }}
+        className="glass flex h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-t-[22px] sm:h-[82vh] sm:rounded-[22px] animate-scale-in"
         onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-label="Choisir un contenu"
       >
-        {isLoadingContent && (
-          <div className="absolute inset-0 z-50 bg-black/60 flex items-center justify-center">
-            <div className="flex items-center gap-3 glass-button !py-3 !px-6">
-              <Loader2 className="h-5 w-5 animate-spin" />
-              Chargement...
-            </div>
-          </div>
-        )}
-
-        <div className="flex items-center justify-between p-4 border-b border-white/10">
-          <h2 className="text-lg font-semibold">Sélectionner un contenu</h2>
-          <button onClick={onClose} className="glass-button !p-2">
-            <X className="h-5 w-5" />
+        <div className="flex items-center justify-between gap-3 px-5 pt-5">
+          <h2 className="row-title">Choisir un contenu</h2>
+          <button onClick={onClose} className="glass-icon" aria-label="Fermer">
+            <X className="h-5 w-5" strokeWidth={1.75} />
           </button>
         </div>
 
-        {/* Search (movies/series) */}
-        <div className="p-4 border-b border-white/10">
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Rechercher un film ou une série..."
-              className="pl-10 bg-white/5 border-white/10"
-            />
-            {isSearching && (
-              <Loader2 className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 animate-spin text-primary" />
-            )}
-          </div>
+        <div className="flex flex-wrap items-center justify-center gap-2 px-5 pt-4">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              onClick={() => {
+                setTab(t.id);
+                setQuery('');
+              }}
+              className={`filter-button ${tab === t.id ? 'active' : ''}`}
+            >
+              <t.icon className="h-4 w-4" strokeWidth={1.75} />
+              {t.label}
+            </button>
+          ))}
         </div>
 
-        {!hasSearchResults && (
-          <div className="flex gap-2 p-4 border-b border-white/10">
-            {tabs.map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
-                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${activeTab === tab.id
-                  ? 'bg-primary/20 text-primary border border-primary/30'
-                  : 'bg-white/5 text-white/70 border border-transparent hover:bg-white/10'
-                  }`}
-              >
-                <tab.icon className="h-4 w-4" />
-                {tab.label}
-              </button>
-            ))}
+        {tab !== 'custom' && (
+          <div className="px-5 pt-4">
+            <div className="search-input mx-auto max-w-2xl">
+              <Search className="h-5 w-5 shrink-0 text-muted-foreground" />
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={tab === 'live' ? 'Rechercher une chaîne…' : 'Rechercher un titre…'}
+                aria-label="Rechercher"
+              />
+            </div>
           </div>
         )}
 
-        <div className="p-4 overflow-y-auto max-h-[50vh]">
-          {isLoading ? (
-            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-3">
-              {Array.from({ length: 12 }).map((_, i) => (
-                <div key={i} className="aspect-[2/3] rounded-lg bg-white/5 animate-pulse" />
+        <div className="mt-4 flex-1 overflow-y-auto px-5 pb-6">
+          {tab === 'custom' ? (
+            <CustomMediaTab onSelect={(c) => onSelectContent(c)} />
+          ) : loading ? (
+            <div className="flex h-40 items-center justify-center">
+              <Loader2 className="h-7 w-7 animate-spin text-primary" />
+            </div>
+          ) : tab === 'live' ? (
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(110px,1fr))] gap-3">
+              {liveVisible.map((c, i) => (
+                <button
+                  key={`${c.id || c.name}-${i}`}
+                  onClick={() => pickChannel(c)}
+                  className="group flex flex-col items-center gap-2 rounded-[14px] border border-white/10 bg-[#121212] p-3 transition-all duration-300 hover:border-[rgba(229,35,31,.5)] hover:bg-[#181818]"
+                >
+                  <div className="flex h-12 w-full items-center justify-center">
+                    {c.logo ? (
+                      <img src={c.logo} alt="" loading="lazy" className="max-h-10 max-w-[80%] object-contain" />
+                    ) : (
+                      <Radio className="h-6 w-6 text-white/40" />
+                    )}
+                  </div>
+                  <span className="line-clamp-1 text-[11px] font-medium text-white/80">{c.name}</span>
+                </button>
               ))}
             </div>
-          ) : hasSearchResults ? (
-            <div className="space-y-6">
-              {searchResults.movies.length > 0 && (
-                <div>
-                  <h3 className="text-sm font-medium text-muted-foreground mb-3 flex items-center gap-2">
-                    <Film className="h-4 w-4" />
-                    Films
-                  </h3>
-                  <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-3">
-                    {searchResults.movies.map((movie) => (
-                      <button
-                        key={movie.url || movie.id}
-                        onClick={() => handleSelectMovie(movie)}
-                        className="group relative aspect-[2/3] rounded-lg overflow-hidden bg-white/5"
-                      >
-                        <img
-                          src={(movie as any).image || movie.cover}
-                          alt={movie.title}
-                          className="h-full w-full object-cover transition-transform group-hover:scale-110"
-                          loading="lazy"
-                        />
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-2">
-                          <span className="text-xs font-medium line-clamp-2">{movie.title}</span>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-              {searchResults.series.length > 0 && (
-                <div>
-                  <h3 className="text-sm font-medium text-muted-foreground mb-3 flex items-center gap-2">
-                    <Tv className="h-4 w-4" />
-                    Séries
-                  </h3>
-                  <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-3">
-                    {searchResults.series.map((show) => (
-                      <button
-                        key={(show as any).url || show.id}
-                        onClick={() => handleSelectSeries(show)}
-                        className="group relative aspect-[2/3] rounded-lg overflow-hidden bg-white/5"
-                      >
-                        <img
-                          src={(show as any).image || show.cover}
-                          alt={show.title}
-                          className="h-full w-full object-cover transition-transform group-hover:scale-110"
-                          loading="lazy"
-                        />
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-2">
-                          <span className="text-xs font-medium line-clamp-2">{show.title}</span>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          ) : (
+          ) : items.length ? (
             <>
-              {activeTab === 'movies' && (
-                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-3">
-                  {movies.map((movie) => (
-                    <button
-                      key={movie.id}
-                      onClick={() => handleSelectMovie(movie)}
-                      className="group relative aspect-[2/3] rounded-lg overflow-hidden bg-white/5"
-                    >
-                      <img
-                        src={movie.cover}
-                        alt={movie.title}
-                        className="h-full w-full object-cover transition-transform group-hover:scale-110"
-                        loading="lazy"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-2">
-                        <span className="text-xs font-medium line-clamp-2">{movie.title}</span>
-                      </div>
-                    </button>
-                  ))}
-                </div>
+              {tab === 'series' && (
+                <p className="mb-3 text-center text-[11px] text-muted-foreground">
+                  Les séries seront jouables en Watch Party dès que la lecture par épisode sera branchée.
+                </p>
               )}
-
-              {activeTab === 'series' && (
-                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-3">
-                  {series.map((show) => (
-                    <button
-                      key={show.id}
-                      onClick={() => handleSelectSeries(show)}
-                      className="group relative aspect-[2/3] rounded-lg overflow-hidden bg-white/5"
-                    >
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(118px,1fr))] gap-3">
+                {items.map((item) => (
+                  <button
+                    key={item.id}
+                    onClick={() => pickTitle(item)}
+                    disabled={!!resolving}
+                    className={`media-card text-left ${item.kind === 'series' ? 'opacity-60' : ''}`}
+                  >
+                    <div className="media-card-image-wrapper">
                       <img
-                        src={show.cover}
-                        alt={show.title}
-                        className="h-full w-full object-cover transition-transform group-hover:scale-110"
+                        src={posterFor(item.poster, 'card')}
+                        alt={item.title}
                         loading="lazy"
+                        decoding="async"
+                        className="media-card-image"
                       />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-2">
-                        <span className="text-xs font-medium line-clamp-2">{show.title}</span>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {activeTab === 'live' && (
-                <div className="space-y-3">
-                  <div className="relative">
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                    <Input
-                      value={liveSearchQuery}
-                      onChange={(e) => setLiveSearchQuery(e.target.value)}
-                      placeholder="Rechercher une chaîne..."
-                      className="pl-10 bg-white/5 border-white/10"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 gap-3">
-                    {liveFilteredChannels.map((channel) => (
-                      <button
-                        key={channel.newsid}
-                        onClick={() => handleSelectChannel(channel)}
-                        className="group flex flex-col items-center gap-2 p-3 rounded-xl bg-white/5 hover:bg-white/10 transition-colors"
-                      >
-                        <div className="h-12 w-12 rounded-full bg-white p-2 flex items-center justify-center">
-                          <img
-                            src={channel.logo}
-                            alt={channel.name}
-                            className="max-h-full max-w-full object-contain"
-                            loading="lazy"
-                          />
-                        </div>
-                        <span className="text-[10px] text-center line-clamp-1 text-muted-foreground group-hover:text-foreground">
-                          {channel.name}
+                      {typeof item.rating === 'number' && item.rating > 0 && (
+                        <span className="card-rating">
+                          <ImdbIcon className="h-2.5 w-2.5" />
+                          {item.rating.toFixed(1)}
                         </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {activeTab === 'custom' && (
-                <CustomMediaTab onSelect={(content) => {
-                  onSelectContent(content);
-                  onClose();
-                }} />
-              )}
+                      )}
+                      {resolving === item.id && (
+                        <div className="absolute inset-0 flex items-center justify-center bg-black/60">
+                          <Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]" />
+                        </div>
+                      )}
+                    </div>
+                    <div className="media-card-info">
+                      <h3 className="media-card-title">{item.title}</h3>
+                      {item.year && <p className="text-[10px] text-muted-foreground">{item.year}</p>}
+                    </div>
+                  </button>
+                ))}
+              </div>
             </>
+          ) : (
+            <p className="py-16 text-center text-muted-foreground">Aucun résultat.</p>
           )}
         </div>
+
+        {resolving && (
+          <div className="flex items-center justify-center gap-2 border-t border-white/10 py-3 text-[12px] text-muted-foreground">
+            <Check className="h-4 w-4 text-[var(--gold-bright)]" />
+            Recherche des sources…
+          </div>
+        )}
       </div>
     </div>
   );

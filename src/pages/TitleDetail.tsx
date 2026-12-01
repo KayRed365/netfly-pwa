@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import Hls from 'hls.js';
-import { ArrowLeft, Play, Film, Loader2, Plus, Check, X, Clock } from 'lucide-react';
+import { ArrowLeft, Play, Film, Loader2, Plus, Check, X, CalendarClock } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import ImdbIcon from '@/components/ui/imdb-icon';
 import PlayerModal from '@/components/ui/player-modal';
 import Lightbox, { type LightboxSource } from '@/components/ui/lightbox';
+import EpisodeRow from '@/components/ui/episode-row';
+import type { EpisodeView } from '@/components/ui/episode-sheet';
 import { isFavorite, toggleFavorite } from '@/lib/api';
 import {
   getSeason,
@@ -27,14 +29,14 @@ function TrailerPlayer({ hls, mp4, onClose }: { hls?: string | null; mp4?: strin
     const video = ref.current;
     if (!video) return;
     let instance: Hls | null = null;
-    if (hls && Hls.isSupported()) {
+    if (mp4) {
+      video.src = mp4;
+    } else if (hls && Hls.isSupported()) {
       instance = new Hls();
       instance.loadSource(hls);
       instance.attachMedia(video);
     } else if (hls && video.canPlayType('application/vnd.apple.mpegurl')) {
       video.src = hls;
-    } else if (mp4) {
-      video.src = mp4;
     }
     video.play().catch(() => undefined);
     return () => {
@@ -83,11 +85,13 @@ export default function TitleDetail() {
   const [season, setSeason] = useState<number | null>(null);
   const [episodes, setEpisodes] = useState<Episode[]>([]);
   const [episodesLoading, setEpisodesLoading] = useState(false);
+  const [seasonAnnounced, setSeasonAnnounced] = useState(false);
   const [sources, setSources] = useState<SourceLink[]>([]);
   const [sourcesState, setSourcesState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
   const [player, setPlayer] = useState<{ title: string; options: Array<{ url: string; player: string; version: string }> } | null>(null);
   const [playError, setPlayError] = useState<string | null>(null);
   const [showTrailer, setShowTrailer] = useState(false);
+  const [synopsisOpen, setSynopsisOpen] = useState(false);
   const [isFav, setIsFav] = useState(() => isFavorite(`/t/${token}`));
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
 
@@ -101,6 +105,7 @@ export default function TitleDetail() {
     setEpisodes([]);
     setSources([]);
     setSourcesState('idle');
+    setSynopsisOpen(false);
     window.scrollTo({ top: 0 });
     getTitle(token)
       .then((data) => {
@@ -134,9 +139,18 @@ export default function TitleDetail() {
     if (season === null) return;
     let cancelled = false;
     setEpisodesLoading(true);
+    setSeasonAnnounced(false);
     getSeason(token, season)
-      .then((data) => !cancelled && setEpisodes(data.episodes || []))
-      .catch(() => !cancelled && setEpisodes([]))
+      .then((data: any) => {
+        if (cancelled) return;
+        setEpisodes(data.episodes || []);
+        setSeasonAnnounced(!!data.announced || (data.episodes || []).length === 0);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setEpisodes([]);
+        setSeasonAnnounced(true);
+      })
       .finally(() => !cancelled && setEpisodesLoading(false));
     return () => {
       cancelled = true;
@@ -201,7 +215,6 @@ export default function TitleDetail() {
     setLightbox({ items, index, origin: event.currentTarget.getBoundingClientRect() });
   }
 
-  // Bouton retour : historique si on vient de l'app, sinon accueil.
   function goBack() {
     if (window.history.length > 1) navigate(-1);
     else navigate('/');
@@ -247,6 +260,7 @@ export default function TitleDetail() {
     .map((p) => ({ src: p.photo as string, caption: p.role ? `${p.name} · ${p.role}` : p.name }));
   const posterGallery: LightboxSource[] = [{ src: posterFor(view.poster, 'full'), caption: view.title }];
   const seasonHasLinks = season !== null && seasonsWithLinks.has(season);
+  const upcomingCount = (episodes as EpisodeView[]).filter((e) => e.status === 'upcoming' || e.status === 'announced').length;
 
   return (
     <div className="min-h-screen bg-background">
@@ -308,9 +322,24 @@ export default function TitleDetail() {
               </div>
 
               {view.synopsis && (
-                <p className="mt-3 max-w-[62ch] text-[var(--fs-body)] leading-relaxed text-white/70 line-clamp-3 animate-fade-in-up stagger-2">
-                  {view.synopsis}
-                </p>
+                <button
+                  type="button"
+                  onClick={() => setSynopsisOpen((v) => !v)}
+                  className="mt-3 block max-w-[62ch] text-left animate-fade-in-up stagger-2"
+                  aria-expanded={synopsisOpen}
+                >
+                  <span
+                    className="synopsis-collapse block text-[var(--fs-body)] leading-relaxed text-white/70"
+                    data-open={synopsisOpen}
+                  >
+                    {view.synopsis}
+                  </span>
+                  {view.synopsis.length > 220 && (
+                    <span className="mt-1 inline-block text-[12px] font-semibold text-[var(--gold-solid)]">
+                      {synopsisOpen ? 'Réduire' : 'Lire la suite'}
+                    </span>
+                  )}
+                </button>
               )}
 
               <div className="mt-5 flex flex-wrap gap-2.5 animate-fade-in-up stagger-3">
@@ -368,6 +397,7 @@ export default function TitleDetail() {
                 {!episodesLoading && episodes.length > 0 && (
                   <span className="ml-2 text-[var(--fs-meta)] font-normal text-muted-foreground">
                     {episodes.length} épisode{episodes.length > 1 ? 's' : ''}
+                    {upcomingCount > 0 ? ` · ${upcomingCount} à venir` : ''}
                   </span>
                 )}
               </h2>
@@ -386,69 +416,30 @@ export default function TitleDetail() {
               ))}
             </div>
 
-            <div className="row row-wide py-2">
-              {episodesLoading
-                ? Array.from({ length: 6 }).map((_, i) => (
-                    <div key={i}>
-                      <div className="skeleton aspect-video" />
-                      <div className="mt-2 h-3 w-2/3 rounded-full bg-white/5" />
-                    </div>
-                  ))
-                : episodes.map((ep) => {
-                    const available = seasonHasLinks;
-                    return (
-                      <article key={`${ep.season}-${ep.episode}`} className="media-card">
-                        <div className="media-card-image-wrapper wide">
-                          {ep.still ? (
-                            <button
-                              type="button"
-                              className="h-full w-full"
-                              onClick={(e) =>
-                                openLightbox(
-                                  episodes.filter((x) => !!x.still).map((x) => ({ src: x.still as string, caption: `É${x.episode} · ${x.title || ''}` })),
-                                  episodes.filter((x) => !!x.still).findIndex((x) => x.episode === ep.episode),
-                                  e
-                                )
-                              }
-                              aria-label={`Agrandir l'image de l'épisode ${ep.episode}`}
-                            >
-                              <img
-                                src={ep.still}
-                                alt=""
-                                loading="lazy"
-                                decoding="async"
-                                className={`media-card-image ${available ? '' : 'grayscale-[.85] opacity-60'}`}
-                              />
-                            </button>
-                          ) : (
-                            <div className="coming-soon">
-                              <Clock className="h-5 w-5" strokeWidth={1.5} />
-                              <span className="text-[10px] font-semibold uppercase tracking-[.14em]">Bientôt</span>
-                            </div>
-                          )}
-                          <span className="glass-badge absolute left-2 top-2 !text-[10px]">É{ep.episode}</span>
-                          {typeof ep.rating === 'number' && ep.rating > 0 && (
-                            <span className="card-rating !left-auto !right-2 !top-2">
-                              <ImdbIcon className="h-2.5 w-2.5" />
-                              {ep.rating.toFixed(1)}
-                            </span>
-                          )}
-                          {!available && (
-                            <span className="absolute bottom-2 left-2 rounded-full bg-black/60 px-2 py-0.5 text-[9.5px] font-semibold uppercase tracking-[.12em] text-white/60">
-                              Coming soon
-                            </span>
-                          )}
-                        </div>
-                        <div className="media-card-info">
-                          <h3 className="media-card-title">{ep.title || `Épisode ${ep.episode}`}</h3>
-                          {ep.synopsis && <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-muted-foreground">{ep.synopsis}</p>}
-                        </div>
-                      </article>
-                    );
-                  })}
-            </div>
+            {episodesLoading ? (
+              <div className="row row-wide py-2">
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <div key={i}>
+                    <div className="skeleton aspect-video" />
+                    <div className="mt-2 h-3 w-2/3 rounded-full bg-white/5" />
+                  </div>
+                ))}
+              </div>
+            ) : episodes.length > 0 ? (
+              <EpisodeRow episodes={episodes as EpisodeView[]} seasonHasLinks={seasonHasLinks} />
+            ) : seasonAnnounced ? (
+              <div className="page-x py-4">
+                <div className="glass inline-flex items-center gap-3 rounded-[16px] px-4 py-3 animate-fade-in">
+                  <CalendarClock className="h-5 w-5 text-[var(--gold-bright)]" strokeWidth={1.6} />
+                  <span className="text-[var(--fs-body)] text-white/75">
+                    Saison {season} annoncée. Les épisodes apparaîtront ici dès que leurs titres seront publiés.
+                  </span>
+                </div>
+              </div>
+            ) : null}
+
             <p className="page-x mt-1 text-[11px] text-muted-foreground">
-              Le point vert indique les saisons déjà trouvées chez nos sources. La lecture épisode par épisode arrive juste après.
+              Cliquez sur un épisode pour lire son résumé complet. Le point vert indique les saisons déjà trouvées chez nos sources.
             </p>
           </section>
         )}

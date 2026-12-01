@@ -1,6 +1,6 @@
-import { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { Users, Plus, LogIn, Sparkles, Share2, PlayCircle } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { Users, Plus, LogIn, Sparkles, Share2, PlayCircle, RotateCcw, X } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import CreateRoomModal from '@/components/watch-party/CreateRoomModal';
 import JoinRoomModal from '@/components/watch-party/JoinRoomModal';
@@ -8,219 +8,168 @@ import WatchPartyPlayer from '@/components/watch-party/WatchPartyPlayer';
 import ContentSelectorModal from '@/components/watch-party/ContentSelectorModal';
 import { WatchRoom } from '@/lib/watch-party';
 
+const STEPS = [
+  { icon: Sparkles, title: 'Choisissez', text: 'Un film ou une chaîne live' },
+  { icon: Share2, title: 'Partagez', text: 'Envoyez le code à vos amis' },
+  { icon: PlayCircle, title: 'Regardez', text: 'La lecture est synchronisée pour tous' },
+];
+
 export default function WatchParty() {
   const { code } = useParams<{ code: string }>();
   const navigate = useNavigate();
-  const [showCreateModal, setShowCreateModal] = useState(false);
-  const [showJoinModal, setShowJoinModal] = useState(false);
-  const [showContentSelector, setShowContentSelector] = useState(false);
-  const [pendingMedia, setPendingMedia] = useState<null | {
+  const [showCreate, setShowCreate] = useState(false);
+  const [showJoin, setShowJoin] = useState(false);
+  const [showSelector, setShowSelector] = useState(false);
+  const [pending, setPending] = useState<null | {
     mediaTitle: string;
     mediaUrl: string;
     mediaType: 'movie' | 'series' | 'live';
     coverUrl?: string;
   }>(null);
   const [activeRoom, setActiveRoom] = useState<WatchRoom | null>(null);
-
   const [resumeCode, setResumeCode] = useState<string | null>(null);
-  const [joinPrefillCode, setJoinPrefillCode] = useState('');
+  const [prefill, setPrefill] = useState('');
 
-  // If code in URL, auto-open join modal
   useEffect(() => {
     if (code) {
-      setJoinPrefillCode(code);
-      setShowJoinModal(true);
+      setPrefill(code);
+      setShowJoin(true);
       return;
     }
-
-    // Session persistence (last joined room)
     const saved = localStorage.getItem('watchparty:lastRoomCode');
-    if (saved) {
-      setResumeCode(saved);
-    }
+    if (saved) setResumeCode(saved);
   }, [code]);
 
-  const handleRoomCreated = (room: WatchRoom) => {
+  const onCreated = (room: WatchRoom) => {
     localStorage.setItem('watchparty:lastRoomCode', room.code);
     setResumeCode(room.code);
-    setShowCreateModal(false);
-    setPendingMedia(null);
+    setShowCreate(false);
+    setPending(null);
     setActiveRoom(room);
   };
 
-  const handleRoomJoined = (room: WatchRoom) => {
+  const onJoined = (room: WatchRoom) => {
     localStorage.setItem('watchparty:lastRoomCode', room.code);
     setResumeCode(room.code);
-    setShowJoinModal(false);
+    setShowJoin(false);
     setActiveRoom(room);
-    // Update URL without navigation
     window.history.replaceState(null, '', `/watch-party/${room.code}`);
   };
 
-  const handleClosePlayer = () => {
-    setActiveRoom(null);
-    navigate('/watch-party');
-  };
-
-  // If there's an active room, show the player
   if (activeRoom) {
-    return <WatchPartyPlayer room={activeRoom} streamUrl={activeRoom.media_url} onClose={handleClosePlayer} />;
+    return (
+      <WatchPartyPlayer
+        room={activeRoom}
+        streamUrl={activeRoom.media_url}
+        onClose={() => {
+          setActiveRoom(null);
+          navigate('/watch-party');
+        }}
+      />
+    );
   }
 
   return (
     <div className="min-h-screen bg-background">
       <Navbar />
 
-      {resumeCode && (
-        <div className="container mx-auto px-4 pt-20 md:px-8">
-          <div className="glass-card p-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-            <div className="text-sm">
-              <span className="font-semibold">Vous &eacute;tiez dans une Watch Party.</span>{' '}
-              <span className="text-muted-foreground">Code: {resumeCode}</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                className="glass-button !py-2 !px-3 text-sm"
-                onClick={() => {
-                  setJoinPrefillCode(resumeCode);
-                  setShowJoinModal(true);
-                }}
-              >
-                Rejoindre
-              </button>
-              <button
-                className="glass-button !py-2 !px-3 text-sm"
-                onClick={() => {
-                  localStorage.removeItem('watchparty:lastRoomCode');
-                  setResumeCode(null);
-                }}
-              >
-                Quitter
-              </button>
+      <div className="pad-safe-top pb-20">
+        {resumeCode && (
+          <div className="page-x pt-6">
+            <div className="glass mx-auto flex max-w-2xl flex-col gap-3 rounded-[18px] p-4 sm:flex-row sm:items-center sm:justify-between animate-fade-in-up">
+              <p className="text-[var(--fs-body)]">
+                <span className="font-semibold">Vous étiez dans une Watch Party</span>
+                <span className="ml-2 glass-badge glass-gold">{resumeCode}</span>
+              </p>
+              <div className="flex gap-2">
+                <button
+                  className="glass-button !py-2 !text-sm"
+                  onClick={() => {
+                    setPrefill(resumeCode);
+                    setShowJoin(true);
+                  }}
+                >
+                  <RotateCcw className="h-4 w-4" strokeWidth={1.75} /> Reprendre
+                </button>
+                <button
+                  className="glass-icon"
+                  aria-label="Oublier cette salle"
+                  onClick={() => {
+                    localStorage.removeItem('watchparty:lastRoomCode');
+                    setResumeCode(null);
+                  }}
+                >
+                  <X className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
 
-      <div className="container mx-auto px-4 pt-24 pb-16 md:px-8">
-        {/* Header */}
-        <div className="mb-12 text-center">
-          <div className="mb-4 inline-flex h-16 w-16 items-center justify-center rounded-full bg-primary/20">
-            <Users className="h-8 w-8 text-primary" />
-          </div>
-          <h1 className="mb-3 text-3xl font-bold md:text-4xl">Watch Together</h1>
-          <p className="mx-auto max-w-md text-muted-foreground">
-            Regardez des films, s&eacute;ries et lives en synchronisation avec vos amis.
+        <div className="page-x pt-12 text-center">
+          <span className="glass-icon mx-auto mb-5 !h-16 !w-16">
+            <Users className="h-7 w-7 text-[var(--gold-bright)]" strokeWidth={1.6} />
+          </span>
+          <h1 className="hero-title animate-fade-in-up">Watch Party</h1>
+          <p className="mx-auto mt-3 max-w-md text-[var(--fs-body)] text-white/65 animate-fade-in-up stagger-1">
+            Regardez un film ou une chaîne live en même temps que vos amis, avec le chat et les réactions.
           </p>
-        </div>
 
-        {/* Actions */}
-        <div className="mx-auto max-w-md space-y-4">
-          <button
-            onClick={() => setShowContentSelector(true)}
-            className="glass-card w-full p-6 text-left transition-all hover:bg-glass-hover hover:scale-[1.02] group"
-          >
-            <div className="flex items-center gap-4">
-              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-primary/20 group-hover:bg-primary/30 transition-colors">
-                <Plus className="h-6 w-6 text-primary" />
-              </div>
-              <div>
-                <h3 className="font-semibold text-lg">Cr&eacute;er une Room</h3>
-                <p className="text-sm text-muted-foreground">Choisissez un contenu, puis invitez vos amis</p>
-              </div>
-            </div>
-          </button>
-
-          <button
-            onClick={() => setShowJoinModal(true)}
-            className="glass-card w-full p-6 text-left transition-all hover:bg-glass-hover hover:scale-[1.02] group"
-          >
-            <div className="flex items-center gap-4">
-              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-secondary/20 group-hover:bg-secondary/30 transition-colors">
-                <LogIn className="h-6 w-6 text-secondary-foreground" />
-              </div>
-              <div>
-                <h3 className="font-semibold text-lg">Rejoindre une Room</h3>
-                <p className="text-sm text-muted-foreground">Entrez un code pour rejoindre vos amis</p>
-              </div>
-            </div>
-          </button>
-        </div>
-
-        {/* How it works */}
-        <div className="mx-auto mt-16 max-w-2xl">
-          {/* Fix: Unicode escape for 'ça marche' */}
-          <h2 className="mb-6 text-center text-xl font-semibold">Comment &ccedil;a marche ?</h2>
-          <div className="grid gap-4 md:grid-cols-3">
-            <div className="glass-card p-4 text-center">
-              <div className="mb-3 flex items-center justify-center">
-                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-primary/20">
-                  <Sparkles className="h-5 w-5 text-primary" />
-                </div>
-              </div>
-              <h4 className="font-medium">Choisissez</h4>
-              <p className="text-sm text-muted-foreground">S&eacute;lectionnez un film, une s&eacute;rie ou un live</p>
-            </div>
-            <div className="glass-card p-4 text-center">
-              <div className="mb-3 flex items-center justify-center">
-                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-primary/20">
-                  <Share2 className="h-5 w-5 text-primary" />
-                </div>
-              </div>
-              <h4 className="font-medium">Partagez</h4>
-              {/* Fix: HTML Entity for 'à' */}
-              <p className="text-sm text-muted-foreground">Envoyez le code &agrave; vos amis</p>
-            </div>
-            <div className="glass-card p-4 text-center">
-              <div className="mb-3 flex items-center justify-center">
-                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-primary/20">
-                  <PlayCircle className="h-5 w-5 text-primary" />
-                </div>
-              </div>
-              <h4 className="font-medium">Regardez</h4>
-              <p className="text-sm text-muted-foreground">La lecture est synchronis&eacute;e pour tous</p>
-            </div>
+          <div className="mt-8 flex flex-wrap justify-center gap-3 animate-fade-in-up stagger-2">
+            <button onClick={() => setShowSelector(true)} className="glass-button-primary" style={{ padding: '12px 26px' }}>
+              <Plus className="h-4 w-4" strokeWidth={2} /> Créer une salle
+            </button>
+            <button onClick={() => setShowJoin(true)} className="glass-button" style={{ padding: '12px 24px' }}>
+              <LogIn className="h-4 w-4" strokeWidth={1.75} /> Rejoindre avec un code
+            </button>
           </div>
+        </div>
+
+        <div className="page-x mx-auto mt-16 grid max-w-3xl gap-3 sm:grid-cols-3">
+          {STEPS.map((step, i) => (
+            <div
+              key={step.title}
+              className={`rounded-[18px] border border-white/[.08] bg-[#121212] p-5 text-center animate-fade-in-up stagger-${i + 1}`}
+            >
+              <span className="glass-icon mx-auto mb-3">
+                <step.icon className="h-5 w-5 text-[var(--gold-bright)]" strokeWidth={1.7} />
+              </span>
+              <h4 className="font-semibold">{step.title}</h4>
+              <p className="mt-1 text-[var(--fs-meta)] text-muted-foreground">{step.text}</p>
+            </div>
+          ))}
         </div>
       </div>
 
-      {/* Content selection first */}
       <ContentSelectorModal
-        isOpen={showContentSelector}
-        onClose={() => setShowContentSelector(false)}
+        isOpen={showSelector}
+        onClose={() => setShowSelector(false)}
         onSelectContent={(content) => {
-          setPendingMedia({
+          setPending({
             mediaTitle: content.title,
             mediaUrl: content.mediaUrl,
             mediaType: content.mediaType,
             coverUrl: content.coverUrl,
           });
-          setShowContentSelector(false);
-          setShowCreateModal(true);
+          setShowSelector(false);
+          setShowCreate(true);
         }}
       />
 
-      {/* Create room with selected media */}
       <CreateRoomModal
-        isOpen={showCreateModal}
+        isOpen={showCreate}
         onClose={() => {
-          setShowCreateModal(false);
-          setPendingMedia(null);
+          setShowCreate(false);
+          setPending(null);
         }}
-        onRoomCreated={handleRoomCreated}
-        // Fix: Unicode escape for 'Sélectionnez' in JS string prop
-        mediaTitle={pendingMedia?.mediaTitle || 'S\u00E9lectionnez un contenu'}
-        mediaUrl={pendingMedia?.mediaUrl || ''}
-        mediaType={pendingMedia?.mediaType || 'movie'}
-        coverUrl={pendingMedia?.coverUrl}
+        onRoomCreated={onCreated}
+        mediaTitle={pending?.mediaTitle || 'Sélectionnez un contenu'}
+        mediaUrl={pending?.mediaUrl || ''}
+        mediaType={pending?.mediaType || 'movie'}
+        coverUrl={pending?.coverUrl}
       />
 
-      <JoinRoomModal
-        isOpen={showJoinModal}
-        onClose={() => setShowJoinModal(false)}
-        onRoomJoined={handleRoomJoined}
-        initialCode={joinPrefillCode}
-      />
+      <JoinRoomModal isOpen={showJoin} onClose={() => setShowJoin(false)} onRoomJoined={onJoined} initialCode={prefill} />
     </div>
   );
 }
