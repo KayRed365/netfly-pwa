@@ -66,12 +66,15 @@
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 9;
+  max-height: calc(100dvh - 2 * clamp(0px, 2vw, 24px));
   background: #000;
 }
 
 .np-shell.np-fs .np-stage,
-.np-root.np-inline .np-stage {
+.np-root.np-inline .np-stage,
+.np-root:fullscreen .np-stage {
   aspect-ratio: auto;
+  max-height: none;
   height: 100%;
 }
 
@@ -91,6 +94,11 @@
 }
 
 /* Masquage des controles apres inactivite */
+.np-top,
+.np-bottom {
+  transition: opacity 0.32s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
 .np-root[data-idle='true'] .np-top,
 .np-root[data-idle='true'] .np-bottom {
   opacity: 0;
@@ -110,9 +118,8 @@
   align-items: center;
   gap: 10px;
   padding: 14px 14px 36px;
-  background: linear-gradient(180deg, rgba(0, 0, 0, 0.85), transparent);
-  transition: opacity 0.28s ease;
   padding-top: max(14px, env(safe-area-inset-top));
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.85), transparent);
 }
 
 .np-title {
@@ -143,9 +150,8 @@
   flex-direction: column;
   gap: 8px;
   padding: 36px 14px 14px;
-  background: linear-gradient(0deg, rgba(0, 0, 0, 0.88), transparent);
-  transition: opacity 0.28s ease;
   padding-bottom: max(14px, env(safe-area-inset-bottom));
+  background: linear-gradient(0deg, rgba(0, 0, 0, 0.88), transparent);
 }
 
 .np-row {
@@ -228,6 +234,7 @@
   background: rgba(22, 22, 22, 0.52);
   -webkit-backdrop-filter: blur(16px) saturate(160%);
   backdrop-filter: blur(16px) saturate(160%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
   color: #fff;
   font-size: 13px;
   font-weight: 500;
@@ -242,6 +249,11 @@
 
 .np-btn:active {
   transform: scale(0.94);
+}
+
+.np-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .np-btn:focus-visible {
@@ -311,7 +323,7 @@
   color: rgba(255, 255, 255, 0.75);
 }
 
-/* Menu des sources */
+/* Menus (sources, vitesse) */
 .np-menu {
   position: absolute;
   right: 0;
@@ -328,6 +340,11 @@
   backdrop-filter: blur(22px) saturate(170%);
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6);
   animation: np-pop 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.np-menu.np-menu-down {
+  bottom: auto;
+  top: calc(100% + 8px);
 }
 
 .np-menu-head {
@@ -447,24 +464,30 @@
   margin-top: 16px;
 }
 
-/* Bandeau d'information (source iframe non controlable, par ex.) */
+/* Bandeau d'information (lecteur d'hebergeur, non synchronisable) */
 .np-note {
   position: absolute;
   left: 50%;
-  bottom: 96px;
+  top: 76px;
   z-index: 7;
   transform: translateX(-50%);
   max-width: min(560px, 92%);
-  padding: 9px 14px;
+  padding: 8px 14px;
   border-radius: 999px;
   border: 1px solid var(--np-line);
   background: rgba(14, 14, 14, 0.9);
-  -webkit-backdrop-filter: blur(18px);
-  backdrop-filter: blur(18px);
   font-size: 12px;
   color: rgba(255, 255, 255, 0.78);
   text-align: center;
-  animation: np-fade 0.25s ease;
+  pointer-events: none;
+  animation: np-note 6s ease forwards;
+}
+
+@keyframes np-note {
+  0% { opacity: 0; }
+  8% { opacity: 1; }
+  80% { opacity: 1; }
+  100% { opacity: 0; }
 }
 
 @keyframes np-spin {
@@ -505,8 +528,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .np-shell,
-  .np-menu,
-  .np-note {
+  .np-menu {
     animation: none;
   }
   .np-big:hover {
@@ -515,11 +537,19 @@
 }
 
 @media (max-width: 640px) {
+  .np-backdrop {
+    padding: 0;
+  }
+  .np-shell {
+    border-radius: 0;
+    border: 0;
+  }
   .np-vol {
     display: none;
   }
   .np-btn {
     height: 38px;
     min-width: 38px;
+    padding: 0 9px;
   }
 }
