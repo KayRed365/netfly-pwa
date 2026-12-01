@@ -13,19 +13,20 @@ import ChatPanel from './ChatPanel';
 import PermissionsModal from './PermissionsModal';
 import ContentSelectorModal from './ContentSelectorModal';
 import '@/styles/player-bridge.css';
+import '@/styles/watch-party-room-v2.css';
 
 /**
  * Salle Watch Party.
  *
- * La lecture est assuree par le Netfly Player (service separe), charge en
- * iframe avec `embed=player&room=1`. Le Player dessine lui-meme ses controles :
+ * La lecture est assurée par le Netfly Player (service séparé), chargé en
+ * iframe avec `embed=player&room=1`. Le Player dessine lui-même ses contrôles :
  * la PWA ne pose plus aucun calque par-dessus (c'est ce qui bloquait le clic
- * sur Play et donnait deux interfaces superposees).
+ * sur Play et donnait deux interfaces superposées).
  *
  * Synchronisation :
- *   - l'hote agit dans le Player -> message `user: true` -> diffuse a la salle ;
- *   - l'invite recoit -> la PWA commande SON Player (play/pause/seek) ;
- *   - `lock=1` empeche un invite sans droit de controler la lecture.
+ *   - l'hôte agit dans le Player -> message `user: true` -> diffusé à la salle ;
+ *   - l'invité reçoit -> la PWA commande SON Player (play/pause/seek) ;
+ *   - `lock=1` empêche un invité sans droit de contrôler la lecture.
  */
 
 interface StreamOption {
@@ -61,14 +62,14 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
 
   const onRoomUpdate = useCallback((next: WatchRoom) => setCurrentRoom(next), []);
 
-  /** Commande envoyee a NOTRE Player (jamais rediffusee ensuite : user=false). */
+  /** Commande envoyée à NOTRE Player (jamais rediffusée ensuite : user=false). */
   const post = useCallback((msg: Record<string, unknown>) => {
     const win = frameRef.current?.contentWindow;
     if (!win || !PLAYER_ORIGIN) return;
-    try { win.postMessage(msg, PLAYER_ORIGIN); } catch { /* iframe pas prete */ }
+    try { win.postMessage(msg, PLAYER_ORIGIN); } catch { /* iframe pas prête */ }
   }, []);
 
-  /** Recoit l'etat de l'hote : on recale notre Player. */
+  /** Reçoit l'état de l'hôte : on recale notre Player. */
   const applyRemote = useCallback((time: number, action?: string) => {
     if (!readyRef.current) return;
     if (typeof time === 'number' && isFinite(time)) post({ netfly: 'seek', t: time });
@@ -103,8 +104,8 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
     const t = Number(playbackState.playback_time) || 0;
     if (t > 5) q.set('t', String(Math.floor(t)));
     return `${PLAYER_URL}/?${q.toString()}`;
-    // La reconstruction de l'URL ne doit pas dependre du temps courant : sinon
-    // l'iframe se rechargerait a chaque mise a jour de la salle.
+    // La reconstruction de l'URL ne doit pas dépendre du temps courant : sinon
+    // l'iframe se rechargerait à chaque mise à jour de la salle.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeUrl, currentRoom.media_type, currentRoom.title, canControl]);
 
@@ -122,7 +123,7 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
           break;
         case 'ready':
           readyRef.current = true;
-          // Un invite qui arrive en retard se cale tout de suite sur l'hote.
+          // Un invité qui arrive en retard se cale tout de suite sur l'hôte.
           if (!canControl && Number(playbackState.playback_time) > 5) {
             post({ netfly: 'seek', t: Number(playbackState.playback_time) });
             if (playbackState.is_playing) post({ netfly: 'play' });
@@ -154,9 +155,7 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
           }
           break;
         case 'error':
-          toast.error('Cette source ne repond pas. Essayez-en une autre.');
-          break;
-        case 'close':
+          toast.error('Cette source ne répond pas. Essayez-en une autre.');
           break;
         default:
           break;
@@ -166,23 +165,26 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
     return () => window.removeEventListener('message', onMessage);
   }, [canControl, broadcastAction, syncPlayback, playbackState.playback_time, playbackState.is_playing, post]);
 
-  // Un invite qui perd le droit de controler voit son Player se verrouiller.
+  // Un invité qui perd le droit de contrôler voit son Player se verrouiller.
   useEffect(() => { post({ netfly: 'lock', on: !canControl }); }, [canControl, post]);
 
   // Expulsion
   useEffect(() => {
     const stop = subscribeToKickEvents(currentRoom.id, () => {
-      toast.error('Vous avez ete retire de la salle');
+      toast.error('Vous avez été retiré de la salle');
       onClose();
     });
     return stop;
   }, [currentRoom.id, onClose]);
 
-  // Le chat vocal baisse le son du film a l'interieur de l'iframe.
+  // Le chat vocal baisse le son du film à l'intérieur de l'iframe.
   useEffect(() => {
     const w = window as unknown as { __netflyRoomVolume?: (v: number) => void; __netflyRoomPause?: () => void };
     w.__netflyRoomVolume = (v: number) => post({ netfly: 'volume', v });
-    w.__netflyRoomPause = () => { if (canControl) { post({ netfly: 'pause' }); broadcastAction('pause', Number(playbackState.playback_time) || 0); } };
+    w.__netflyRoomPause = () => {
+      post({ netfly: 'pause' });
+      if (canControl) broadcastAction('pause', Number(playbackState.playback_time) || 0);
+    };
     return () => { delete w.__netflyRoomVolume; delete w.__netflyRoomPause; };
   }, [post, canControl, broadcastAction, playbackState.playback_time]);
 
@@ -198,10 +200,11 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
     }).catch(() => toast.error('Copie impossible'));
   }
 
+  const kindLabel = currentRoom.media_type === 'live' ? 'En direct' : currentRoom.media_type === 'series' ? 'Série' : 'Film';
+
   return (
     <div className="fixed inset-0 z-[9000] flex flex-col bg-[#070707]">
-      {/* En-tete de salle */}
-      <header className="wp-room-head glass">
+      <header className="wp-room-head">
         <button onClick={quit} className="glass-icon" aria-label="Quitter la salle">
           <X className="h-5 w-5" strokeWidth={1.9} />
         </button>
@@ -216,8 +219,8 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
           </p>
           <p className="flex items-center gap-2 text-[11px] text-white/55">
             {currentRoom.media_type === 'live' ? <Radio className="h-3 w-3" /> : <Film className="h-3 w-3" />}
-            {currentRoom.media_type === 'live' ? 'En direct' : 'Film'}
-            <span className={`wp-sync ${synced ? 'ok' : 'off'}`}>{synced ? 'Synchronise' : 'Resynchronisation...'}</span>
+            {kindLabel}
+            <span className={`wp-sync ${synced ? 'ok' : 'off'}`}>{synced ? 'Synchronisé' : 'Resynchronisation…'}</span>
           </p>
         </div>
 
@@ -250,13 +253,13 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
             <Film className="h-4 w-4" />
           </button>
         )}
-        <button onClick={() => setShowChat((v) => !v)} className={`glass-icon ${showChat ? 'glass-gold' : ''}`} title="Chat">
+        <button onClick={() => setShowChat((v) => !v)} className={`glass-icon ${showChat ? 'glass-gold' : ''}`} title="Discussion">
           <MessageCircle className="h-4 w-4" />
         </button>
       </header>
 
       {showSources && sources.length > 1 && (
-        <div className="wp-sources glass">
+        <div className="wp-sources">
           {sources.map((s, i) => (
             <button
               key={`${s.url}-${i}`}
@@ -269,7 +272,7 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1">
+      <div className="relative flex min-h-0 flex-1">
         <main className="relative min-w-0 flex-1 bg-black">
           {playerSrc ? (
             <iframe
@@ -288,7 +291,7 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
               <div>
                 <p className="text-[var(--fs-body)] font-semibold">Aucun contenu dans cette salle</p>
                 <p className="mt-1 text-[var(--fs-meta)] text-white/55">
-                  {canChangeMedia ? 'Choisissez un film, une serie ou une chaine live.' : "L'hote va choisir un contenu."}
+                  {canChangeMedia ? 'Choisissez un film, une série ou une chaîne en direct.' : "L’hôte va choisir un contenu."}
                 </p>
               </div>
               {canChangeMedia && (
@@ -301,7 +304,7 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
 
           {!canControl && playerSrc && (
             <p className="wp-locked-hint glass">
-              <Shield className="h-3.5 w-3.5" /> Seul l&apos;hote controle la lecture
+              <Shield className="h-3.5 w-3.5" /> Seul l’hôte contrôle la lecture
             </p>
           )}
         </main>
@@ -313,7 +316,7 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
                 <span className="flex items-center gap-2 text-[13px] font-semibold">
                   <Users className="h-4 w-4 text-[var(--gold-bright)]" /> {participants.length}
                 </span>
-                <button onClick={() => setShowChat(false)} className="wp-tool !h-8 !w-8" aria-label="Fermer le chat">
+                <button onClick={() => setShowChat(false)} className="wp-tool !h-8 !w-8" aria-label="Fermer la discussion">
                   <X className="h-4 w-4" />
                 </button>
               </div>
