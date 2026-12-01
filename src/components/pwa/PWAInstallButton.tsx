@@ -1,75 +1,51 @@
-import { useState, useEffect } from 'react';
-import { Download, Smartphone } from 'lucide-react';
-import { toast } from 'sonner';
+import { Download, Share, X } from 'lucide-react';
+import { usePWA } from '@/lib/pwa';
 
+/**
+ * Règles d'affichage :
+ *  - app lancée depuis son icône, quel que soit le mode  -> jamais affiché
+ *  - navigateur + invite disponible                      -> bouton Installer
+ *  - navigateur + déjà installée sur l'appareil          -> rien
+ *  - Safari iOS, jamais installée                        -> aide ponctuelle
+ */
 export default function PWAInstallButton() {
-    const [installPrompt, setInstallPrompt] = useState<any>(null);
-    const [isInstalled, setIsInstalled] = useState(false);
+  const { installed, canPrompt, installedElsewhere, showIOSHint, dismissIOSHint, promptInstall } = usePWA();
 
-    useEffect(() => {
-        const handleBeforeInstallPrompt = (e: any) => {
-            // Prevent the mini-infobar from appearing on mobile
-            e.preventDefault();
-            // Stash the event so it can be triggered later.
-            setInstallPrompt(e);
-            console.log('PWA Install Prompt Stashed');
-        };
+  // Lancée depuis l'icône : l'invite n'a plus aucun sens.
+  if (installed) return null;
 
-        const handleAppInstalled = () => {
-            // Clear the deferredPrompt so it can be garbage collected
-            setInstallPrompt(null);
-            setIsInstalled(true);
-            toast.success('Application installée avec succès !');
-            console.log('PWA Installed');
-        };
-
-        window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-        window.addEventListener('appinstalled', handleAppInstalled);
-
-        // Check if already installed
-        if (window.matchMedia('(display-mode: standalone)').matches || (window.navigator as any).standalone) {
-            setIsInstalled(true);
-        }
-
-        return () => {
-            window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-            window.removeEventListener('appinstalled', handleAppInstalled);
-        };
-    }, []);
-
-    const handleInstallClick = async () => {
-        if (!installPrompt) {
-            // If no prompt is available, it might already be installed or not supported
-            if (isInstalled) {
-                toast.info('L\'application est déjà installée.');
-            } else {
-                toast.info('Installation non disponible. Essayez via les paramètres de votre navigateur.');
-            }
-            return;
-        }
-
-        // Show the install prompt
-        installPrompt.prompt();
-
-        // Wait for the user to respond to the prompt
-        const { outcome } = await installPrompt.userChoice;
-        console.log(`User response to the install prompt: ${outcome}`);
-
-        // We've used the prompt, and can't use it again, throw it away
-        setInstallPrompt(null);
-    };
-
-    if (isInstalled) return null;
-
+  if (canPrompt) {
     return (
-        <button
-            onClick={handleInstallClick}
-            className="glass-button-primary !rounded-full !px-4 !py-2 flex items-center gap-2 text-xs md:text-sm shadow-glow transition-all hover:scale-105"
-            title="Installer l'application"
-        >
-            <Smartphone className="h-4 w-4" />
-            <span className="hidden sm:inline">Installer l'App</span>
-            <Download className="h-3 w-3 opacity-70" />
-        </button>
+      <button
+        onClick={() => { void promptInstall(); }}
+        className="glass-button-primary text-[13px]"
+        style={{ padding: '8px 14px' }}
+        title="Installer Netfly"
+      >
+        <Download className="h-4 w-4" />
+        <span className="hidden sm:inline">Installer</span>
+      </button>
     );
+  }
+
+  // iPhone : Safari n'expose aucune invite, on explique le geste une seule fois.
+  if (showIOSHint) {
+    return (
+      <button
+        onClick={dismissIOSHint}
+        className="glass-button text-[12px]"
+        style={{ padding: '7px 12px' }}
+        title="Partager puis « Sur l'écran d'accueil »"
+      >
+        <Share className="h-3.5 w-3.5" />
+        <span className="hidden sm:inline">Ajouter à l'écran d'accueil</span>
+        <X className="h-3 w-3 opacity-60" />
+      </button>
+    );
+  }
+
+  // Déjà installée ailleurs, ou navigateur sans invite : on n'encombre pas.
+  if (installedElsewhere) return null;
+
+  return null;
 }

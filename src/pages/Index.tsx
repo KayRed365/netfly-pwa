@@ -7,7 +7,7 @@ import Carousel from '@/components/ui/content-carousel';
 import TitleCard from '@/components/ui/title-card';
 import ChannelCard from '@/components/ui/channel-card';
 import ContinueWatchingCard from '@/components/ui/continue-watching-card';
-import { MediaCardSkeleton, ChannelCardSkeleton } from '@/components/ui/custom-skeleton';
+import { MediaCardSkeleton, WideCardSkeleton, ChannelCardSkeleton } from '@/components/ui/custom-skeleton';
 import PlayerModal, { filterPremiumPlayers } from '@/components/ui/player-modal';
 import {
   getTrending,
@@ -58,13 +58,13 @@ export default function Index() {
       setCatalogError(topMovies.length === 0 && topSeries.length === 0);
 
       if (liveRes.status === 'fulfilled') {
-        setChannels(liveRes.value.all_channels.slice(0, 8));
+        setChannels(liveRes.value.all_channels.slice(0, 12));
       }
 
       setContinueWatching(getContinueWatching());
       setIsLoading(false);
 
-      // Hero : un des 5 titres les plus populaires, fiche complète pour obtenir
+      // Hero : un des titres les plus populaires, fiche complète pour obtenir
       // un vrai backdrop haute résolution plutôt qu'une affiche étirée.
       const pool = [...topMovies.slice(0, 5), ...topSeries.slice(0, 3)];
       const pick = pool[Math.floor(Math.random() * pool.length)];
@@ -121,46 +121,66 @@ export default function Index() {
     }
   }, []);
 
+  const topRated = [...movies, ...series]
+    .filter((item) => typeof item.rating === 'number')
+    .sort((a, b) => (b.rating || 0) - (a.rating || 0))
+    .slice(0, 18);
+
   return (
     <div className="min-h-screen bg-background">
-      <div className="ambient-glow" />
       <Navbar />
 
       <HeroSection item={hero} isLoading={isLoading && !hero} />
 
-      <div className="relative z-10 -mt-32 space-y-2 pb-16">
+      {/* La première rangée remonte sur le bas du hero : continuité Apple TV. */}
+      <div className="after-hero pb-10">
         {catalogError && !isLoading && (
-          <div className="mx-4 rounded-[var(--radius-card,14px)] border border-white/10 bg-white/[0.04] p-4 text-sm text-muted-foreground md:mx-8">
-            Le catalogue est momentanément indisponible. Réessaie dans quelques minutes.
+          <div className="page-x mb-6">
+            <div className="surface-panel p-4 text-[var(--fs-meta)] text-muted-foreground">
+              Le catalogue est momentanément indisponible. Réessaie dans quelques minutes.
+            </div>
           </div>
         )}
 
         {continueWatching.length > 0 && (
-          <Carousel title="Continuer &agrave; regarder">
+          <Carousel title="Continuer à regarder" wide>
             {continueWatching.map((item) => (
-              <div key={item.url} className="carousel-item w-44 md:w-48">
-                <ContinueWatchingCard item={item} onPlay={handleResumePlay} />
-              </div>
+              <ContinueWatchingCard key={item.url} item={item} onPlay={handleResumePlay} />
             ))}
           </Carousel>
         )}
 
-        <section className="py-8">
-          <div className="mb-6 flex items-center justify-between px-4 md:px-8">
+        <Carousel title="Films du moment" viewAllLink="/search">
+          {isLoading
+            ? Array.from({ length: 8 }).map((_, i) => <MediaCardSkeleton key={i} />)
+            : movies.map((item) => <TitleCard key={item.id} item={item} />)}
+        </Carousel>
+
+        <Carousel title="Séries du moment" viewAllLink="/search">
+          {isLoading
+            ? Array.from({ length: 8 }).map((_, i) => <MediaCardSkeleton key={i} />)
+            : series.map((item) => <TitleCard key={item.id} item={item} />)}
+        </Carousel>
+
+        <section className="section">
+          <div className="row-head">
             <div className="flex items-center gap-3">
-              <div className="live-badge">
+              <h2 className="row-title">Chaînes TV</h2>
+              <span className="live-badge">
                 <span className="live-dot" />
-                <span>EN DIRECT</span>
-              </div>
-              <h2 className="text-xl font-bold md:text-2xl">Cha&icirc;nes TV</h2>
+                En direct
+              </span>
             </div>
-            <Link to="/live" className="flex items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground">
+            <Link
+              to="/live"
+              className="inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground transition-colors hover:text-[var(--gold-bright)]"
+            >
               Voir tout
-              <ArrowRight className="h-4 w-4" />
+              <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
             </Link>
           </div>
 
-          <div className="grid grid-cols-2 gap-4 px-4 sm:grid-cols-3 md:grid-cols-4 md:px-8 lg:grid-cols-6 xl:grid-cols-8">
+          <div className="row">
             {isLoading
               ? Array.from({ length: 8 }).map((_, i) => <ChannelCardSkeleton key={i} />)
               : channels.map((channel) => (
@@ -169,51 +189,13 @@ export default function Index() {
           </div>
         </section>
 
-        <Carousel title="Films du moment" viewAllLink="/search">
-          {isLoading
-            ? Array.from({ length: 8 }).map((_, i) => (
-                <div key={i} className="carousel-item w-40 md:w-48">
-                  <MediaCardSkeleton />
-                </div>
-              ))
-            : movies.map((item) => (
-                <div key={item.id} className="carousel-item w-40 md:w-48">
-                  <TitleCard item={item} />
-                </div>
-              ))}
-        </Carousel>
-
-        <Carousel title="S&eacute;ries du moment" viewAllLink="/search">
-          {isLoading
-            ? Array.from({ length: 8 }).map((_, i) => (
-                <div key={i} className="carousel-item w-40 md:w-48">
-                  <MediaCardSkeleton />
-                </div>
-              ))
-            : series.map((item) => (
-                <div key={item.id} className="carousel-item w-40 md:w-48">
-                  <TitleCard item={item} />
-                </div>
-              ))}
-        </Carousel>
-
-        <Carousel title="Les Mieux Not&eacute;s">
-          {isLoading
-            ? Array.from({ length: 8 }).map((_, i) => (
-                <div key={i} className="carousel-item w-40 md:w-48">
-                  <MediaCardSkeleton />
-                </div>
-              ))
-            : [...movies, ...series]
-                .filter((item) => typeof item.rating === 'number')
-                .sort((a, b) => (b.rating || 0) - (a.rating || 0))
-                .slice(0, 18)
-                .map((item) => (
-                  <div key={`top-${item.id}`} className="carousel-item w-40 md:w-48">
-                    <TitleCard item={item} />
-                  </div>
-                ))}
-        </Carousel>
+        {(isLoading || topRated.length > 0) && (
+          <Carousel title="Les mieux notés">
+            {isLoading
+              ? Array.from({ length: 8 }).map((_, i) => <MediaCardSkeleton key={i} />)
+              : topRated.map((item) => <TitleCard key={`top-${item.id}`} item={item} />)}
+          </Carousel>
+        )}
       </div>
 
       {selectedChannel && (

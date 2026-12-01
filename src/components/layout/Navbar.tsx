@@ -1,102 +1,90 @@
 import { useState, useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Search, Home, Tv, Radio, Heart, Users } from 'lucide-react';
+import { Search, Home, Clapperboard, Radio, Heart, Users } from 'lucide-react';
 import logoImage from '@/assets/logo.png';
 import PWAInstallButton from '@/components/pwa/PWAInstallButton';
 
 export default function Navbar() {
   const location = useLocation();
-  const [isScrolled, setIsScrolled] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
 
   useEffect(() => {
-    const handleScroll = () => {
-      setIsScrolled(window.scrollY > 50);
-    };
-    window.addEventListener('scroll', handleScroll);
-    return () => window.removeEventListener('scroll', handleScroll);
+    const onScroll = () => setScrolled(window.scrollY > 24);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
-  const navLinks = [
+  const links = [
     { to: '/', label: 'Accueil', icon: Home },
-    { to: '/browse', label: 'Explorer', icon: Tv },
+    { to: '/browse', label: 'Explorer', icon: Clapperboard },
     { to: '/live', label: 'Live TV', icon: Radio },
-    { to: '/watch-party', label: 'Watch Party', icon: Users, badge: 'WIP' },
+    { to: '/watch-party', label: 'Watch Party', short: 'Party', icon: Users, badge: true },
     { to: '/favorites', label: 'Ma Liste', icon: Heart },
   ];
 
-  const isActive = (path: string) => location.pathname === path || location.pathname.startsWith(path + '/');
+  const isActive = (path: string) =>
+    path === '/' ? location.pathname === '/' : location.pathname.startsWith(path);
 
   return (
     <>
-    <nav
-      className={`fixed left-0 right-0 top-0 z-50 transition-all duration-500 ${isScrolled
-        ? 'bg-background/80 backdrop-blur-xl border-b border-glass-border'
-        : 'bg-gradient-to-b from-background/80 to-transparent'
-        }`}
-    >
-      <div className="container mx-auto flex items-center justify-between px-4 py-4 md:px-8">
-        {/* Logo */}
-        <Link to="/" className="flex items-center gap-3">
-          <img
-            src={logoImage}
-            alt="Netfly"
-            className="h-10 w-10 object-contain"
-          />
-          <span className="text-xl font-bold tracking-tight bg-gradient-to-r from-white to-primary bg-clip-text text-transparent">Netfly</span>
-        </Link>
+      {/* Zone draggable quand l'app tourne en window-controls-overlay */}
+      <div className="titlebar-drag" aria-hidden="true" />
 
-        {/* Desktop Navigation */}
-        <div className="hidden items-center gap-1 md:flex">
-          {navLinks.map((link) => (
-            <Link
-              key={link.to}
-              to={link.to}
-              className={`nav-link flex items-center gap-2 group relative ${isActive(link.to) ? 'active' : ''}`}
-            >
-              {link.icon && <link.icon className="h-4 w-4" />}
-              {link.label}
-              {link.badge && (
-                <span className="absolute -top-1 -right-1 flex h-2 w-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-primary"></span>
-                </span>
-              )}
-            </Link>
-          ))}
-        </div>
-
-        {/* Search & Actions */}
-        <div className="flex items-center gap-3">
-          <PWAInstallButton />
-          <Link
-            to="/search"
-            className="glass-button !rounded-full !p-3 hover:bg-primary hover:text-primary-foreground"
-          >
-            <Search className="h-5 w-5" />
+      <nav className={`nav-top ${scrolled ? 'scrolled' : 'at-top'}`}>
+        <div className="nav-inner">
+          <Link to="/" className="flex shrink-0 items-center gap-2.5">
+            <img src={logoImage} alt="" className="h-9 w-9 object-contain" />
+            <span className="text-lg font-semibold tracking-tight">Netfly</span>
           </Link>
-        </div>
-      </div>
-    </nav>
 
-    {/* Bottom navigation (mobile only) */}
-    <nav className="bottom-nav">
-      {navLinks.map((link) => (
-        <Link
-          key={link.to}
-          to={link.to}
-          className={`bottom-nav-item ${isActive(link.to) ? 'active' : ''}`}
-        >
-          {link.badge && (
-            <span className="bn-badge">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-primary"></span>
-            </span>
-          )}
-          {link.icon && <link.icon className="h-5 w-5" />}
-          <span>{link.label === 'Watch Party' ? 'Party' : link.label}</span>
-        </Link>
-      ))}
-    </nav>
+          <div className="hidden items-center gap-1 md:flex">
+            {links.map((link) => (
+              <Link
+                key={link.to}
+                to={link.to}
+                className={`nav-link ${isActive(link.to) ? 'active' : ''}`}
+              >
+                <link.icon className="h-4 w-4" strokeWidth={1.75} />
+                {link.label}
+                {link.badge && (
+                  <span className="absolute right-2 top-1 flex h-1.5 w-1.5">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary opacity-75" />
+                    <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-primary" />
+                  </span>
+                )}
+              </Link>
+            ))}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <PWAInstallButton />
+            <Link to="/search" className="glass-icon" aria-label="Rechercher">
+              <Search className="h-[18px] w-[18px]" strokeWidth={1.75} />
+            </Link>
+          </div>
+        </div>
+      </nav>
+
+      {/* Barre d'onglets mobile : schéma des apps natives, libère le haut. */}
+      <nav className="bottom-nav">
+        {links.map((link) => (
+          <Link
+            key={link.to}
+            to={link.to}
+            className={`bottom-nav-item ${isActive(link.to) ? 'active' : ''}`}
+          >
+            {link.badge && (
+              <span className="bn-badge">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary opacity-75" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-primary" />
+              </span>
+            )}
+            <link.icon className="h-[18px] w-[18px]" strokeWidth={1.75} />
+            <span>{link.short ?? link.label}</span>
+          </Link>
+        ))}
+      </nav>
     </>
   );
 }

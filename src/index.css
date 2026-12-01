@@ -6,629 +6,747 @@
 
 @layer base {
   :root {
-    /* Premium Gold & Black Glassmorphic Theme */
-    --background: 0 0% 2%;
+    /* ---------------------------------------------------------------
+       Palette relevée dans Player-netfly/public/index.html.
+       Ce sont les valeurs réelles du Player, pas une approximation.
+       --------------------------------------------------------------- */
+    --background: 0 0% 3%;          /* #070707 */
     --foreground: 0 0% 98%;
-
-    /* Card with glass effect */
-    --card: 0 0% 12%;
+    --card: 0 0% 7%;                /* #121212 */
     --card-foreground: 0 0% 98%;
-
-    --popover: 0 0% 10%;
+    --popover: 0 0% 7%;
     --popover-foreground: 0 0% 98%;
-
-    /* Primary Gold accent */
-    --primary: 40 50% 62%;
+    --primary: 39 53% 63%;          /* #d2ae6d */
     --primary-foreground: 0 0% 5%;
-
-    /* Secondary - subtle dark */
-    --secondary: 0 0% 12%;
+    --secondary: 0 0% 7%;
     --secondary-foreground: 0 0% 98%;
-
-    --muted: 0 0% 15%;
-    --muted-foreground: 0 0% 50%;
-
-    --accent: 40 50% 62%;
+    --muted: 0 0% 12%;
+    --muted-foreground: 0 0% 60%;   /* #9a9a9a */
+    --accent: 42 76% 75%;           /* #f0d28f */
     --accent-foreground: 0 0% 5%;
-
-    /* Destructive */
-    --destructive: 0 72% 51%;
+    --destructive: 1 80% 51%;       /* #e5231f */
     --destructive-foreground: 0 0% 100%;
-
-    /* Success Green */
-    --success: 142 71% 45%;
+    --success: 145 61% 47%;         /* #2fc26b */
     --success-foreground: 0 0% 100%;
-
-    /* Live indicator */
-    --live: 0 84% 50%;
+    --live: 1 80% 51%;
     --live-foreground: 0 0% 100%;
+    --border: 0 0% 100% / 0.09;
+    --input: 0 0% 10%;
+    --ring: 42 76% 75%;
 
-    --border: 0 0% 100% / 0.08;
-    --input: 0 0% 14%;
-    --ring: 40 50% 62%;
-
-    --radius: 1rem;
-    /* Échelle de rayons du Netfly Player (il n'utilise pas un radius unique partout) */
-    --radius-pill: 24px;   /* barre de recherche, boutons principaux, chips */
-    --radius-card: 12px;   /* cartes live/grille */
-    --radius-poster: 14px; /* affiches films/séries */
-    --radius-hero: 28px;   /* conteneur lecteur/hero */
-
-    /* Dégradé or exact du Netfly Player (4 arrêts, 135deg) — à utiliser pour
-       les CTA principaux, logo, barres de progression, au lieu d'un à-plat */
-    --gradient-gold: linear-gradient(135deg, #8f6b2a, #f0d28f 45%, #b98c3e 70%, #e6c47e);
+    /* Valeurs brutes du Player, utilisables hors Tailwind */
     --gold-solid: #d2ae6d;
     --gold-bright: #f0d28f;
+    --gradient-gold: linear-gradient(135deg, #8f6b2a, #f0d28f 45%, #b98c3e 70%, #e6c47e);
     --live-green: #2fc26b;
+    --surface: #121212;
+    --hairline: rgba(255, 255, 255, .09);
 
-    /* Glass effects - Premium glassmorphism */
-    --glass-bg: 0 0% 100% / 0.05;
-    --glass-bg-hover: 0 0% 100% / 0.1;
-    --glass-bg-active: 0 0% 100% / 0.15;
-    --glass-border: 0 0% 100% / 0.12;
-    --glass-border-hover: 0 0% 100% / 0.2;
+    /* Rayons */
+    --radius: 0.75rem;
+    --radius-pill: 999px;
+    --radius-card: 12px;
+    --radius-poster: 12px;
+    --radius-sheet: 22px;
+    --radius-hero: 28px;
 
-    /* Shadows & Glows */
-    --shadow-glass: 0 4px 24px -1px rgba(0, 0, 0, 0.3);
-    --shadow-hover: 0 8px 32px rgba(0, 0, 0, 0.4);
-    --shadow-glow: 0 0 20px rgba(212, 175, 103, 0.4);
+    /* ---------------------------------------------------------------
+       Échelle fluide. Une seule source de vérité pour les marges,
+       les gouttières et les respirations : les paliers compact → TV
+       sont interpolés, il n'y a plus de saut entre breakpoints.
+       --------------------------------------------------------------- */
+    --page-x: clamp(16px, 4.2vw, 80px);
+    --gap-card: clamp(8px, 1.1vw, 24px);
+    --gap-row: clamp(28px, 3.4vw, 64px);
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --nav-h: 56px;
 
-    /* Sidebar */
+    /* Typographie fluide : 3 tailles principales, 2 secondaires. Rien d'autre. */
+    --fs-display: clamp(28px, 2.2vw + 16px, 56px);
+    --fs-row: clamp(17px, 0.6vw + 13px, 24px);
+    --fs-body: clamp(14px, 0.25vw + 12.5px, 17px);
+    --fs-meta: clamp(12px, 0.2vw + 11px, 14px);
+
+    /* Ombres */
+    --shadow-glass: inset 0 1px 0 rgba(255, 255, 255, .10), 0 8px 24px rgba(0, 0, 0, .35);
+    --shadow-card: 0 10px 30px rgba(0, 0, 0, .45);
+    --shadow-glow: 0 0 20px rgba(210, 174, 109, .35);
+
+    --ease-out: cubic-bezier(.2, .8, .2, 1);
+
     --sidebar-background: 0 0% 3%;
     --sidebar-foreground: 0 0% 98%;
-    --sidebar-primary: 40 50% 62%;
+    --sidebar-primary: 39 53% 63%;
     --sidebar-primary-foreground: 0 0% 5%;
-    --sidebar-accent: 0 0% 14%;
+    --sidebar-accent: 0 0% 10%;
     --sidebar-accent-foreground: 0 0% 98%;
-    --sidebar-border: 0 0% 100% / 0.08;
-    --sidebar-ring: 40 50% 62%;
+    --sidebar-border: 0 0% 100% / 0.09;
+    --sidebar-ring: 42 76% 75%;
   }
 
-  .dark {
-    --background: 0 0% 2%;
-    --foreground: 0 0% 98%;
-    --card: 0 0% 12%;
-    --card-foreground: 0 0% 98%;
-    --popover: 0 0% 10%;
-    --popover-foreground: 0 0% 98%;
-    --primary: 40 50% 62%;
-    --primary-foreground: 0 0% 5%;
-    --secondary: 0 0% 12%;
-    --secondary-foreground: 0 0% 98%;
-    --muted: 0 0% 15%;
-    --muted-foreground: 0 0% 50%;
-    --accent: 40 50% 62%;
-    --accent-foreground: 0 0% 5%;
-    --destructive: 0 72% 51%;
-    --destructive-foreground: 0 0% 100%;
-    --border: 0 0% 100% / 0.08;
-    --input: 0 0% 14%;
-    --ring: 40 50% 62%;
+  @media (min-width: 768px) {
+    :root { --nav-h: 64px; }
+  }
+
+  /* Téléviseur : Apple impose 60pt haut/bas et 80pt sur les côtés à cause
+     du recadrage de certains écrans. On reprend la même zone sûre. */
+  @media (min-width: 1920px) {
+    :root {
+      --safe-top: max(env(safe-area-inset-top, 0px), 60px);
+      --safe-bottom: max(env(safe-area-inset-bottom, 0px), 60px);
+    }
   }
 }
 
 @layer base {
-  * {
-    @apply border-border;
-  }
+  * { @apply border-border; }
+
+  html { scroll-behavior: smooth; }
 
   body {
     @apply bg-background text-foreground antialiased;
-    font-family: 'Urbanist', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: var(--fs-body);
+    overflow-x: hidden;
   }
 
-  /* Breathing room above the floating mobile bottom nav */
+  /* Respiration au-dessus de la barre d'onglets flottante (mobile) */
   @media (max-width: 767px) {
-    body {
-      padding-bottom: calc(90px + env(safe-area-inset-bottom, 0px));
-    }
+    body { padding-bottom: calc(86px + var(--safe-bottom)); }
   }
 
-  /* Custom scrollbar */
-  ::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
-  }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: hsl(var(--muted)); border-radius: 4px; }
+  ::-webkit-scrollbar-thumb:hover { background: hsl(var(--muted-foreground)); }
 
-  ::-webkit-scrollbar-track {
-    background: transparent;
-  }
-
-  ::-webkit-scrollbar-thumb {
-    background: hsl(var(--muted));
-    border-radius: 4px;
-  }
-
-  ::-webkit-scrollbar-thumb:hover {
-    background: hsl(var(--muted-foreground));
-  }
+  :focus-visible { outline: 2px solid var(--gold-bright); outline-offset: 2px; }
 }
 
 @layer components {
-  /* Ambient background gradients */
-  .ambient-glow {
-    @apply pointer-events-none fixed inset-0 -z-10;
-  }
-  
-  .ambient-glow::before {
-    content: '';
-    @apply absolute -left-1/4 -top-1/4 h-1/2 w-1/2 rounded-full;
-    background: hsl(var(--primary) / 0.15);
-    filter: blur(120px);
-  }
-  
-  .ambient-glow::after {
-    content: '';
-    @apply absolute -bottom-1/4 -right-1/4 h-1/2 w-1/2 rounded-full;
-    background: hsl(220 80% 50% / 0.1);
-    filter: blur(130px);
-  }
 
-  /* Glass Panel - Premium glassmorphism */
-  .glass-panel {
-    background: rgba(28, 28, 30, 0.5);
-    backdrop-filter: blur(25px) saturate(180%);
-    -webkit-backdrop-filter: blur(25px) saturate(180%);
-    border: 1px solid hsla(var(--glass-border));
+  /* =================================================================
+     GLASS — une seule recette pour tous les contrôles qui flottent
+     au-dessus du contenu. Jamais sur les grilles : flouter des dizaines
+     de cartes qui défilent coûte cher au GPU sans rien apporter.
+     ================================================================= */
+  .glass {
+    background: rgba(22, 22, 22, .52);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    backdrop-filter: blur(18px) saturate(160%);
+    border: 1px solid rgba(255, 255, 255, .12);
     box-shadow: var(--shadow-glass);
   }
 
-  /* Glass Card - For content elements */
-  .glass-card {
-    @apply relative overflow-hidden rounded-2xl;
-    background: linear-gradient(180deg, rgba(255,255,255,0.08) 0%, rgba(255,255,255,0.03) 100%);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
-    border: 1px solid hsla(var(--glass-border));
-    border-top: 1px solid rgba(255, 255, 255, 0.15);
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  .glass-strong {
+    background: rgba(14, 14, 14, .72);
+    -webkit-backdrop-filter: blur(26px) saturate(170%);
+    backdrop-filter: blur(26px) saturate(170%);
+    border: 1px solid rgba(255, 255, 255, .12);
+    box-shadow: var(--shadow-glass);
   }
 
-  .glass-card:hover {
-    box-shadow: var(--shadow-hover);
-    transform: scale(1.02);
-    border-color: hsla(var(--glass-border-hover));
-  }
-  
-  .glass-card:active {
-    transform: scale(0.98);
+  /* Repli : si le flou n'est pas supporté, on passe en surface quasi opaque
+     plutôt que de laisser un bouton "juste transparent" illisible. */
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .glass { background: rgba(22, 22, 22, .94); }
+    .glass-strong { background: rgba(14, 14, 14, .97); }
   }
 
-  /* Button styles - Glass (forme pilule comme sur le Netfly Player : .tab/.chip/.search-bar button) */
+  /* Bouton glass : la base de TOUS les boutons secondaires de l'app. */
   .glass-button {
-    @apply inline-flex items-center justify-center gap-2 rounded-full px-5 py-2.5 font-medium transition-all;
+    @apply inline-flex items-center justify-center gap-2 font-medium;
+    border-radius: var(--radius-pill);
+    padding: 10px 18px;
     max-width: 100%;
-    background: hsla(var(--glass-bg));
-    backdrop-filter: blur(10px);
-    border: 1px solid hsla(var(--glass-border));
+    color: hsl(var(--foreground));
+    background: rgba(22, 22, 22, .52);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    backdrop-filter: blur(18px) saturate(160%);
+    border: 1px solid rgba(255, 255, 255, .12);
+    box-shadow: var(--shadow-glass);
+    transition: background .2s var(--ease-out), border-color .2s var(--ease-out), transform .12s var(--ease-out);
   }
 
   .glass-button:hover {
-    background: hsla(var(--glass-bg-hover));
-    border-color: hsla(var(--glass-border-hover));
+    background: rgba(40, 40, 40, .58);
+    border-color: rgba(255, 255, 255, .2);
   }
 
-  .glass-button:active {
-    transform: scale(0.98);
+  .glass-button:active { transform: scale(.94); }
+
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .glass-button { background: rgba(22, 22, 22, .94); }
   }
 
-  /* Primary Button - dégradé or exact du Player (.btn / .cb.main / .search-bar button) */
+  /* Bouton rond (retour, chevrons, fermer) : cible tactile de 44px minimum. */
+  .glass-icon {
+    @apply inline-flex items-center justify-center;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    color: hsl(var(--foreground));
+    background: rgba(22, 22, 22, .52);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    backdrop-filter: blur(18px) saturate(160%);
+    border: 1px solid rgba(255, 255, 255, .12);
+    box-shadow: var(--shadow-glass);
+    transition: background .2s var(--ease-out), transform .12s var(--ease-out);
+  }
+
+  .glass-icon:hover { background: rgba(40, 40, 40, .58); }
+  .glass-icon:active { transform: scale(.9); }
+
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .glass-icon { background: rgba(22, 22, 22, .94); }
+  }
+
+  /* État actif / sélectionné : teinte or, comme .chip.on du Player. */
+  .glass-gold {
+    background: rgba(210, 174, 109, .18) !important;
+    border-color: rgba(210, 174, 109, .55) !important;
+    color: var(--gold-bright) !important;
+  }
+
+  /* CTA principal : dégradé or exact du Player. */
   .glass-button-primary {
-    @apply glass-button;
+    @apply inline-flex items-center justify-center gap-2;
+    border-radius: var(--radius-pill);
+    padding: 10px 20px;
     background: var(--gradient-gold);
     color: #111;
     border: none;
     font-weight: 600;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .35);
+    transition: filter .2s var(--ease-out), transform .12s var(--ease-out);
   }
 
-  .glass-button-primary:hover {
-    filter: brightness(1.08);
-    box-shadow: var(--shadow-glow);
+  .glass-button-primary:hover { filter: brightness(1.08); box-shadow: var(--shadow-glow); }
+  .glass-button-primary:active { transform: scale(.94); }
+
+  /* Badges */
+  .glass-badge {
+    @apply inline-flex items-center gap-1 font-semibold;
+    border-radius: var(--radius-pill);
+    padding: 4px 10px;
+    font-size: 12px;
+    line-height: 1;
+    color: hsl(var(--foreground));
+    background: rgba(22, 22, 22, .52);
+    -webkit-backdrop-filter: blur(14px) saturate(160%);
+    backdrop-filter: blur(14px) saturate(160%);
+    border: 1px solid rgba(255, 255, 255, .12);
   }
 
-  /* Live Badge */
+  .quality-badge, .rating-badge { @apply glass-badge; }
+
   .live-badge {
-    @apply inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider;
-    background: hsl(var(--live));
-    color: hsl(var(--live-foreground));
+    @apply inline-flex items-center gap-1.5 font-bold uppercase;
+    border-radius: var(--radius-pill);
+    padding: 5px 11px;
+    font-size: 11px;
+    letter-spacing: .08em;
+    background: rgba(229, 35, 31, .16);
+    border: 1px solid rgba(229, 35, 31, .45);
+    color: #ff6b68;
   }
 
   .live-dot {
-    @apply h-2 w-2 rounded-full;
-    background: hsl(var(--live-foreground));
+    @apply inline-block h-1.5 w-1.5 rounded-full;
+    background: #ff6b68;
     animation: pulse-live 2s ease-in-out infinite;
   }
 
-  /* Pastille verte des chaines Live TV — exactement .dot.alive sur le Netfly Player
-     (point vert qui "brille", pas rouge/blanc comme .live-badge ci-dessus) */
+  /* Pastille des chaînes : .dot.alive du Player, vert qui brille. */
   .channel-live-dot {
     @apply inline-block h-1.5 w-1.5 rounded-full;
     background: var(--live-green);
-    box-shadow: 0 0 5px var(--live-green);
+    box-shadow: 0 0 6px var(--live-green);
   }
 
-  /* Quality Badge - Glass style */
-  .quality-badge {
-    @apply rounded-lg px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide;
-    background: hsla(var(--glass-bg-hover));
-    backdrop-filter: blur(10px);
-    border: 1px solid hsla(var(--glass-border));
-    color: hsl(var(--foreground));
+  /* =================================================================
+     MISE EN PAGE — marges et rangées fluides
+     ================================================================= */
+  .page-x { padding-left: var(--page-x); padding-right: var(--page-x); }
+
+  .section { margin-bottom: var(--gap-row); }
+
+  .row-head {
+    @apply flex items-end justify-between;
+    padding-left: var(--page-x);
+    padding-right: var(--page-x);
+    margin-bottom: clamp(10px, 1vw, 18px);
   }
 
-  /* Glass Badge - Universal glassmorphic badge */
-  .glass-badge {
-    @apply inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold;
-    background: hsla(var(--glass-bg-hover));
-    backdrop-filter: blur(10px);
-    border: 1px solid hsla(var(--glass-border));
-    color: hsl(var(--foreground));
+  .row-title {
+    font-size: var(--fs-row);
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: -.01em;
   }
 
-  /* Rating Badge - Glass style */
-  .rating-badge {
-    @apply inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold;
-    background: hsla(var(--glass-bg-hover));
-    backdrop-filter: blur(10px);
-    border: 1px solid hsla(var(--glass-border));
-    color: hsl(var(--foreground));
-  }
-
-  /* Media Card - Premium glass style */
-  .media-card {
-    @apply cursor-pointer overflow-hidden rounded-2xl;
-    background: linear-gradient(180deg, rgba(255,255,255,0.06) 0%, rgba(255,255,255,0.02) 100%);
-    backdrop-filter: blur(10px);
-    border: 1px solid hsla(var(--glass-border));
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-  }
-
-  .media-card:hover {
-    border-color: hsla(var(--glass-border-hover));
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
-  }
-  
-  .media-card:active {
-    transform: scale(0.98);
-  }
-
-  .media-card:hover .media-card-overlay {
-    opacity: 1;
-  }
-
-  .media-card:hover .media-card-image {
-    transform: scale(1.1);
-  }
-
-  .media-card-image-wrapper {
-    @apply relative aspect-[2/3] overflow-hidden rounded-t-2xl;
-  }
-
-  .media-card-image {
-    @apply h-full w-full object-cover transition-transform duration-700;
-  }
-
-  .media-card-overlay {
-    @apply absolute inset-0 flex flex-col items-center justify-center gap-3 opacity-0 transition-all duration-300;
-    background: linear-gradient(to top, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.3) 50%, transparent 100%);
-  }
-
-  .media-card-badges {
-    @apply absolute left-2 top-2 flex flex-col gap-2;
-  }
-
-  .media-card-info {
-    @apply p-3;
-  }
-
-  /* Channel Card - Glass style */
-  .channel-card {
-    @apply flex flex-col items-center p-4 text-center rounded-2xl cursor-pointer;
-    background: linear-gradient(180deg, rgba(255,255,255,0.06) 0%, rgba(255,255,255,0.02) 100%);
-    backdrop-filter: blur(15px);
-    border: 1px solid hsla(var(--glass-border));
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-  }
-
-  .channel-card:hover {
-    transform: scale(1.05);
-    border-color: hsl(var(--primary) / 0.4);
-    box-shadow: var(--shadow-glow);
-  }
-  
-  .channel-card:active {
-    transform: scale(0.98);
-  }
-
-  /* Hero Section */
-  .hero-section {
-    @apply relative min-h-[75vh] overflow-hidden;
-  }
-
-  .hero-backdrop {
-    @apply absolute inset-0;
-  }
-
-  .hero-backdrop img {
-    @apply h-full w-full object-cover;
-  }
-
-  .hero-gradient {
-    @apply absolute inset-0;
-    background: linear-gradient(
-      to right,
-      hsl(var(--background)) 0%,
-      hsl(var(--background) / 0.9) 20%,
-      hsl(var(--background) / 0.5) 50%,
-      transparent 100%
-    ),
-    linear-gradient(
-      to top,
-      hsl(var(--background)) 0%,
-      hsl(var(--background) / 0.8) 20%,
-      transparent 60%
-    );
-  }
-
-  .hero-content {
-    @apply relative z-10 flex h-full flex-col justify-end px-6 pb-20 md:px-12 lg:max-w-xl;
-  }
-
-  /* Carousel */
-  .carousel-container {
-    @apply relative;
-  }
-
-  .carousel-scroll {
-    @apply flex gap-3 overflow-x-auto pb-4 scrollbar-hide;
-    scroll-snap-type: x mandatory;
+  /* Rangée défilante : la dernière carte est coupée par le bord, ce qui
+     indique qu'on peut faire défiler sans flèche ni texte (Apple TV). */
+  .row {
+    --n: 3.3;
+    display: flex;
+    gap: var(--gap-card);
+    overflow-x: auto;
+    padding-left: var(--page-x);
+    padding-right: var(--page-x);
+    padding-bottom: 6px;
+    scroll-snap-type: x proximity;
+    scroll-padding-left: var(--page-x);
     -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
   }
 
-  .carousel-scroll::-webkit-scrollbar {
-    display: none;
-  }
+  .row::-webkit-scrollbar { display: none; }
 
-  .carousel-item {
-    @apply flex-none;
+  .row > * {
+    flex: 0 0 calc((100% - (var(--n) - 1) * var(--gap-card)) / var(--n));
     scroll-snap-align: start;
   }
 
-  /* Skeleton Loading */
-  .skeleton {
+  @media (min-width: 600px)  { .row { --n: 4.5; } }
+  @media (min-width: 1024px) { .row { --n: 5.5; } }
+  @media (min-width: 1440px) { .row { --n: 6.5; } }
+  @media (min-width: 1920px) { .row { --n: 7.5; } }
+
+  /* Rangée 16:9 (Continuer à regarder, épisodes) : moins de cartes,
+     donc des vignettes plus larges mais jamais plus hautes qu'une affiche. */
+  .row-wide { --n: 1.6; }
+  @media (min-width: 600px)  { .row-wide { --n: 2.5; } }
+  @media (min-width: 1024px) { .row-wide { --n: 3.3; } }
+  @media (min-width: 1440px) { .row-wide { --n: 4.2; } }
+  @media (min-width: 1920px) { .row-wide { --n: 5; } }
+
+  /* Grille fluide (recherche, Live TV) : même rythme que les rangées. */
+  .grid-fluid {
+    display: grid;
+    gap: var(--gap-card);
+    padding-left: var(--page-x);
+    padding-right: var(--page-x);
+    grid-template-columns: repeat(auto-fill, minmax(clamp(104px, 13vw, 200px), 1fr));
+  }
+
+  .grid-wide {
+    display: grid;
+    gap: var(--gap-card);
+    padding-left: var(--page-x);
+    padding-right: var(--page-x);
+    grid-template-columns: repeat(auto-fill, minmax(clamp(150px, 20vw, 260px), 1fr));
+  }
+
+  /* =================================================================
+     CARTES — fond plein, pas de glass : elles défilent par dizaines
+     ================================================================= */
+  .media-card {
+    @apply block cursor-pointer;
+    border-radius: var(--radius-poster);
+  }
+
+  .media-card-image-wrapper {
     @apply relative overflow-hidden;
-    border-radius: 0.5rem;
-    background: hsl(var(--muted));
+    aspect-ratio: 2 / 3;
+    border-radius: var(--radius-poster);
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    transition: transform .22s var(--ease-out), box-shadow .22s var(--ease-out), border-color .22s var(--ease-out);
   }
 
-  .skeleton::after {
-    content: '';
+  .media-card-image-wrapper.wide { aspect-ratio: 16 / 9; }
+
+  @media (hover: hover) {
+    .media-card:hover .media-card-image-wrapper {
+      transform: scale(1.06);
+      box-shadow: var(--shadow-card);
+      border-color: rgba(210, 174, 109, .4);
+    }
+  }
+
+  .media-card:focus-visible .media-card-image-wrapper {
+    transform: scale(1.08);
+    border-color: var(--gold-bright);
+  }
+
+  .media-card:active .media-card-image-wrapper { transform: scale(.98); }
+
+  .media-card-image {
+    @apply h-full w-full object-cover;
+    transition: opacity .4s ease;
+  }
+
+  .media-card-badges {
+    @apply absolute flex flex-col gap-1.5;
+    left: 8px;
+    top: 8px;
+    opacity: 0;
+    transition: opacity .2s var(--ease-out);
+  }
+
+  /* Au repos la carte ne montre que l'image : un seul niveau d'info. */
+  @media (hover: hover) {
+    .media-card:hover .media-card-badges { opacity: 1; }
+  }
+
+  @media (hover: none) {
+    .media-card-badges { opacity: 1; }
+  }
+
+  .media-card-overlay {
+    @apply absolute inset-0 flex items-center justify-center opacity-0;
+    background: linear-gradient(to top, rgba(0, 0, 0, .85) 0%, rgba(0, 0, 0, .15) 55%, transparent 100%);
+    transition: opacity .22s var(--ease-out);
+  }
+
+  @media (hover: hover) {
+    .media-card:hover .media-card-overlay { opacity: 1; }
+  }
+
+  .media-card-info { padding-top: 8px; }
+
+  .media-card-title {
+    font-size: var(--fs-meta);
+    font-weight: 500;
+    line-height: 1.3;
+    color: hsl(var(--foreground));
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .media-card-meta {
+    margin-top: 2px;
+    font-size: 12px;
+    color: hsl(var(--muted-foreground));
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  /* Carte chaîne live */
+  .channel-card {
+    @apply relative flex cursor-pointer flex-col items-center justify-center text-center;
+    aspect-ratio: 1 / 1;
+    padding: 12px;
+    border-radius: var(--radius-card);
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    transition: transform .2s var(--ease-out), border-color .2s var(--ease-out), box-shadow .2s var(--ease-out);
+  }
+
+  @media (hover: hover) {
+    .channel-card:hover {
+      transform: scale(1.05);
+      border-color: rgba(210, 174, 109, .45);
+      box-shadow: var(--shadow-card);
+    }
+  }
+
+  .channel-card:active { transform: scale(.97); }
+
+  /* Drapeaux : dimensions exactes du Player (.fg.s / .fb) */
+  .flag-sm { width: 24px; height: 16px; border-radius: 4px; object-fit: cover; }
+  .flag-md { width: 52px; height: 36px; border-radius: 9px; object-fit: cover; }
+
+  /* =================================================================
+     HERO
+     ================================================================= */
+  .hero {
+    @apply relative overflow-hidden;
+    height: clamp(420px, 62vh, 520px);
+  }
+
+  @media (min-width: 600px)  { .hero { height: 58vh; } }
+  @media (min-width: 1024px) { .hero { height: min(70vh, 820px); } }
+
+  .hero-media { @apply absolute inset-0; }
+  .hero-media img { @apply h-full w-full object-cover; }
+
+  .hero-scrim {
     @apply absolute inset-0;
-    background: linear-gradient(
-      90deg,
-      transparent 0%,
-      hsl(var(--muted-foreground) / 0.08) 50%,
-      transparent 100%
-    );
-    animation: shimmer 1.5s infinite;
+    background:
+      linear-gradient(to top, hsl(var(--background)) 0%, hsl(var(--background) / .55) 26%, transparent 62%),
+      linear-gradient(to right, hsl(var(--background) / .92) 0%, hsl(var(--background) / .45) 46%, transparent 78%);
   }
 
-  /* Modal */
-  .modal-overlay {
-    @apply fixed inset-0 z-50 flex items-center justify-center p-4;
-    background: hsl(var(--background) / 0.9);
-    animation: fadeIn 0.2s ease-out;
+  @media (max-width: 599px) {
+    .hero-scrim {
+      background: linear-gradient(to top, hsl(var(--background)) 0%, hsl(var(--background) / .7) 34%, transparent 72%);
+    }
   }
 
-  .modal-content {
-    @apply glass-card max-h-[90vh] w-full max-w-4xl overflow-auto p-5;
-    animation: slideUp 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  .hero-body {
+    @apply relative z-10 flex h-full flex-col justify-end;
+    padding-left: var(--page-x);
+    padding-right: var(--page-x);
+    padding-bottom: clamp(56px, 7vh, 110px);
+    max-width: 640px;
   }
 
-  /* Navigation */
-  .nav-link {
-    @apply relative px-3 py-2 text-sm font-medium text-muted-foreground transition-colors;
+  @media (max-width: 599px) {
+    .hero-body { max-width: none; }
   }
 
-  .nav-link:hover {
-    @apply text-foreground;
-  }
-
-  .nav-link.active {
-    @apply text-foreground;
-  }
-
-  .nav-link.active::after {
-    content: '';
-    @apply absolute bottom-0 left-1/2 h-0.5 w-6 -translate-x-1/2 rounded-full bg-primary;
-  }
-
-  /* Progress Bar */
-  .progress-bar {
-    @apply h-0.5 w-full overflow-hidden rounded-full;
-    background: hsl(var(--muted));
-  }
-
-  .progress-bar-fill {
-    @apply h-full rounded-full;
-    background: hsl(var(--primary));
-  }
-
-  /* Search Input */
-  .search-input {
-    @apply flex items-center gap-3 px-4 py-2.5 rounded-md;
-    background: hsl(var(--secondary));
-  }
-
-  .search-input input {
-    @apply flex-1 bg-transparent text-foreground outline-none placeholder:text-muted-foreground text-sm;
-  }
-
-  /* Filter Button */
-  .filter-button {
-    @apply glass-button text-sm py-2 px-4;
-  }
-
-  .filter-button.active {
-    @apply bg-primary text-primary-foreground;
-  }
-
-  /* Tabs */
-  .tabs-list {
-    @apply flex gap-1 p-1 rounded-lg;
-    background: hsl(var(--secondary));
-  }
-
-  .tab-trigger {
-    @apply rounded-md px-4 py-2 text-sm font-medium text-muted-foreground transition-all;
-  }
-
-  .tab-trigger:hover {
-    @apply text-foreground;
-  }
-
-  .tab-trigger.active {
-    @apply bg-primary text-primary-foreground;
-  }
-
-  /* Bottom navigation (mobile only) */
-  .bottom-nav {
-    @apply fixed inset-x-3 bottom-3 z-50 flex items-center justify-around gap-1 px-2 py-2 md:hidden;
-    height: 66px;
-    border-radius: 33px;
-    background: hsl(var(--background) / 0.85);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
-    border: 1px solid hsla(var(--glass-border));
-    box-shadow: var(--shadow-glass);
-    padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
-  }
-
-  .bottom-nav-item {
-    @apply relative flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full py-1.5 text-[10px] font-medium text-muted-foreground transition-colors;
-  }
-
-  .bottom-nav-item.active {
-    background: hsl(var(--primary) / 0.14);
-    color: hsl(var(--primary));
-  }
-
-  .bottom-nav-item .bn-badge {
-    @apply absolute right-2 top-0.5 flex h-2 w-2;
-  }
-}
-
-@layer utilities {
-  .scrollbar-hide {
-    -ms-overflow-style: none;
-    scrollbar-width: none;
-  }
-
-  .scrollbar-hide::-webkit-scrollbar {
-    display: none;
-  }
-
-  .text-balance {
+  .hero-title {
+    font-size: var(--fs-display);
+    font-weight: 700;
+    line-height: 1.05;
+    letter-spacing: -.02em;
     text-wrap: balance;
   }
 
-  .line-clamp-2 {
+  .hero-synopsis {
+    font-size: var(--fs-body);
+    color: hsl(var(--muted-foreground));
+    max-width: 65ch;
+    line-height: 1.5;
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
 
-  .line-clamp-3 {
-    display: -webkit-box;
-    -webkit-line-clamp: 3;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
+  /* La première rangée remonte sur le bas du hero : continuité Apple TV. */
+  .after-hero { position: relative; z-index: 10; margin-top: clamp(-72px, -5vh, -36px); }
+
+  /* =================================================================
+     COQUE — navbar et barre d'onglets
+     ================================================================= */
+  .nav-top {
+    @apply fixed inset-x-0 top-0 z-50;
+    padding-top: var(--safe-top);
+    transition: background .3s var(--ease-out), backdrop-filter .3s var(--ease-out), border-color .3s var(--ease-out);
+    border-bottom: 1px solid transparent;
   }
+
+  .nav-top.at-top {
+    background: linear-gradient(to bottom, rgba(7, 7, 7, .78), transparent);
+  }
+
+  .nav-top.scrolled {
+    background: rgba(10, 10, 10, .72);
+    -webkit-backdrop-filter: blur(22px) saturate(170%);
+    backdrop-filter: blur(22px) saturate(170%);
+    border-bottom-color: var(--hairline);
+  }
+
+  .nav-inner {
+    @apply flex items-center justify-between gap-3;
+    height: var(--nav-h);
+    padding-left: var(--page-x);
+    padding-right: var(--page-x);
+  }
+
+  .nav-link {
+    @apply relative inline-flex items-center gap-2 font-medium;
+    border-radius: var(--radius-pill);
+    padding: 8px 14px;
+    font-size: 14px;
+    color: hsl(var(--muted-foreground));
+    transition: color .2s var(--ease-out), background .2s var(--ease-out);
+  }
+
+  .nav-link:hover { color: hsl(var(--foreground)); background: rgba(255, 255, 255, .06); }
+
+  .nav-link.active {
+    color: var(--gold-bright);
+    background: rgba(210, 174, 109, .16);
+    border: 1px solid rgba(210, 174, 109, .4);
+    padding: 7px 13px;
+  }
+
+  .bottom-nav {
+    @apply fixed z-50 flex items-center justify-around gap-1 md:hidden;
+    left: 12px;
+    right: 12px;
+    bottom: calc(12px + var(--safe-bottom));
+    height: 62px;
+    padding: 6px;
+    border-radius: var(--radius-pill);
+    background: rgba(14, 14, 14, .72);
+    -webkit-backdrop-filter: blur(26px) saturate(170%);
+    backdrop-filter: blur(26px) saturate(170%);
+    border: 1px solid rgba(255, 255, 255, .12);
+    box-shadow: var(--shadow-glass);
+  }
+
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .bottom-nav { background: rgba(14, 14, 14, .97); }
+  }
+
+  .bottom-nav-item {
+    @apply relative flex flex-1 flex-col items-center justify-center gap-1 font-medium;
+    border-radius: var(--radius-pill);
+    padding: 6px 2px;
+    font-size: 10px;
+    color: hsl(var(--muted-foreground));
+    transition: color .2s var(--ease-out), background .2s var(--ease-out);
+  }
+
+  .bottom-nav-item.active { background: rgba(210, 174, 109, .18); color: var(--gold-bright); }
+  .bottom-nav-item .bn-badge { @apply absolute right-3 top-1 flex h-2 w-2; }
+
+  /* Barre de titre draggable quand la PWA tourne en window-controls-overlay */
+  .titlebar-drag {
+    position: fixed;
+    top: env(titlebar-area-y, 0px);
+    left: env(titlebar-area-x, 0px);
+    width: env(titlebar-area-width, 0px);
+    height: env(titlebar-area-height, 0px);
+    -webkit-app-region: drag;
+    app-region: drag;
+    z-index: 60;
+    pointer-events: auto;
+  }
+
+  /* =================================================================
+     DIVERS
+     ================================================================= */
+  .surface-panel {
+    border-radius: var(--radius-sheet);
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+  }
+
+  .glass-panel {
+    border-radius: var(--radius-sheet);
+    background: rgba(14, 14, 14, .72);
+    -webkit-backdrop-filter: blur(26px) saturate(170%);
+    backdrop-filter: blur(26px) saturate(170%);
+    border: 1px solid rgba(255, 255, 255, .12);
+    box-shadow: var(--shadow-glass);
+  }
+
+  .glass-card {
+    @apply relative overflow-hidden;
+    border-radius: var(--radius-card);
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    transition: border-color .2s var(--ease-out), box-shadow .2s var(--ease-out);
+  }
+
+  .glass-card:hover { border-color: rgba(255, 255, 255, .16); box-shadow: var(--shadow-card); }
+
+  .skeleton {
+    @apply relative overflow-hidden;
+    border-radius: var(--radius-card);
+    background: hsl(var(--muted));
+  }
+
+  .skeleton::after {
+    content: '';
+    @apply absolute inset-0;
+    background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, .06) 50%, transparent 100%);
+    animation: shimmer 1.5s infinite;
+  }
+
+  .progress-bar { @apply h-[3px] w-full overflow-hidden rounded-full; background: rgba(255, 255, 255, .18); }
+  .progress-bar-fill { @apply h-full rounded-full; background: var(--gradient-gold); }
+
+  .search-input {
+    @apply flex items-center gap-3;
+    border-radius: var(--radius-pill);
+    padding: 10px 18px;
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+  }
+
+  .search-input input {
+    @apply flex-1 bg-transparent text-foreground outline-none placeholder:text-muted-foreground;
+    font-size: var(--fs-body);
+  }
+
+  .filter-button { @apply glass-button; padding: 8px 16px; font-size: 13px; }
+  .filter-button.active { @apply glass-gold; }
+
+  .modal-overlay {
+    @apply fixed inset-0 z-50 flex items-center justify-center p-4;
+    background: rgba(0, 0, 0, .78);
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+    animation: fadeIn .2s ease-out;
+  }
+
+  .modal-content {
+    @apply max-h-[90vh] w-full max-w-4xl overflow-auto p-5;
+    border-radius: var(--radius-sheet);
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    animation: sheetIn .3s var(--ease-out);
+  }
+
+  /* Le halo ambiant d'origine créait un filter sur un parent plein écran,
+     ce qui neutralise backdrop-filter sur les enfants. Supprimé. */
+  .ambient-glow { display: none; }
+}
+
+@layer utilities {
+  .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
+  .scrollbar-hide::-webkit-scrollbar { display: none; }
+  .text-balance { text-wrap: balance; }
+  .line-clamp-2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .line-clamp-3 { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .pad-safe-top { padding-top: calc(var(--safe-top) + var(--nav-h)); }
 }
 
 /* Animations */
-@keyframes fadeIn {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
 
 @keyframes fadeInUp {
-  from {
-    opacity: 0;
-    transform: translateY(20px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 @keyframes slideUp {
-  from {
-    opacity: 0;
-    transform: translateY(40px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+  from { opacity: 0; transform: translateY(32px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Panneaux : reprise du .sheet du Player */
+@keyframes sheetIn {
+  from { opacity: 0; transform: scale(.85); }
+  to { opacity: 1; transform: scale(1); }
 }
 
 @keyframes pulse-live {
-  0%, 100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.6;
-    transform: scale(1.3);
-  }
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .55; transform: scale(1.25); }
 }
 
 @keyframes shimmer {
-  0% {
-    transform: translateX(-100%);
-  }
-  100% {
-    transform: translateX(100%);
-  }
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(100%); }
 }
 
 @keyframes scaleIn {
-  from {
-    opacity: 0;
-    transform: scale(0.95);
+  from { opacity: 0; transform: scale(.95); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.animate-fade-in { animation: fadeIn .3s ease-out; }
+.animate-fade-in-up { animation: fadeInUp .45s var(--ease-out) both; }
+.animate-slide-up { animation: slideUp .4s var(--ease-out); }
+.animate-scale-in { animation: scaleIn .3s ease-out; }
+
+.stagger-1 { animation-delay: .06s; }
+.stagger-2 { animation-delay: .12s; }
+.stagger-3 { animation-delay: .18s; }
+.stagger-4 { animation-delay: .24s; }
+.stagger-5 { animation-delay: .3s; }
+
+/* Accessibilité : tout agrandissement devient un simple fondu. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
   }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
+  .media-card:hover .media-card-image-wrapper { transform: none; }
 }
-
-.animate-fade-in {
-  animation: fadeIn 0.3s ease-out;
-}
-
-.animate-fade-in-up {
-  animation: fadeInUp 0.5s ease-out;
-}
-
-.animate-slide-up {
-  animation: slideUp 0.4s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.animate-scale-in {
-  animation: scaleIn 0.3s ease-out;
-}
-
-.stagger-1 { animation-delay: 0.1s; }
-.stagger-2 { animation-delay: 0.2s; }
-.stagger-3 { animation-delay: 0.3s; }
-.stagger-4 { animation-delay: 0.4s; }
-.stagger-5 { animation-delay: 0.5s; }

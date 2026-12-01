@@ -27,21 +27,47 @@ export default defineConfig(({ mode }) => ({
               },
             },
           },
+          {
+            // Affiches et images IMDb : elles ne changent jamais pour une
+            // même URL, on les garde 30 jours pour éviter de les retélécharger.
+            urlPattern: /^https:\/\/m\.media-amazon\.com\/images\/.*/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'poster-cache',
+              expiration: {
+                maxEntries: 400,
+                maxAgeSeconds: 60 * 60 * 24 * 30,
+              },
+            },
+          },
         ],
       },
       manifest: {
+        id: '/',
         name: 'Netfly Streaming',
         short_name: 'Netfly',
         description: 'La meilleure plateforme de streaming moderne',
-        theme_color: '#d4af67',
-        background_color: '#050505',
+        // Le fond de l'app, pas l'or : sinon la barre système reste dorée.
+        theme_color: '#070707',
+        background_color: '#070707',
+        // display_override est essayé dans l'ordre, display sert de repli.
+        // fullscreen -> Android ouvre l'app sans aucune barre (plus de F11).
+        // window-controls-overlay -> sur ordinateur, l'interface remonte
+        // jusqu'en haut de la fenêtre, les boutons système se superposent.
+        display_override: ['fullscreen', 'window-controls-overlay', 'standalone'],
         display: 'standalone',
         orientation: 'any',
+        // Sert aussi de signal : si l'app est ouverte avec ce paramètre,
+        // c'est qu'elle a été lancée depuis son icône.
+        start_url: '/?source=pwa',
+        scope: '/',
+        categories: ['entertainment', 'video'],
         icons: [
           {
             src: 'favicon.png',
             sizes: '192x192',
-            type: 'image/png'
+            type: 'image/png',
+            purpose: 'any'
           },
           {
             src: 'favicon.png',
