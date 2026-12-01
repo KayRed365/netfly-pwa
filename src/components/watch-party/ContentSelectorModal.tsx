@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X, Search, Film, Tv, Radio, Upload, Loader2, ChevronLeft, Globe } from 'lucide-react';
 import { toast } from 'sonner';
 import ImdbIcon from '@/components/ui/imdb-icon';
 import { CountryFlag } from '@/components/ui/channel-card';
 import { type Channel } from '@/lib/api';
 import { loadChannels, flattenChannels, countryOf } from '@/lib/channels';
+import { extractedSources, type ExtractedSource } from '@/lib/extractors';
 import {
   getSources,
   getTitle,
@@ -18,17 +19,19 @@ import {
 import { getEpisodeSources, getSeasonAvailable } from '@/lib/catalog-episodes';
 import CustomMediaTab from './CustomMediaTab';
 
+interface SelectedContent {
+  title: string;
+  mediaUrl: string;
+  mediaType: 'movie' | 'series' | 'live';
+  coverUrl: string;
+  streamingOptions?: Array<{ url: string; player: string; version: string }>;
+  rawFile?: File;
+}
+
 interface ContentSelectorModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSelectContent: (content: {
-    title: string;
-    mediaUrl: string;
-    mediaType: 'movie' | 'series' | 'live';
-    coverUrl: string;
-    streamingOptions?: Array<{ url: string; player: string; version: string }>;
-    rawFile?: File;
-  }) => void;
+  onSelectContent: (content: SelectedContent) => void;
 }
 
 type Tab = 'movie' | 'series' | 'live' | 'custom';
@@ -42,111 +45,150 @@ const TABS: { id: Tab; label: string; icon: typeof Film }[] = [
 
 /**
  * Sélecteur de contenu de la Watch Party.
- * - Catalogue IMDb (plus aucun French-Stream).
- * - Chaînes live lues depuis le cache navigateur de 5 h partagé avec la page Live :
- *   ouverture instantanée au lieu de retélécharger les ~3 000 chaînes.
- * - La zone défilante isole ses cartes (isolation + padding) : l'agrandissement au
- *   survol ne passe plus par-dessus la recherche et les onglets.
+ *
+ * Catalogue IMDb (aucun résultat French-Stream), chaînes live servies par le
+ * cache navigateur partagé avec la page Live (5 h), et flux extraits mis en
+ * premier : un flux direct est le seul que la salle sache synchroniser.
  */
 export default function ContentSelectorModal({ isOpen, onClose, onSelectContent }: ContentSelectorModalProps) {
   const [tab, setTab] = useState<Tab>('movie');
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<TitleCard[]>([]);
-  const [channels, setChannels] = useState<Channel[]>([]);
-  const [category, setCategory] = useState('all');
-  const [country, setCountry] = useState('all');
-  const [loading, setLoading] = useState(false);
+  const [loadingItems, setLoadingItems] = useState(false);
   const [resolving, setResolving] = useState<string | null>(null);
-  const [picked, setPicked] = useState<TitleDetails | null>(null);
-  const [season, setSeason] = useState<number | null>(null);
+
+  // Séries : sélection saison puis épisode
+  const [series, setSeries] = useState<TitleDetails | null>(null);
+  const [season, setSeason] = useState(1);
   const [available, setAvailable] = useState<number[]>([]);
+  const [loadingSeason, setLoadingSeason] = useState(false);
+
+  // Live
+  const [channels, setChannels] = useState<Channel[]>([]);
+  const [loadingLive, setLoadingLive] = useState(false);
+  const [liveLoaded, setLiveLoaded] = useState(false);
+  const [country, setCountry] = useState<string | null>(null);
+  const [liveQuery, setLiveQuery] = useState('');
+  const [liveLimit, setLiveLimit] = useState(60);
+
+  const liveStarted = useRef(false);
+
+  /* ---------------- Catalogue films / séries ---------------- */
+
+  const loadCatalog = useCallback(async (kind: 'movie' | 'series', q: string) => {
+    setLoadingItems(true);
+    try {
+      const data = q.trim().length >= 2
+        ? await searchTitles(q.trim(), kind)
+        : await getTrending(kind, 24);
+      setItems(data.items || []);
+    } catch {
+      setItems([]);
+      toast.error('Catalogue indisponible pour le moment.');
+    } finally {
+      setLoadingItems(false);
+    }
+  }, []);
 
   useEffect(() => {
-    if (!isOpen) return;
-    setQuery('');
-    setPicked(null);
-    setSeason(null);
+    if (!isOpen || (tab !== 'movie' && tab !== 'series')) return;
+    const t = window.setTimeout(() => void loadCatalog(tab, query), query ? 350 : 0);
+    return () => window.clearTimeout(t);
+  }, [isOpen, tab, query, loadCatalog]);
+
+  /* ---------------- Chaînes live ----------------
+     Un seul chargement par ouverture. Aucune dépendance à `channels` :
+     c'est ce qui annulait l'effet en cours et laissait le spinner tourner. */
+
+  useEffect(() => {
+    if (!isOpen) {
+      liveStarted.current = false;
+      return;
+    }
+    if (tab !== 'live' || liveStarted.current) return;
+    liveStarted.current = true;
+
+    let alive = true;
+    setLoadingLive(true);
+    loadChannels((fresh) => {
+      if (alive) setChannels(flattenChannels(fresh));
+    })
+      .then(({ data }) => {
+        if (alive) setChannels(flattenChannels(data));
+      })
+      .catch(() => {
+        if (alive) toast.error('Chaînes indisponibles pour le moment.');
+      })
+      .finally(() => {
+        // Toujours, même si l'effet a été relancé entre-temps.
+        setLoadingLive(false);
+        setLiveLoaded(true);
+      });
+
+    return () => {
+      alive = false;
+    };
   }, [isOpen, tab]);
 
-  useEffect(() => {
-    if (!isOpen || tab === 'custom' || tab === 'live' || picked) return;
-    let cancelled = false;
-    setLoading(true);
-    const term = query.trim();
-    const run =
-      term.length >= 2
-        ? searchTitles(term).then((d) => (d.items || []).filter((i) => i.kind === tab))
-        : getTrending(tab, 24).then((d) => d.items || []);
-    const id = setTimeout(() => {
-      run
-        .then((list) => !cancelled && setItems(list))
-        .catch(() => !cancelled && setItems([]))
-        .finally(() => !cancelled && setLoading(false));
-    }, term ? 400 : 0);
-    return () => {
-      cancelled = true;
-      clearTimeout(id);
-    };
-  }, [isOpen, tab, query, picked]);
-
-  useEffect(() => {
-    if (!isOpen || tab !== 'live' || channels.length > 0) return;
-    let cancelled = false;
-    setLoading(true);
-    loadChannels((fresh) => !cancelled && setChannels(flattenChannels(fresh)))
-      .then(({ data }) => !cancelled && setChannels(flattenChannels(data)))
-      .catch(() => !cancelled && setChannels([]))
-      .finally(() => !cancelled && setLoading(false));
-    return () => {
-      cancelled = true;
-    };
-  }, [isOpen, tab, channels.length]);
-
-  const categories = useMemo(() => {
-    const set = new Set<string>();
-    channels.forEach((c) => c.category && set.add(c.category));
-    return ['all', ...Array.from(set).sort((a, b) => a.localeCompare(b, 'fr'))];
+  const countries = useMemo(() => {
+    const map = new Map<string, number>();
+    channels.forEach((c) => {
+      const code = countryOf(c);
+      if (code) map.set(code, (map.get(code) || 0) + 1);
+    });
+    return [...map.entries()].sort((a, b) => b[1] - a[1]);
   }, [channels]);
 
-  const countries = useMemo(() => {
-    const counts = new Map<string, number>();
-    channels.forEach((c) => {
-      if (category !== 'all' && c.category !== category) return;
-      const code = countryOf(c);
-      if (code) counts.set(code, (counts.get(code) || 0) + 1);
-    });
-    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]).slice(0, 40);
-  }, [channels, category]);
-
   const visibleChannels = useMemo(() => {
-    const term = query.trim().toLowerCase();
-    return channels
-      .filter((c) => category === 'all' || c.category === category)
-      .filter((c) => country === 'all' || countryOf(c) === country)
-      .filter((c) => !term || (c.name || '').toLowerCase().includes(term))
-      .slice(0, 150);
-  }, [channels, category, country, query]);
+    const q = liveQuery.trim().toLowerCase();
+    return channels.filter((c) => {
+      if (country && countryOf(c) !== country) return false;
+      if (q && !(c.name || '').toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [channels, country, liveQuery]);
+
+  useEffect(() => setLiveLimit(60), [country, liveQuery]);
+
+  /* ---------------- Sélection ---------------- */
+
+  /** Flux extraits d'abord (lisibles et synchronisables), pages d'hébergeur ensuite. */
+  async function buildOptions(title: string, year: number | undefined, token: string, kind: 'movie' | 'series') {
+    const options: Array<{ url: string; player: string; version: string }> = [];
+
+    let extracted: ExtractedSource[] = [];
+    try {
+      extracted = await extractedSources({ title, year, kind });
+    } catch {
+      extracted = [];
+    }
+    extracted.forEach((s) => options.push({ url: s.url, player: s.hoster, version: s.lang || '' }));
+
+    if (kind === 'movie') {
+      try {
+        const data = await getSources(token);
+        for (const s of (data.sources || []).slice(0, 6)) {
+          if (!s.id) continue;
+          try {
+            const play = await resolvePlayUrl(s.id);
+            if (play?.url) options.push({ url: play.url, player: s.hoster || s.provider, version: s.lang || '' });
+          } catch {
+            /* source morte : on passe */
+          }
+        }
+      } catch {
+        /* pas de source classique */
+      }
+    }
+    return options;
+  }
 
   async function pickMovie(card: TitleCard) {
     setResolving(card.id);
     try {
-      const data = await getSources(card.id);
-      const playable = (data.sources || []).filter((s) => !!s.id);
-      if (playable.length === 0) {
-        toast.error('Aucune source disponible pour ce titre.');
-        return;
-      }
-      const resolved = await Promise.allSettled(playable.map((s) => resolvePlayUrl(s.id as string)));
-      const options = resolved
-        .map((r, i) =>
-          r.status === 'fulfilled'
-            ? { url: r.value.url, player: playable[i].hoster || 'Lecteur', version: playable[i].lang || 'VF' }
-            : null
-        )
-        .filter((o): o is { url: string; player: string; version: string } => !!o)
-        .filter((o) => !o.player.toLowerCase().includes('premium'));
-      if (options.length === 0) {
-        toast.error('Aucune source ne répond pour le moment.');
+      const options = await buildOptions(card.title, card.year, card.id, 'movie');
+      if (!options.length) {
+        toast.error('Aucune source lisible pour ce titre.');
         return;
       }
       onSelectContent({
@@ -156,300 +198,269 @@ export default function ContentSelectorModal({ isOpen, onClose, onSelectContent 
         coverUrl: posterFor(card.poster, 'card'),
         streamingOptions: options,
       });
-    } catch {
-      toast.error('Lecture indisponible pour le moment.');
     } finally {
       setResolving(null);
     }
   }
 
-  async function pickSeries(card: TitleCard) {
+  async function openSeries(card: TitleCard) {
     setResolving(card.id);
     try {
       const details = await getTitle(card.id);
-      setPicked(details);
-      setSeason(details.seasons?.[0] ?? 1);
+      setSeries(details);
+      const first = details.seasons?.[0] || 1;
+      setSeason(first);
+      void loadSeason(details, first);
     } catch {
-      toast.error('Fiche indisponible pour le moment.');
+      toast.error('Fiche indisponible.');
     } finally {
       setResolving(null);
     }
   }
 
-  useEffect(() => {
-    if (!picked || season === null) return;
-    let cancelled = false;
-    setAvailable([]);
-    getSeasonAvailable(picked.id, season, {
-      title: picked.title,
-      original_title: picked.original_title,
-      year: picked.year,
-    })
-      .then((list) => !cancelled && setAvailable(list))
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [picked, season]);
-
-  async function pickEpisode(episode: number) {
-    if (!picked || season === null) return;
-    setResolving(`ep-${episode}`);
+  async function loadSeason(details: TitleDetails, n: number) {
+    setLoadingSeason(true);
     try {
-      const sources = await getEpisodeSources(picked.id, season, episode, {
-        title: picked.title,
-        original_title: picked.original_title,
-        year: picked.year,
+      const eps = await getSeasonAvailable(details.id, n, {
+        title: details.title,
+        original_title: details.original_title,
+        year: details.year,
       });
-      if (sources.length === 0) {
+      setAvailable(eps);
+    } finally {
+      setLoadingSeason(false);
+    }
+  }
+
+  async function pickEpisode(n: number) {
+    if (!series) return;
+    setResolving(`ep-${n}`);
+    try {
+      const sources = await getEpisodeSources(series.id, season, n, {
+        title: series.title,
+        original_title: series.original_title,
+        year: series.year,
+      });
+      const options: Array<{ url: string; player: string; version: string }> = [];
+      for (const s of sources.slice(0, 6)) {
+        try {
+          const play = await resolvePlayUrl(s.id);
+          if (play?.url) options.push({ url: play.url, player: s.hoster, version: s.lang || '' });
+        } catch {
+          /* source morte */
+        }
+      }
+      if (!options.length) {
         toast.error('Aucune source pour cet épisode.');
         return;
       }
-      const resolved = await Promise.allSettled(sources.map((s) => resolvePlayUrl(s.id)));
-      const options = resolved
-        .map((r, i) =>
-          r.status === 'fulfilled'
-            ? { url: r.value.url, player: sources[i].hoster || 'Lecteur', version: sources[i].lang || 'VF' }
-            : null
-        )
-        .filter((o): o is { url: string; player: string; version: string } => !!o)
-        .filter((o) => !o.player.toLowerCase().includes('premium'));
-      if (options.length === 0) {
-        toast.error('Aucune source ne répond pour cet épisode.');
-        return;
-      }
       onSelectContent({
-        title: `${picked.title} — S${season}E${episode}`,
+        title: `${series.title} · S${season}E${n}`,
         mediaUrl: options[0].url,
         mediaType: 'series',
-        coverUrl: posterFor(picked.poster, 'card'),
+        coverUrl: posterFor(series.poster, 'card'),
         streamingOptions: options,
       });
-    } catch {
-      toast.error('Lecture indisponible pour le moment.');
     } finally {
       setResolving(null);
     }
+  }
+
+  function pickChannel(c: Channel) {
+    const url = c.player_url || c.url;
+    if (!url) {
+      toast.error('Cette chaîne ne fournit pas de flux.');
+      return;
+    }
+    onSelectContent({
+      title: c.name,
+      mediaUrl: url,
+      mediaType: 'live',
+      coverUrl: c.logo || '',
+      streamingOptions: [{ url, player: 'Direct', version: 'Live' }],
+    });
   }
 
   if (!isOpen) return null;
 
+  const catalogTab = tab === 'movie' || tab === 'series';
+
   return (
-    <div className="wp-modal !z-[10050]" onClick={onClose}>
-      <div
-        className="wp-sheet relative flex max-h-[88vh] !max-w-4xl flex-col"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* En-tête figé : rien ne peut défiler par-dessus */}
-        <div className="relative z-10 shrink-0 bg-[rgba(14,14,14,.92)] pb-3">
-          <div className="flex items-center justify-between gap-3 px-5 pt-5 sm:px-6">
-            <div className="flex min-w-0 items-center gap-2">
-              {picked && (
-                <button onClick={() => setPicked(null)} className="glass-icon !h-9 !w-9" aria-label="Retour">
-                  <ChevronLeft className="h-4 w-4" strokeWidth={1.9} />
-                </button>
-              )}
-              <div className="min-w-0">
-                <p className="text-[11px] font-semibold uppercase tracking-[.14em] text-[var(--gold-bright)]">Watch Party</p>
-                <h2 className="truncate text-[clamp(17px,.6vw+13px,22px)] font-semibold">
-                  {picked ? picked.title : 'Choisir un contenu'}
-                </h2>
-              </div>
-            </div>
-            <button onClick={onClose} className="glass-icon" aria-label="Fermer">
-              <X className="h-5 w-5" strokeWidth={1.75} />
+    <div className="wp-modal" role="dialog" aria-modal="true" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="wp-sheet wp-sheet-lg glass" onClick={(e) => e.stopPropagation()}>
+        {/* En-tête figé : les cartes ne peuvent plus passer par-dessus */}
+        <header className="wp-pick-head">
+          <div className="flex items-center gap-2">
+            {series ? (
+              <button className="glass-icon !h-9 !w-9" onClick={() => setSeries(null)} aria-label="Retour">
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+            ) : null}
+            <h2 className="flex-1 truncate text-[15px] font-semibold">
+              {series ? series.title : 'Choisir un contenu'}
+            </h2>
+            <button className="glass-icon !h-9 !w-9" onClick={onClose} aria-label="Fermer">
+              <X className="h-4 w-4" />
             </button>
           </div>
 
-          {!picked && (
+          {!series && (
             <>
-              <div className="mt-4 flex justify-center px-5 sm:px-6">
-                <div className="glass inline-flex flex-wrap justify-center gap-1 rounded-full p-1">
-                  {TABS.map((t) => (
-                    <button
-                      key={t.id}
-                      onClick={() => setTab(t.id)}
-                      className={`filter-button !border-0 !bg-transparent ${tab === t.id ? 'active' : ''}`}
-                    >
-                      <t.icon className="h-4 w-4" strokeWidth={1.75} />
-                      {t.label}
-                    </button>
-                  ))}
-                </div>
+              <div className="wp-tabs">
+                {TABS.map(({ id, label, icon: Icon }) => (
+                  <button key={id} className={`filter-button ${tab === id ? 'active' : ''}`} onClick={() => setTab(id)}>
+                    <Icon className="h-3.5 w-3.5" /> {label}
+                  </button>
+                ))}
               </div>
 
               {tab !== 'custom' && (
-                <div className="mt-4 px-5 sm:px-6">
-                  <div className="relative">
-                    <Search
-                      className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-white/40"
-                      strokeWidth={1.75}
-                    />
-                    <input
-                      value={query}
-                      onChange={(e) => setQuery(e.target.value)}
-                      placeholder={tab === 'live' ? 'Rechercher une chaîne...' : 'Rechercher un titre...'}
-                      aria-label="Rechercher"
-                      className="wp-field !h-11 !rounded-full !pl-11"
-                    />
-                  </div>
-                </div>
+                <label className="wp-search">
+                  <Search className="h-4 w-4 text-white/40" />
+                  <input
+                    value={tab === 'live' ? liveQuery : query}
+                    onChange={(e) => (tab === 'live' ? setLiveQuery(e.target.value) : setQuery(e.target.value))}
+                    placeholder={tab === 'live' ? 'Rechercher une chaîne…' : 'Rechercher un titre…'}
+                    aria-label="Rechercher"
+                  />
+                </label>
               )}
 
-              {tab === 'live' && (
-                <>
-                  {countries.length > 0 && (
-                    <div className="flag-bar mt-3 px-5 sm:px-6">
-                      <button onClick={() => setCountry('all')} className={`flag-pill ${country === 'all' ? 'on' : ''}`}>
-                        <span className="flag-pill-globe">
-                          <Globe className="h-4 w-4" strokeWidth={1.8} />
-                        </span>
-                        <span className="flag-pill-label">Tous</span>
-                      </button>
-                      {countries.map(([code, n]) => (
-                        <button
-                          key={code}
-                          onClick={() => setCountry((c) => (c === code ? 'all' : code))}
-                          className={`flag-pill ${country === code ? 'on' : ''}`}
-                        >
-                          <CountryFlag code={code} size="md" />
-                          <span className="flag-pill-label">{code} · {n}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  {categories.length > 1 && (
-                    <div className="mt-2 flex gap-2 overflow-x-auto px-5 pb-1 sm:px-6" style={{ scrollbarWidth: 'none' }}>
-                      {categories.map((c) => (
-                        <button
-                          key={c}
-                          onClick={() => setCategory(c)}
-                          className={`filter-button !flex-none ${category === c ? 'active' : ''}`}
-                        >
-                          {c === 'all' ? 'Toutes' : c}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </>
+              {tab === 'live' && countries.length > 0 && (
+                <div className="flag-bar">
+                  <button className={`flag-chip ${country === null ? 'on' : ''}`} onClick={() => setCountry(null)}>
+                    <Globe className="h-3.5 w-3.5" /> Tous
+                  </button>
+                  {countries.slice(0, 40).map(([code, n]) => (
+                    <button
+                      key={code}
+                      className={`flag-chip ${country === code ? 'on' : ''}`}
+                      onClick={() => setCountry(country === code ? null : code)}
+                      title={`${code} · ${n} chaînes`}
+                    >
+                      <CountryFlag code={code} size="sm" />
+                      <span>{n}</span>
+                    </button>
+                  ))}
+                </div>
               )}
             </>
           )}
-        </div>
+        </header>
 
-        <div className="relative isolate min-h-[220px] flex-1 overflow-y-auto overflow-x-hidden px-5 pb-6 pt-3 sm:px-6">
-          {picked ? (
+        <div className="wp-pick-body">
+          {/* ---------- Série : saisons puis épisodes ---------- */}
+          {series ? (
             <>
-              <div className="flex flex-wrap gap-2">
-                {(picked.seasons || [1]).map((n) => (
-                  <button key={n} onClick={() => setSeason(n)} className={`filter-button ${season === n ? 'active' : ''}`}>
+              <div className="wp-tabs">
+                {(series.seasons?.length ? series.seasons : [1]).map((n) => (
+                  <button
+                    key={n}
+                    className={`filter-button ${season === n ? 'active' : ''}`}
+                    onClick={() => {
+                      setSeason(n);
+                      void loadSeason(series, n);
+                    }}
+                  >
                     Saison {n}
                   </button>
                 ))}
               </div>
 
-              {available.length === 0 ? (
-                <p className="py-10 text-center text-[var(--fs-body)] text-muted-foreground">
-                  Aucun épisode disponible chez nos sources pour cette saison.
-                </p>
+              {loadingSeason ? (
+                <p className="wp-empty"><Loader2 className="h-4 w-4 animate-spin" /> Recherche des épisodes…</p>
+              ) : available.length === 0 ? (
+                <p className="wp-empty">Aucun épisode disponible pour cette saison.</p>
               ) : (
-                <div className="mt-4 grid grid-cols-[repeat(auto-fill,minmax(84px,1fr))] gap-2">
+                <div className="wp-ep-grid">
                   {available.map((n) => (
-                    <button
-                      key={n}
-                      onClick={() => pickEpisode(n)}
-                      disabled={resolving === `ep-${n}`}
-                      className="glass-button !justify-center !py-2.5 !text-sm disabled:opacity-60"
-                    >
-                      {resolving === `ep-${n}` ? <Loader2 className="h-4 w-4 animate-spin" /> : <>Ép. {n}</>}
+                    <button key={n} className="wp-ep" onClick={() => void pickEpisode(n)} disabled={resolving === `ep-${n}`}>
+                      {resolving === `ep-${n}` ? <Loader2 className="h-4 w-4 animate-spin" /> : `Épisode ${n}`}
                     </button>
                   ))}
                 </div>
               )}
             </>
           ) : tab === 'custom' ? (
-            <CustomMediaTab onSelect={onSelectContent} />
-          ) : loading ? (
-            <div className="flex justify-center py-14">
-              <Loader2 className="h-7 w-7 animate-spin text-[var(--gold-bright)]" />
-            </div>
+            <CustomMediaTab onSelect={(c) => onSelectContent(c as SelectedContent)} />
           ) : tab === 'live' ? (
-            visibleChannels.length === 0 ? (
-              <p className="py-10 text-center text-[var(--fs-body)] text-muted-foreground">Aucune chaîne trouvée.</p>
-            ) : (
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(96px,1fr))] gap-3">
-                {visibleChannels.map((channel) => {
-                  const code = countryOf(channel);
-                  return (
+            <>
+              {visibleChannels.length > 0 ? (
+                <>
+                  <div className="wp-ch-grid">
+                    {visibleChannels.slice(0, liveLimit).map((c, i) => {
+                      const code = countryOf(c);
+                      return (
+                        <button key={`${c.name}-${i}`} className="wp-ch" onClick={() => pickChannel(c)}>
+                          <span className="wp-ch-logo">
+                            {c.logo ? <img src={c.logo} alt="" loading="lazy" decoding="async" /> : <Radio className="h-5 w-5 text-white/35" />}
+                            {code && <CountryFlag code={code} size="sm" className="wp-ch-flag" />}
+                          </span>
+                          <span className="wp-ch-name">{c.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {visibleChannels.length > liveLimit && (
+                    <div className="wp-more">
+                      <button className="glass-button" onClick={() => setLiveLimit((v) => v + 60)}>
+                        Afficher plus ({visibleChannels.length - liveLimit})
+                      </button>
+                      <button className="glass-button" onClick={() => setLiveLimit(visibleChannels.length)}>
+                        Tout afficher
+                      </button>
+                    </div>
+                  )}
+                  {liveLimit > 60 && (
+                    <div className="wp-more">
+                      <button className="glass-button" onClick={() => setLiveLimit(60)}>Réduire</button>
+                    </div>
+                  )}
+                </>
+              ) : loadingLive && !liveLoaded ? (
+                <p className="wp-empty"><Loader2 className="h-4 w-4 animate-spin" /> Chargement des chaînes…</p>
+              ) : (
+                <p className="wp-empty">
+                  {channels.length === 0 ? 'Aucune chaîne disponible.' : 'Aucune chaîne ne correspond à ce filtre.'}
+                </p>
+              )}
+            </>
+          ) : (
+            <>
+              {loadingItems && items.length === 0 ? (
+                <p className="wp-empty"><Loader2 className="h-4 w-4 animate-spin" /> Chargement…</p>
+              ) : items.length === 0 ? (
+                <p className="wp-empty">Aucun résultat.</p>
+              ) : (
+                <div className="wp-pick-grid">
+                  {items.map((card) => (
                     <button
-                      key={channel.newsid || channel.name}
-                      onClick={() =>
-                        onSelectContent({
-                          title: channel.name,
-                          mediaUrl: channel.player_url,
-                          mediaType: 'live',
-                          coverUrl: channel.logo || '',
-                          streamingOptions: [{ url: channel.player_url, player: 'Live', version: channel.category || 'Direct' }],
-                        })
-                      }
-                      className="group rounded-[14px] border border-white/[.08] bg-[#121212] p-2 text-center transition-[transform,border-color] duration-300 hover:scale-[1.03] hover:border-[rgba(210,174,109,.45)]"
+                      key={card.id}
+                      className="wp-pick"
+                      onClick={() => (tab === 'series' ? void openSeries(card) : void pickMovie(card))}
+                      disabled={resolving === card.id}
                     >
-                      <div className="relative mx-auto flex aspect-square w-full items-center justify-center overflow-hidden rounded-[10px] bg-black/30">
-                        {channel.logo ? (
-                          <img
-                            src={channel.logo}
-                            alt=""
-                            loading="lazy"
-                            decoding="async"
-                            className="max-h-[52%] max-w-[62%] object-contain"
-                            onError={(e) => ((e.currentTarget as HTMLImageElement).style.display = 'none')}
-                          />
-                        ) : (
-                          <Radio className="h-5 w-5 text-white/35" strokeWidth={1.6} />
+                      <span className="wp-pick-img">
+                        <img src={posterFor(card.poster, 'card')} alt="" loading="lazy" decoding="async" />
+                        {resolving === card.id && (
+                          <span className="wp-pick-load"><Loader2 className="h-5 w-5 animate-spin" /></span>
                         )}
-                        <span className="channel-live-dot absolute right-1.5 top-1.5" />
-                        {code && (
-                          <span className="absolute bottom-1.5 left-1.5">
-                            <CountryFlag code={code} />
+                      </span>
+                      <span className="wp-pick-title">{card.title}</span>
+                      <span className="wp-pick-meta">
+                        {card.year ? <span>{card.year}</span> : null}
+                        {typeof card.rating === 'number' && card.rating > 0 && (
+                          <span className="inline-flex items-center gap-1">
+                            <ImdbIcon className="h-3 w-auto" /> {card.rating.toFixed(1)}
                           </span>
                         )}
-                      </div>
-                      <p className="mt-1.5 line-clamp-1 text-[11px] font-medium">{channel.name}</p>
+                      </span>
                     </button>
-                  );
-                })}
-              </div>
-            )
-          ) : items.length === 0 ? (
-            <p className="py-10 text-center text-[var(--fs-body)] text-muted-foreground">Aucun résultat.</p>
-          ) : (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(112px,1fr))] gap-3">
-              {items.map((card) => (
-                <button
-                  key={card.id}
-                  onClick={() => (tab === 'series' ? pickSeries(card) : pickMovie(card))}
-                  disabled={resolving === card.id}
-                  className="group text-left disabled:opacity-60"
-                >
-                  <div className="relative aspect-[2/3] overflow-hidden rounded-[var(--radius-poster)] bg-[#121212] transition-transform duration-300 group-hover:scale-[1.03]">
-                    <img src={posterFor(card.poster, 'card')} alt={card.title} loading="lazy" decoding="async" className="h-full w-full object-cover" />
-                    {typeof card.rating === 'number' && card.rating > 0 && (
-                      <span className="card-rating">
-                        <ImdbIcon className="h-2.5 w-2.5" />
-                        {card.rating.toFixed(1)}
-                      </span>
-                    )}
-                    {resolving === card.id && (
-                      <span className="absolute inset-0 flex items-center justify-center bg-black/60">
-                        <Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]" />
-                      </span>
-                    )}
-                  </div>
-                  <p className="mt-1.5 line-clamp-1 text-[12px] font-medium">{card.title}</p>
-                  {card.year && <p className="text-[10px] text-muted-foreground">{card.year}</p>}
-                </button>
-              ))}
-            </div>
+                  ))}
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>
