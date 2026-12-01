@@ -1,6 +1,6 @@
 import { useState, type CSSProperties } from 'react';
 import {
-  Award, Quote, Sparkles, Clapperboard, Coins, ChevronDown,
+  Award, Quote, Sparkles, Clapperboard, ChevronDown,
   Tv, CalendarClock, Trophy, BarChart3, Radio,
 } from 'lucide-react';
 import TitleCard from '@/components/ui/title-card';
@@ -19,7 +19,9 @@ const GOLD_TEXT: CSSProperties = {
  */
 export function TitleHonors({ extra }: { extra: TitleExtra | null }) {
   if (!extra) return null;
-  const { ranking, awards, metascore, series } = extra;
+  const { ranking, awards, series } = extra;
+  const metascore = typeof extra.metascore === 'number' ? extra.metascore : extra.critics?.metascore;
+  const metaAvg = typeof extra.metascore === 'number' ? !!extra.metascore_is_average : !!extra.critics?.metascore_is_average;
   const hasSeriesPill = !!(series && (series.status || series.network));
   if (!ranking && !awards && typeof metascore !== 'number' && !hasSeriesPill) return null;
 
@@ -61,7 +63,7 @@ export function TitleHonors({ extra }: { extra: TitleExtra | null }) {
       )}
       {typeof metascore === 'number' && (
         <span className={`honor-pill metascore ${metascore >= 61 ? 'good' : metascore >= 40 ? 'mixed' : 'bad'}`}>
-          <b>{metascore}</b> Metascore
+          <b>{metascore}</b> Metascore{metaAvg ? ' (moy.)' : ''}
         </span>
       )}
     </div>
@@ -75,14 +77,17 @@ export function TitleTagline({ extra }: { extra: TitleExtra | null }) {
   return <p className="tagline animate-fade-in">« {line} »</p>;
 }
 
-/** Sections du bas de fiche : serie, createurs, similaires, anecdotes, repliques, infos. */
+/**
+ * Sections du bas de fiche, communes aux films et aux series :
+ * createurs, repliques, anecdotes, coulisses, similaires, mots-cles.
+ * Le box-office et le panneau serie sont rendus plus haut (blocs de parite).
+ */
 export function TitleExtrasSections({ extra }: { extra: TitleExtra | null }) {
   const [triviaOpen, setTriviaOpen] = useState(false);
   if (!extra) return null;
 
   const trivia = extra.trivia || [];
   const quotes = extra.quotes || [];
-  const box = extra.box_office;
   const specs = extra.specs;
   const creators = extra.creators || [];
   const similar = normalizeSimilar(extra.similar);
@@ -96,8 +101,6 @@ export function TitleExtrasSections({ extra }: { extra: TitleExtra | null }) {
 
   return (
     <>
-      {extra.series && <SeriesPanel series={extra.series} />}
-
       {creators.length > 0 && (
         <section className="section">
           <div className="row-head">
@@ -123,19 +126,6 @@ export function TitleExtrasSections({ extra }: { extra: TitleExtra | null }) {
         </section>
       )}
 
-      {similar.length > 0 && (
-        <section className="section">
-          <div className="row-head">
-            <h2 className="row-title">Vous aimerez aussi</h2>
-          </div>
-          <div className="row py-3">
-            {similar.map((item) => (
-              <TitleCard key={item.id} item={item} />
-            ))}
-          </div>
-        </section>
-      )}
-
       {quotes.length > 0 && (
         <section className="section">
           <div className="row-head">
@@ -148,7 +138,12 @@ export function TitleExtrasSections({ extra }: { extra: TitleExtra | null }) {
             {quotes.map((quote, index) => (
               <figure key={index} className="quote-card">
                 <blockquote>{quote.text}</blockquote>
-                {quote.character && <figcaption>— {quote.character}</figcaption>}
+                {(quote.character || quote.episode) && (
+                  <figcaption>
+                    {quote.character ? `— ${quote.character}` : ''}
+                    {quote.episode && <span className="quote-ep">{quote.episode}</span>}
+                  </figcaption>
+                )}
               </figure>
             ))}
           </div>
@@ -184,34 +179,33 @@ export function TitleExtrasSections({ extra }: { extra: TitleExtra | null }) {
         </section>
       )}
 
-      {(facts.length > 0 || box) && (
+      {facts.length > 0 && (
         <section className="section">
           <div className="row-head">
             <h2 className="row-title">En coulisses</h2>
           </div>
-          <div className="page-x grid gap-3 md:grid-cols-2">
-            {facts.length > 0 && (
-              <dl className="facts-panel">
-                {facts.map((fact) => (
-                  <div key={fact.label} className="fact-row">
-                    <dt>{fact.label}</dt>
-                    <dd>{fact.value}</dd>
-                  </div>
-                ))}
-              </dl>
-            )}
-            {box && (box.budget || box.worldwide || box.opening) && (
-              <div className="facts-panel">
-                <p className="mb-3 inline-flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[.12em] text-[var(--gold-solid)]">
-                  <Coins className="h-4 w-4" strokeWidth={1.75} /> Box-office
-                </p>
-                <div className="grid grid-cols-3 gap-3">
-                  {box.budget && <BoxStat label="Budget" value={box.budget} />}
-                  {box.opening && <BoxStat label="1er week-end" value={box.opening} />}
-                  {box.worldwide && <BoxStat label="Monde" value={box.worldwide} />}
+          <div className="page-x">
+            <dl className="facts-panel">
+              {facts.map((fact) => (
+                <div key={fact.label} className="fact-row">
+                  <dt>{fact.label}</dt>
+                  <dd>{fact.value}</dd>
                 </div>
-              </div>
-            )}
+              ))}
+            </dl>
+          </div>
+        </section>
+      )}
+
+      {similar.length > 0 && (
+        <section className="section">
+          <div className="row-head">
+            <h2 className="row-title">Vous aimerez aussi</h2>
+          </div>
+          <div className="row py-3">
+            {similar.map((item) => (
+              <TitleCard key={item.id} item={item} />
+            ))}
           </div>
         </section>
       )}
@@ -230,11 +224,11 @@ export function TitleExtrasSections({ extra }: { extra: TitleExtra | null }) {
 }
 
 /**
- * Bloc propre aux series : ce qui remplace le box-office (qui n'existe pas
- * pour une serie). Diffusion, episode le mieux note, prochain episode,
- * note moyenne par saison.
+ * Panneau propre aux series, au meme endroit que « Le film en un coup d'oeil » :
+ * diffusion, episode le mieux note, prochain episode, note par saison.
  */
-function SeriesPanel({ series }: { series: SeriesInfo }) {
+export function SeriesPanel({ series }: { series?: SeriesInfo | null }) {
+  if (!series) return null;
   const top = series.top_episode;
   const next = series.next_episode;
   const seasons = (series.season_ratings || []).filter((s) => s.rating > 0);
@@ -250,9 +244,7 @@ function SeriesPanel({ series }: { series: SeriesInfo }) {
       <div className="page-x grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {hasStats && (
           <div className="facts-panel">
-            <p className="mb-3 inline-flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[.12em] text-[var(--gold-solid)]">
-              <Tv className="h-4 w-4" strokeWidth={1.75} /> Diffusion
-            </p>
+            <p className="panel-label"><Tv className="h-4 w-4" strokeWidth={1.75} /> Diffusion</p>
             <div className="grid grid-cols-2 gap-3">
               {series.network && <BoxStat label="Chaîne" value={series.network} />}
               {series.status && <BoxStat label="Statut" value={series.running ? 'En cours' : 'Terminée'} />}
@@ -284,9 +276,7 @@ function SeriesPanel({ series }: { series: SeriesInfo }) {
             )}
             <div className="absolute inset-0 bg-gradient-to-t from-[#121212] via-[#121212]/70 to-transparent" />
             <div className="relative">
-              <p className="mb-3 inline-flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[.12em] text-[var(--gold-solid)]">
-                <Trophy className="h-4 w-4" strokeWidth={1.75} /> Épisode le mieux noté
-              </p>
+              <p className="panel-label"><Trophy className="h-4 w-4" strokeWidth={1.75} /> Épisode le mieux noté</p>
               <p className="text-[13px] text-muted-foreground">
                 S{top.season} · É{top.episode}
               </p>
@@ -300,9 +290,7 @@ function SeriesPanel({ series }: { series: SeriesInfo }) {
 
         {next && (
           <div className="facts-panel">
-            <p className="mb-3 inline-flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[.12em] text-[var(--gold-solid)]">
-              <CalendarClock className="h-4 w-4" strokeWidth={1.75} /> Prochain épisode
-            </p>
+            <p className="panel-label"><CalendarClock className="h-4 w-4" strokeWidth={1.75} /> Prochain épisode</p>
             <p className="text-[13px] text-muted-foreground">
               S{next.season} · É{next.episode}
               {next.airdate && ` · ${formatDate(next.airdate)}`}
@@ -314,9 +302,7 @@ function SeriesPanel({ series }: { series: SeriesInfo }) {
 
         {seasons.length > 1 && (
           <div className="facts-panel md:col-span-2 xl:col-span-3">
-            <p className="mb-3 inline-flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[.12em] text-[var(--gold-solid)]">
-              <BarChart3 className="h-4 w-4" strokeWidth={1.75} /> Note par saison
-            </p>
+            <p className="panel-label"><BarChart3 className="h-4 w-4" strokeWidth={1.75} /> Note par saison</p>
             <div className="flex h-[120px] items-end gap-2">
               {seasons.map((s) => (
                 <div key={s.season} className="flex min-w-0 flex-1 flex-col items-center gap-1">

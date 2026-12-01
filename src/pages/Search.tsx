@@ -21,8 +21,7 @@ const ULTRA_HOT = 4;
 
 /**
  * Recherche unifiée : une carte par œuvre, jamais une par site scrapé.
- * Avant la frappe : mots-clés chauds du moment + historique. Rien d'autre :
- * une rangée de séries ici faisait doublon avec l'accueil.
+ * Avant la frappe : mots-clés chauds du moment + historique.
  */
 export default function Search() {
   const [query, setQuery] = useState('');
@@ -116,7 +115,7 @@ export default function Search() {
                 </div>
                 <div className="page-x flex flex-wrap gap-2">
                   {hot.slice(0, ULTRA_HOT).map((word) => (
-                    <button key={word} onClick={() => setQuery(word)} className="glass-button glass-gold !py-2 !text-sm">
+                    <button key={word} onClick={() => setQuery(word)} className="hot-pill ultra">
                       <FlameIcon className="h-3.5 w-3.5" />
                       {word}
                     </button>
@@ -126,7 +125,7 @@ export default function Search() {
                 {hot.length > ULTRA_HOT && (
                   <div className="page-x mt-3 flex flex-wrap gap-2">
                     {hot.slice(ULTRA_HOT).map((word) => (
-                      <button key={word} onClick={() => setQuery(word)} className="glass-button !py-2 !text-sm">
+                      <button key={word} onClick={() => setQuery(word)} className="hot-pill">
                         {word}
                       </button>
                     ))}
@@ -154,7 +153,7 @@ export default function Search() {
                 </div>
                 <div className="page-x flex flex-wrap gap-2">
                   {history.map((word) => (
-                    <button key={word} onClick={() => setQuery(word)} className="glass-button !py-2 !text-sm">
+                    <button key={word} onClick={() => setQuery(word)} className="hot-pill">
                       {word}
                     </button>
                   ))}

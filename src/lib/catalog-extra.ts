@@ -24,7 +24,6 @@ async function v2<T>(path: string): Promise<T> {
   return res.json();
 }
 
-/** Mots-cles chauds du moment pour la page Recherche. */
 export async function getSuggestions(): Promise<string[]> {
   const data = await v2<{ items?: string[] }>('/suggestions');
   return data.items || [];
@@ -37,7 +36,6 @@ export interface SimilarCard {
   year?: number;
   rating?: number;
   poster?: PosterSet;
-  /** Champs du serveur, renommes pour TitleCard (voir normalizeSimilar). */
   overview?: string;
   genres?: string[];
   runtime?: number;
@@ -51,43 +49,63 @@ export interface SeriesInfo {
   ended?: string;
   episodes_total?: number;
   episodes_aired?: number;
-  top_episode?: {
-    season?: number;
-    episode?: number;
-    title?: string;
-    rating?: number;
-    still?: string | null;
-  };
+  top_episode?: { season?: number; episode?: number; title?: string; rating?: number; still?: string | null };
   season_ratings?: { season: number; rating: number; count: number }[];
-  next_episode?: {
-    season?: number;
-    episode?: number;
-    title?: string;
-    airdate?: string;
-    overview?: string;
-  };
+  next_episode?: { season?: number; episode?: number; title?: string; airdate?: string; overview?: string };
 }
 
-/** Details enrichis : chaque bloc est optionnel, la fiche masque ce qui manque. */
+export interface SuccessInfo {
+  votes?: number;
+  rating?: number;
+  popularity_rank?: number;
+  popularity_trend?: { direction?: 'up' | 'down' | 'flat' | null; difference: number };
+  top250?: number;
+  awards?: { wins: number; nominations: number; highlight?: string | null };
+  renewal?: string;
+  episodes_total?: number;
+  reviews?: number;
+}
+
+export interface CriticsInfo {
+  metascore?: number;
+  metascore_is_average?: boolean;
+  tomatometer?: number;
+  tomatometer_is_average?: boolean;
+  seasons?: { season: number; metascore?: number; tomatometer?: number }[];
+}
+
+export interface MovieGlance {
+  release_world?: string;
+  release_fr?: string;
+  runtime?: number;
+  profit_ratio?: number;
+  franchise?: { previous?: SimilarCard | null; next?: SimilarCard | null };
+}
+
 export interface TitleExtra {
   awards?: { wins: number; nominations: number; highlight?: string | null };
   ranking?: { rank: number; label: string };
   metascore?: number;
+  metascore_is_average?: boolean;
   taglines?: string[];
   trivia?: string[];
-  quotes?: { character?: string | null; text: string }[];
+  quotes?: { character?: string | null; text: string; episode?: string }[];
   box_office?: { budget?: string; worldwide?: string; opening?: string };
   specs?: { countries?: string[]; languages?: string[]; locations?: string[]; companies?: string[] };
   keywords?: string[];
   creators?: { name: string; role: string; photo?: string | null }[];
   series?: SeriesInfo;
   similar?: SimilarCard[];
+  success?: SuccessInfo;
+  critics?: CriticsInfo;
+  glance?: MovieGlance;
+  certificates?: { country: string; rating: string }[];
+  goofs?: string[];
+  soundtrack?: string[];
+  parents_guide?: { label: string; severity: string; level: number }[];
+  audience_review?: { text: string; rating?: number | null; total?: number };
 }
 
-/**
- * Le serveur renvoie overview/runtime ; TitleCard lit synopsis/runtime_minutes.
- * Sans cette conversion, le dos des cartes « Vous aimerez aussi » reste vide.
- */
 export function normalizeSimilar(cards?: SimilarCard[]): TitleCard[] {
   return (cards || []).map((card) => ({
     ...(card as unknown as TitleCard),

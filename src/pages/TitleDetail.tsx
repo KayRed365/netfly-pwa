@@ -8,7 +8,14 @@ import PlayerModal from '@/components/ui/player-modal';
 import Lightbox, { type LightboxSource } from '@/components/ui/lightbox';
 import EpisodeRow from '@/components/ui/episode-row';
 import type { EpisodeView } from '@/components/ui/episode-sheet';
-import { TitleHonors, TitleTagline, TitleExtrasSections } from '@/components/ui/title-extras';
+import { TitleHonors, TitleTagline, TitleExtrasSections, SeriesPanel } from '@/components/ui/title-extras';
+import {
+  TitleCertificates,
+  TitleNumbers,
+  TitleCritics,
+  MovieGlancePanel,
+  TitleMoreFacts,
+} from '@/components/ui/title-parity';
 import { isFavorite, toggleFavorite } from '@/lib/api';
 import { getTitleExtra, type TitleExtra } from '@/lib/catalog-extra';
 import { getEpisodeSources, getSeasonAvailable } from '@/lib/catalog-episodes';
@@ -307,6 +314,7 @@ export default function TitleDetail() {
   const runtime = formatRuntime(view.runtime_minutes);
   const hasTrailer = !!(view.trailer?.hls || view.trailer?.mp4);
   const isMovie = view.kind === 'movie';
+  const kind: 'movie' | 'series' = isMovie ? 'movie' : 'series';
   const gallery: LightboxSource[] = (view.backdrops || []).map((src) => ({ src, caption: view.title }));
   const castGallery: LightboxSource[] = (view.cast || [])
     .filter((p) => !!p.photo)
@@ -370,13 +378,13 @@ export default function TitleDetail() {
                     {details.seasons.length} saison{details.seasons.length > 1 ? 's' : ''}
                   </span>
                 ) : null}
-                {view.certifications?.[0] && <span className="glass-badge">{view.certifications[0].split(':')[1]}</span>}
                 {view.genres?.slice(0, 4).map((genre) => (
                   <span key={genre} className="glass-badge !text-white/70">{genre}</span>
                 ))}
               </div>
 
               <TitleHonors extra={extra} />
+              <TitleCertificates extra={extra} />
 
               {view.synopsis && (
                 <button
@@ -516,12 +524,16 @@ export default function TitleDetail() {
                 </div>
               </div>
             ) : null}
-
-            <p className="page-x mt-1 text-[11px] text-muted-foreground">
-              Cliquez sur un épisode pour lire son résumé complet. Le bouton lecture apparaît sur les épisodes disponibles.
-            </p>
           </section>
         )}
+
+        {/* Bloc "coup d'oeil" : meme position pour un film et une serie. */}
+        {isMovie ? <MovieGlancePanel extra={extra} /> : <SeriesPanel series={extra?.series} />}
+
+        {/* Chiffres : box-office pour un film, succes & audience pour une serie. */}
+        <TitleNumbers extra={extra} kind={kind} />
+
+        <TitleCritics extra={extra} kind={kind} />
 
         {gallery.length > 1 && (
           <section className="section">
@@ -575,6 +587,8 @@ export default function TitleDetail() {
         )}
 
         <TitleExtrasSections extra={extra} />
+
+        <TitleMoreFacts extra={extra} />
       </div>
 
       {lightbox && (

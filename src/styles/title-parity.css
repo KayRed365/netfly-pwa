@@ -1,0 +1,72 @@
+/* Fiches film et serie : blocs communs (succes, critiques, coup d'oeil film,
+   guide parental, bande originale, faux raccords, avis du public). */
+
+.stat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:12px}
+.stat{min-width:0}
+.stat small{display:block;font-size:11px;color:#9a9a9a;letter-spacing:.02em}
+.stat b{display:block;font-size:clamp(16px,.6vw + 13px,20px);font-weight:600;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stat em{font-style:normal;font-size:11px;font-weight:600;margin-left:4px}
+.trend-up{color:#2fc26b}.trend-down{color:#e5231f}
+
+.panel-label{display:inline-flex;align-items:center;gap:8px;margin-bottom:12px;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.12em;color:#d2ae6d}
+
+/* Jauges critiques */
+.critic{display:flex;align-items:center;gap:12px}
+.critic-ring{--v:0;width:56px;height:56px;border-radius:50%;flex:0 0 56px;display:grid;place-items:center;
+  background:conic-gradient(var(--c) calc(var(--v) * 1%),rgba(255,255,255,.08) 0);position:relative;transition:--v .8s}
+.critic-ring::after{content:"";position:absolute;inset:5px;border-radius:50%;background:#121212}
+.critic-ring span{position:relative;z-index:1;font-weight:700;font-size:17px;color:#fff}
+.critic p{margin:0;font-size:13px;color:#fff;font-weight:600}
+.critic small{display:block;font-size:11px;color:#9a9a9a;font-weight:400}
+.critic-good{--c:#2fc26b}.critic-mixed{--c:#e8b53c}.critic-bad{--c:#e5231f}
+
+.season-critics{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.season-critics span{font-size:12px;padding:4px 10px;border-radius:999px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.09);color:#e6e6e6}
+.season-critics b{color:#f0d28f;margin-left:4px}
+
+/* Rentabilite */
+.profit-bar{height:6px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden;margin-top:8px}
+.profit-bar i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#8f6b2a,#f0d28f 60%,#e6c47e);transition:width .9s cubic-bezier(.2,.8,.2,1)}
+
+/* Franchise */
+.franchise{display:flex;gap:10px;flex-wrap:wrap}
+.franchise a{flex:1 1 140px;min-width:0;display:flex;flex-direction:column;gap:2px;padding:10px 12px;border-radius:14px;
+  background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.09);transition:border-color .25s,background .25s}
+.franchise a:hover{border-color:rgba(210,174,109,.55);background:rgba(210,174,109,.08)}
+.franchise small{font-size:11px;color:#9a9a9a}
+.franchise b{font-size:14px;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* Guide parental */
+.pg-row{display:grid;grid-template-columns:minmax(0,1fr) 92px;align-items:center;gap:10px;padding:6px 0}
+.pg-row span{font-size:13px;color:#e6e6e6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pg-dots{display:flex;gap:4px;justify-content:flex-end}
+.pg-dots i{width:18px;height:6px;border-radius:999px;background:rgba(255,255,255,.1)}
+.pg-dots i.on{background:#d2ae6d}
+.pg-dots.l3 i.on{background:#e5231f}
+
+/* Classifications */
+.cert-row{display:flex;flex-wrap:wrap;gap:6px}
+.cert{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:8px;font-size:12px;font-weight:600;
+  border:1px solid rgba(255,255,255,.22);color:#fff}
+.cert small{font-size:10px;color:#9a9a9a;font-weight:500}
+
+/* Bande originale */
+.ost{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.ost li{display:flex;align-items:center;gap:10px;font-size:13px;color:#e6e6e6}
+.ost li::before{content:"";width:6px;height:6px;border-radius:50%;background:#d2ae6d;flex:0 0 6px}
+
+/* Avis du public */
+.review-card{position:relative;padding:18px 18px 16px;border-radius:18px;background:#121212;border:1px solid rgba(255,255,255,.09)}
+.review-card blockquote{margin:0;font-size:clamp(15px,.4vw + 13px,18px);font-weight:500;color:#fff;line-height:1.45}
+.review-card footer{margin-top:10px;font-size:12px;color:#9a9a9a}
+.review-card footer b{color:#f0d28f}
+
+/* Origine d'une replique d'episode */
+.quote-ep{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:600;
+  color:#f0d28f;background:rgba(210,174,109,.12);border:1px solid rgba(210,174,109,.35);font-style:normal;vertical-align:middle}
+
+/* Faux raccords */
+.goof-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.goof-list li{padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.03);border:1px dashed rgba(255,255,255,.12);font-size:13px;color:#d8d8d8;line-height:1.5}
+
+@media (prefers-reduced-motion:reduce){.profit-bar i,.critic-ring{transition:none}}
