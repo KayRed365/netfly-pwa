@@ -1,77 +1,93 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
-import { Radio } from 'lucide-react';
+import { Radio, RefreshCw } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
-import ChannelCard, { CountryFlag } from '@/components/ui/channel-card';
+import ChannelCard from '@/components/ui/channel-card';
+import CountryFlagBar from '@/components/ui/country-flag-bar';
 import { ChannelCardSkeleton } from '@/components/ui/custom-skeleton';
 import PlayerModal from '@/components/ui/player-modal';
 import CreateRoomModal from '@/components/watch-party/CreateRoomModal';
 import WatchPartyPlayer from '@/components/watch-party/WatchPartyPlayer';
-import { getLiveChannels, type Channel, type LiveChannels } from '@/lib/api';
+import type { Channel, LiveChannels } from '@/lib/api';
+import {
+  flattenChannels,
+  liveCacheAgeMinutes,
+  loadLiveChannels,
+  peekLiveChannels,
+} from '@/lib/live-cache';
 import { WatchRoom } from '@/lib/watch-party';
 
+const PAGE = 90;
+
 export default function LiveTV() {
-  const [liveData, setLiveData] = useState<LiveChannels | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [liveData, setLiveData] = useState<LiveChannels | null>(() => peekLiveChannels());
+  const [isLoading, setIsLoading] = useState(() => !peekLiveChannels());
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [hasError, setHasError] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedCountry, setSelectedCountry] = useState<string>('all');
-  const [visibleCount, setVisibleCount] = useState(60);
+  const [visibleCount, setVisibleCount] = useState(PAGE);
   const [selectedChannel, setSelectedChannel] = useState<Channel | null>(null);
   const [showWatchPartyModal, setShowWatchPartyModal] = useState(false);
   const [activeWatchRoom, setActiveWatchRoom] = useState<WatchRoom | null>(null);
 
-  const fetchChannels = useCallback(async () => {
-    setIsLoading(true);
+  const fetchChannels = useCallback(async (force = false) => {
+    if (force) setIsRefreshing(true);
     setHasError(false);
     try {
-      const data = await getLiveChannels();
+      const data = await loadLiveChannels(force);
       setLiveData(data);
-    } catch (error) {
-      console.error('Error fetching channels:', error);
+    } catch {
       setHasError(true);
     } finally {
       setIsLoading(false);
+      setIsRefreshing(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchChannels();
+    void fetchChannels(false);
   }, [fetchChannels]);
 
+  const allChannels = useMemo(() => flattenChannels(liveData), [liveData]);
+
   const categories = useMemo(() => {
-    if (!liveData) return [];
-    return [
-      { id: 'all', label: 'Toutes', count: liveData.total },
-      ...Object.entries(liveData.categories).map(([name, channels]) => ({
-        id: name,
-        label: name,
-        count: channels.length,
-      })),
-    ];
-  }, [liveData]);
+    const map = new Map<string, number>();
+    for (const ch of allChannels) {
+      const label = ch.category || 'Autres';
+      map.set(label, (map.get(label) || 0) + 1);
+    }
+    return Array.from(map.entries())
+      .map(([label, count]) => ({ label, count }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  }, [allChannels]);
 
-  const filteredChannels = useMemo(() => {
-    if (!liveData) return [];
-    if (selectedCategory === 'all') return liveData.all_channels;
-    return liveData.categories[selectedCategory] || [];
-  }, [liveData, selectedCategory]);
+  // Les drapeaux proposes dependent de la categorie courante : pas de pays
+  // fantome qui ne contient aucune chaine dans la selection active.
+  const channelsForFlags = useMemo(
+    () =>
+      selectedCategory === 'all'
+        ? allChannels
+        : allChannels.filter((c) => (c.category || 'Autres') === selectedCategory),
+    [allChannels, selectedCategory]
+  );
 
-  // Avec ~3000 chaines, tout monter d'un coup (3000 <img> + noeuds DOM) fait
-  // exploser la RAM de l'onglet : on n'affiche qu'un lot a la fois.
-  const displayedChannels = useMemo(
-    () => filteredChannels.slice(0, visibleCount),
-    [filteredChannels, visibleCount]
+  const filtered = useMemo(
+    () =>
+      channelsForFlags.filter(
+        (c) =>
+          selectedCountry === 'all' ||
+          (c.country_code || '').toUpperCase() === selectedCountry
+      ),
+    [channelsForFlags, selectedCountry]
   );
 
   useEffect(() => {
-    setVisibleCount(60);
-  }, [selectedCategory]);
+    setVisibleCount(PAGE);
+  }, [selectedCategory, selectedCountry]);
 
-  const handleChannelClick = (channel: Channel) => {
-    setSelectedChannel(channel);
-  };
+  const displayed = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount]);
+  const cacheAge = liveCacheAgeMinutes();
 
-  // If watch party is active, show the player directly
   if (activeWatchRoom && selectedChannel) {
     return (
       <WatchPartyPlayer
@@ -80,14 +96,9 @@ export default function LiveTV() {
         onClose={() => {
           setActiveWatchRoom(null);
           setSelectedChannel(null);
-          setShowWatchPartyModal(false);
         }}
         streamingOptions={[
-          {
-            url: selectedChannel.player_url,
-            player: 'Live',
-            version: selectedChannel.category,
-          },
+          { url: selectedChannel.player_url || selectedChannel.url, player: 'Live', version: 'HD' },
         ]}
       />
     );
@@ -97,92 +108,128 @@ export default function LiveTV() {
     <div className="min-h-screen bg-background">
       <Navbar />
 
-      <div className="container mx-auto px-4 pt-24 pb-16 md:px-8">
-        {/* Header */}
-        <div className="mb-8 flex items-center gap-4">
-          <div className="live-badge">
-            <span className="live-dot" />
-            <span>EN DIRECT</span>
-          </div>
-          <h1 className="text-3xl font-bold md:text-4xl">Cha&icirc;nes TV</h1>
-        </div>
+      <main className="pad-safe-top pb-16">
+        <div className="page-x pt-6">
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 className="flex items-center gap-2.5 font-bold" style={{ fontSize: 'var(--fs-display)' }}>
+                <span className="live-dot" />
+                TV en direct
+              </h1>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {isLoading
+                  ? 'Chargement des chaînes…'
+                  : `${filtered.length} chaîne${filtered.length > 1 ? 's' : ''}${
+                      cacheAge !== null ? ` · liste à jour (${cacheAge} min)` : ''
+                    }`}
+              </p>
+            </div>
 
-        {isLoading && (
-          <p className="mb-6 text-sm text-muted-foreground">
-            Chargement des cha&icirc;nes&hellip; (le serveur peut mettre jusqu'&agrave; une minute &agrave; se r&eacute;veiller)
-          </p>
-        )}
-
-        {/* Category Filters */}
-        <div className="mb-8 flex flex-wrap gap-2">
-          {isLoading
-            ? Array.from({ length: 6 }).map((_, i) => (
-              <div key={i} className="skeleton h-10 w-24 rounded-xl" />
-            ))
-            : categories.map((category) => (
-              <button
-                key={category.id}
-                onClick={() => setSelectedCategory(category.id)}
-                className={`filter-button ${selectedCategory === category.id ? 'active' : ''}`}
-              >
-                {category.label}
-                <span className="ml-2 rounded-full bg-glass-hover px-2 py-0.5 text-xs">
-                  {category.count}
-                </span>
-              </button>
-            ))}
-        </div>
-
-        {/* Channels Grid */}
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-          {isLoading
-            ? Array.from({ length: 18 }).map((_, i) => <ChannelCardSkeleton key={i} />)
-            : displayedChannels.map((channel, index) => (
-              <div
-                key={channel.newsid}
-                className="animate-fade-in-up"
-                style={{ animationDelay: `${(index % 12) * 0.05}s` }}
-              >
-                <ChannelCard channel={channel} onClick={handleChannelClick} />
-              </div>
-            ))}
-        </div>
-
-        {/* Charger plus (pagination cote client, evite de tout monter d'un coup) */}
-        {!isLoading && !hasError && visibleCount < filteredChannels.length && (
-          <div className="mt-6 flex justify-center">
             <button
-              onClick={() => setVisibleCount((c) => c + 60)}
-              className="glass-button"
+              type="button"
+              onClick={() => void fetchChannels(true)}
+              disabled={isRefreshing}
+              className="glass-button text-sm disabled:opacity-50"
+              title="Recharger la liste des chaînes"
             >
-              Afficher plus ({filteredChannels.length - visibleCount} restantes)
+              <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+              Actualiser
             </button>
           </div>
-        )}
 
-        {/* Error */}
-        {!isLoading && hasError && (
-          <div className="py-20 text-center">
-            <Radio className="mx-auto mb-4 h-16 w-16 text-muted-foreground" />
-            <p className="text-lg text-muted-foreground">
-              Impossible de charger les cha&icirc;nes pour le moment
-            </p>
-            <button onClick={fetchChannels} className="glass-button mt-4 inline-flex">
-              R&eacute;essayer
+          {/* Tri par pays (drapeaux), comme sur le Netfly Player */}
+          {!isLoading && allChannels.length > 0 && (
+            <div className="mb-3">
+              <CountryFlagBar
+                channels={channelsForFlags}
+                value={selectedCountry}
+                onChange={setSelectedCountry}
+              />
+            </div>
+          )}
+
+          {/* Catégories */}
+          {!isLoading && categories.length > 0 && (
+            <div className="mb-6 flex gap-2 overflow-x-auto scrollbar-hide pb-1">
+              <button
+                type="button"
+                onClick={() => setSelectedCategory('all')}
+                className={`filter-button shrink-0 ${selectedCategory === 'all' ? 'active' : ''}`}
+              >
+                Toutes
+                <span className="ml-1 opacity-60">{allChannels.length}</span>
+              </button>
+              {categories.map((cat) => (
+                <button
+                  key={cat.label}
+                  type="button"
+                  onClick={() => setSelectedCategory(cat.label)}
+                  className={`filter-button shrink-0 ${selectedCategory === cat.label ? 'active' : ''}`}
+                >
+                  {cat.label}
+                  <span className="ml-1 opacity-60">{cat.count}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {isLoading ? (
+          <div className="grid-fluid">
+            {Array.from({ length: 18 }).map((_, i) => (
+              <ChannelCardSkeleton key={i} />
+            ))}
+          </div>
+        ) : hasError ? (
+          <div className="page-x py-20 text-center">
+            <Radio className="mx-auto mb-3 h-10 w-10 text-muted-foreground" />
+            <p className="text-muted-foreground">Impossible de charger les chaînes.</p>
+            <button type="button" onClick={() => void fetchChannels(true)} className="glass-button mt-4">
+              Réessayer
             </button>
           </div>
-        )}
-
-        {/* No Results */}
-        {!isLoading && !hasError && displayedChannels.length === 0 && (
-          <div className="py-20 text-center">
-            <Radio className="mx-auto mb-4 h-16 w-16 text-muted-foreground" />
-            <p className="text-lg text-muted-foreground">Aucune cha&icirc;ne dans cette cat&eacute;gorie</p>
+        ) : filtered.length === 0 ? (
+          <div className="page-x py-20 text-center">
+            <Radio className="mx-auto mb-3 h-10 w-10 text-muted-foreground" />
+            <p className="text-muted-foreground">Aucune chaîne pour ce filtre.</p>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedCategory('all');
+                setSelectedCountry('all');
+              }}
+              className="glass-button mt-4"
+            >
+              Réinitialiser les filtres
+            </button>
           </div>
-        )}
-      </div>
+        ) : (
+          <>
+            <div className="grid-fluid">
+              {displayed.map((channel) => (
+                <ChannelCard
+                  key={channel.newsid || channel.url}
+                  channel={channel}
+                  onClick={setSelectedChannel}
+                />
+              ))}
+            </div>
 
-      {/* Player Modal */}
+            {visibleCount < filtered.length && (
+              <div className="page-x mt-8 text-center">
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount((n) => n + PAGE)}
+                  className="glass-button"
+                >
+                  Afficher plus ({filtered.length - visibleCount} restantes)
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </main>
+
       {selectedChannel && (
         <PlayerModal
           isOpen={!!selectedChannel}
@@ -190,16 +237,15 @@ export default function LiveTV() {
           title={selectedChannel.name}
           streamingOptions={[
             {
-              url: selectedChannel.player_url,
-              player: 'Live',
-              version: selectedChannel.category,
+              url: selectedChannel.player_url || selectedChannel.url,
+              player: selectedChannel.name,
+              version: (selectedChannel.quality || 'HD').toUpperCase(),
             },
           ]}
           onWatchParty={() => setShowWatchPartyModal(true)}
         />
       )}
 
-      {/* Watch Party Modal for Live */}
       {selectedChannel && (
         <CreateRoomModal
           isOpen={showWatchPartyModal}
@@ -209,7 +255,7 @@ export default function LiveTV() {
             setActiveWatchRoom(room);
           }}
           mediaTitle={selectedChannel.name}
-          mediaUrl={selectedChannel.player_url}
+          mediaUrl={selectedChannel.player_url || selectedChannel.url}
           mediaType="live"
           coverUrl={selectedChannel.logo}
         />
