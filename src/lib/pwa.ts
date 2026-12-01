@@ -20,7 +20,6 @@ export function isInstalledApp(): boolean {
   if (typeof window === 'undefined') return false;
   if ((navigator as unknown as { standalone?: boolean }).standalone) return true; // iOS
   if (document.referrer.startsWith('android-app://')) return true;               // APK (TWA)
-  if (new URLSearchParams(location.search).get('source') === 'pwa') return true; // start_url du manifeste
   return MODES.some((m) => window.matchMedia(`(display-mode: ${m})`).matches);
 }
 
@@ -29,7 +28,6 @@ export function isIOS(): boolean {
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }
 
-// L'événement peut arriver avant que React ne monte le bouton : on le capture tôt.
 let deferredPrompt: BeforeInstallPromptEvent | null = null;
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((fn) => fn());
@@ -60,10 +58,8 @@ export function usePWA() {
       force((n) => n + 1);
     };
     listeners.add(rerender);
-
     const mqs = MODES.map((m) => window.matchMedia(`(display-mode: ${m})`));
     mqs.forEach((mq) => mq.addEventListener?.('change', rerender));
-
     const nav = navigator as unknown as { getInstalledRelatedApps?: () => Promise<unknown[]> };
     nav.getInstalledRelatedApps?.()
       .then((apps) => {
@@ -73,7 +69,6 @@ export function usePWA() {
         }
       })
       .catch(() => { /* API non supportée */ });
-
     return () => {
       listeners.delete(rerender);
       mqs.forEach((mq) => mq.removeEventListener?.('change', rerender));
@@ -82,7 +77,6 @@ export function usePWA() {
 
   let installedElsewhere = false;
   try { installedElsewhere = localStorage.getItem(INSTALLED_KEY) === '1'; } catch { /* ignore */ }
-
   const canPrompt = !installed && !!deferredPrompt;
 
   async function promptInstall(): Promise<boolean> {
@@ -98,13 +92,9 @@ export function usePWA() {
   try { iosHintSeen = localStorage.getItem(IOS_HINT_KEY) === '1'; } catch { /* ignore */ }
 
   return {
-    /** L'app tourne depuis son icône installée : jamais de bouton d'installation. */
     installed,
-    /** Le navigateur propose l'installation et l'app n'est pas lancée en mode installé. */
     canPrompt,
-    /** L'app a déjà été installée sur cet appareil (vue depuis le navigateur). */
     installedElsewhere,
-    /** Safari iOS, non installée, aide jamais montrée. */
     showIOSHint: !installed && isIOS() && !iosHintSeen,
     dismissIOSHint: () => {
       try { localStorage.setItem(IOS_HINT_KEY, '1'); } catch { /* ignore */ }
@@ -113,10 +103,6 @@ export function usePWA() {
     promptInstall,
   };
 }
-
-/* ---------------------------------------------------------------------
-   Plein écran
-   --------------------------------------------------------------------- */
 
 export function immersiveEnabled(): boolean {
   try { return localStorage.getItem(IMMERSIVE_KEY) !== '0'; } catch { return true; }
@@ -136,11 +122,9 @@ export async function enterFullscreen(el: Element = document.documentElement) {
 }
 
 /**
- * Dans l'app installée sur ordinateur, le premier clic ou la première touche
- * passe en plein écran. Les navigateurs exigent un geste de l'utilisateur :
- * aucune option du manifeste ne permet de le faire au lancement.
- * Sur Android, display_override "fullscreen" suffit déjà ; sur iOS l'API
- * n'existe pas pour la page, on s'appuie sur standalone + viewport-fit.
+ * Dans l'app installée sur ordinateur, le premier geste passe en plein écran.
+ * Ignoré pour les champs de saisie, les popups et le lecteur (data-no-immersive),
+ * sinon le passage en plein écran ferme ou recompose la fenêtre cliquée.
  */
 export function armImmersive() {
   if (typeof window === 'undefined') return;
@@ -149,9 +133,8 @@ export function armImmersive() {
   if (isIOS()) return;
 
   const go = (e: Event) => {
-    // Ne pas intercepter un geste destiné à un champ de saisie.
     const t = e.target as HTMLElement | null;
-    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.closest?.('[data-no-immersive],[role="dialog"]'))) return;
     enterFullscreen();
     window.removeEventListener('pointerdown', go);
     window.removeEventListener('keydown', go);
