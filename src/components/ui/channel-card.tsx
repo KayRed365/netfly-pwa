@@ -7,8 +7,7 @@ interface ChannelCardProps {
   onClick: (channel: Channel) => void;
 }
 
-// Drapeau pays (comme flag()/NETFLY_FLAGS sur le Netfly Player) : lookup
-// dynamique par code ISO sur le set SVG de country-flag-icons.
+/** Drapeau aux dimensions exactes du Player : sm 24x16 r4, md 52x36 r9. */
 export function CountryFlag({
   code,
   size = 'sm',
@@ -23,57 +22,54 @@ export function CountryFlag({
     code.toUpperCase()
   ];
   if (!Flag) return null;
-  // Tailles/rayons exacts du Netfly Player : .fg.s (24x16, radius 4px) et .fg (52x36, radius 9px)
   const dims = size === 'sm' ? 'h-4 w-6 rounded-[4px]' : 'h-9 w-[52px] rounded-[9px]';
   return (
     <span
-      className={`inline-flex shrink-0 items-center justify-center overflow-hidden border border-white/10 bg-[#1a1a1a] ${dims} ${className}`}
+      className={`inline-flex shrink-0 overflow-hidden ring-1 ring-black/40 ${dims} ${className}`}
+      style={{ boxShadow: '0 2px 6px rgba(0,0,0,.45)' }}
     >
-      <Flag title={code} className="h-full w-full object-cover" />
+      <Flag title={code} className="h-full w-full" />
     </span>
   );
 }
 
+/**
+ * Carte chaîne : carrée, logo centré, drapeau en coin (.lc .fg.s du Player),
+ * pastille verte « direct » (.dot.alive), nom sur une ligne.
+ */
 export default function ChannelCard({ channel, onClick }: ChannelCardProps) {
-  const [imageLoaded, setImageLoaded] = useState(false);
-  const [imageError, setImageError] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   return (
-    <button
-      onClick={() => onClick(channel)}
-      className="channel-card group w-full"
-    >
-      {/* Logo + drapeau en badge dans le coin, comme .lc .fg.s sur le Player */}
-      <div className="relative mb-3 h-20 w-20 overflow-hidden rounded-2xl bg-glass-hover p-2">
-        {!imageLoaded && !imageError && (
-          <div className="skeleton absolute inset-0" />
-        )}
-        <img
-          src={imageError || !channel.logo ? '/placeholder.svg' : channel.logo}
-          alt={channel.name}
-          loading="lazy"
-          className={`h-full w-full object-contain transition-transform duration-300 group-hover:scale-110 ${
-            imageLoaded ? 'opacity-100' : 'opacity-0'
-          }`}
-          onLoad={() => setImageLoaded(true)}
-          onError={() => setImageError(true)}
-        />
+    <button type="button" onClick={() => onClick(channel)} className="block w-full text-left">
+      <div className="channel-card">
         {channel.country_code && (
-          <div className="absolute right-1 top-1">
+          <span className="absolute left-2 top-2">
             <CountryFlag code={channel.country_code} size="sm" />
-          </div>
+          </span>
         )}
-      </div>
+        <span className="absolute right-2.5 top-2.5">
+          <span className="channel-live-dot" />
+        </span>
 
-      {/* Statut live — pastille verte qui brille, comme .dot.alive sur le Netfly Player */}
-      <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-        <span className="channel-live-dot" />
-        <span>Live</span>
+        <div className="relative flex h-[58%] w-[58%] items-center justify-center">
+          {!loaded && !failed && <div className="skeleton absolute inset-0" />}
+          <img
+            src={failed || !channel.logo ? '/placeholder.svg' : channel.logo}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            className={`h-full w-full object-contain transition-opacity duration-300 ${loaded ? 'opacity-100' : 'opacity-0'}`}
+            onLoad={() => setLoaded(true)}
+            onError={() => setFailed(true)}
+          />
+        </div>
       </div>
-
-      {/* Info */}
-      <h4 className="line-clamp-2 text-sm font-semibold">{channel.name}</h4>
-      <p className="mt-1 truncate text-xs text-muted-foreground">{channel.category}</p>
+      <div className="media-card-info">
+        <h4 className="media-card-title">{channel.name}</h4>
+        {channel.category && <p className="media-card-meta">{channel.category}</p>}
+      </div>
     </button>
   );
 }

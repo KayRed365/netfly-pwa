@@ -1,60 +1,56 @@
 import { useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 
 interface CarouselProps {
-  title: string;
+  title: React.ReactNode;
   children: React.ReactNode;
   viewAllLink?: string;
+  /** Rangée 16:9 (Continuer à regarder, épisodes) : moins de cartes, plus larges. */
+  wide?: boolean;
+  className?: string;
 }
 
-export default function Carousel({ title, children, viewAllLink }: CarouselProps) {
-  const scrollRef = useRef<HTMLDivElement>(null);
+/**
+ * Rangée défilante façon Apple TV : le nombre de cartes visibles est fixé par
+ * palier d'écran (voir .row dans index.css), la dernière est coupée par le bord.
+ * Les chevrons n'apparaissent qu'avec une souris ; au doigt on fait glisser.
+ */
+export default function Carousel({ title, children, viewAllLink, wide, className = '' }: CarouselProps) {
+  const ref = useRef<HTMLDivElement>(null);
 
-  const scroll = (direction: 'left' | 'right') => {
-    if (!scrollRef.current) return;
-    const scrollAmount = scrollRef.current.clientWidth * 0.8;
-    scrollRef.current.scrollBy({
-      left: direction === 'left' ? -scrollAmount : scrollAmount,
-      behavior: 'smooth',
-    });
+  const scroll = (dir: -1 | 1) => {
+    const el = ref.current;
+    if (!el) return;
+    el.scrollBy({ left: dir * el.clientWidth * 0.85, behavior: 'smooth' });
   };
 
   return (
-    <section className="carousel-container py-6">
-      {/* Header */}
-      <div className="mb-4 flex items-center justify-between px-4 md:px-8">
-        <h2 className="text-xl font-bold md:text-2xl">{title}</h2>
+    <section className={`section group/row ${className}`}>
+      <div className="row-head">
+        <h2 className="row-title">{title}</h2>
         <div className="flex items-center gap-2">
           {viewAllLink && (
-            <a
-              href={viewAllLink}
-              className="text-sm text-muted-foreground hover:text-foreground"
+            <Link
+              to={viewAllLink}
+              className="text-[13px] font-medium text-muted-foreground transition-colors hover:text-[var(--gold-bright)]"
             >
               Voir tout
-            </a>
+            </Link>
           )}
-          <button
-            onClick={() => scroll('left')}
-            className="glass-button !rounded-full !p-2"
-            aria-label="Précédent"
-          >
-            <ChevronLeft className="h-5 w-5" />
-          </button>
-          <button
-            onClick={() => scroll('right')}
-            className="glass-button !rounded-full !p-2"
-            aria-label="Suivant"
-          >
-            <ChevronRight className="h-5 w-5" />
-          </button>
+          <div className="hidden gap-2 opacity-0 transition-opacity duration-200 group-hover/row:opacity-100 [@media(hover:hover)]:flex">
+            <button onClick={() => scroll(-1)} className="glass-icon !h-9 !w-9" aria-label="Précédent">
+              <ChevronLeft className="h-4 w-4" strokeWidth={1.75} />
+            </button>
+            <button onClick={() => scroll(1)} className="glass-icon !h-9 !w-9" aria-label="Suivant">
+              <ChevronRight className="h-4 w-4" strokeWidth={1.75} />
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Scroll Container */}
-      <div
-        ref={scrollRef}
-        className="carousel-scroll px-4 md:px-8"
-      >
+      {/* padding vertical : laisse la place à l'agrandissement au survol */}
+      <div ref={ref} className={`row py-2 ${wide ? 'row-wide' : ''}`}>
         {children}
       </div>
     </section>

@@ -10,33 +10,28 @@ interface HeroSectionProps {
 }
 
 /**
- * Hero d'accueil alimenté par le classement IMDb du moment.
- * Image en 1920 px (backdrop) ou affiche 1280 px : plus de cover floue.
- * Plus aucun compteur de likes.
+ * Hero d'accueil. Quatre éléments seulement : titre, une ligne de méta,
+ * deux lignes de synopsis, deux boutons. Le reste vit dans la fiche.
  */
 export default function HeroSection({ item, isLoading }: HeroSectionProps) {
-  const [imageLoaded, setImageLoaded] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const image = item ? item.backdrops?.[0] || posterFor(item.poster, 'full') : '';
+  const isBackdrop = !!item?.backdrops?.[0];
 
-  const image = item
-    ? item.backdrops?.[0] || posterFor(item.poster, 'full')
-    : '';
-
-  useEffect(() => {
-    setImageLoaded(false);
-  }, [image]);
+  useEffect(() => setLoaded(false), [image]);
 
   if (isLoading || !item) {
     return (
-      <section className="hero-section">
-        <div className="skeleton absolute inset-0" />
-        <div className="hero-gradient" />
-        <div className="hero-content min-h-[60vh] animate-pulse">
-          <div className="mb-4 h-8 w-48 rounded-lg bg-muted" />
-          <div className="mb-4 h-12 w-96 max-w-full rounded-lg bg-muted" />
-          <div className="mb-6 h-24 w-full max-w-xl rounded-lg bg-muted" />
-          <div className="flex gap-4">
-            <div className="h-12 w-32 rounded-full bg-muted" />
-            <div className="h-12 w-32 rounded-full bg-muted" />
+      <section className="hero">
+        <div className="skeleton absolute inset-0 !rounded-none" />
+        <div className="hero-scrim" />
+        <div className="hero-body gap-4">
+          <div className="h-12 w-80 max-w-full rounded-xl bg-white/5" />
+          <div className="h-4 w-48 rounded-full bg-white/5" />
+          <div className="h-10 w-full max-w-md rounded-xl bg-white/5" />
+          <div className="flex gap-3">
+            <div className="h-11 w-32 rounded-full bg-white/5" />
+            <div className="h-11 w-32 rounded-full bg-white/5" />
           </div>
         </div>
       </section>
@@ -44,67 +39,63 @@ export default function HeroSection({ item, isLoading }: HeroSectionProps) {
   }
 
   const href = titleHref(item.id);
-  const isBackdrop = !!item.backdrops?.[0];
+  const runtime = item.runtime_minutes
+    ? `${Math.floor(item.runtime_minutes / 60)} h ${String(item.runtime_minutes % 60).padStart(2, '0')}`
+    : null;
+  const meta = [
+    item.year,
+    item.kind === 'series' ? 'Série' : runtime,
+    item.genres?.slice(0, 2).join(' · '),
+  ].filter(Boolean);
 
   return (
-    <section className="hero-section">
-      <div className="hero-backdrop">
-        {!imageLoaded && <div className="skeleton absolute inset-0" />}
+    <section className="hero">
+      <div className="hero-media">
         <img
           src={image}
-          alt={item.title}
+          alt=""
           decoding="async"
           fetchPriority="high"
-          style={{ objectFit: 'cover', objectPosition: isBackdrop ? 'center' : 'center 20%' }}
-          className={`transition-opacity duration-700 ${imageLoaded ? 'opacity-100' : 'opacity-0'}`}
-          onLoad={() => setImageLoaded(true)}
+          style={{ objectPosition: isBackdrop ? 'center 30%' : 'center 18%' }}
+          className={`transition-opacity duration-700 ${loaded ? 'opacity-100' : 'opacity-0'}`}
+          onLoad={() => setLoaded(true)}
         />
       </div>
+      <div className="hero-scrim" />
 
-      <div className="hero-gradient" />
-
-      <div className="hero-content min-h-[70vh] pt-32">
+      <div className="hero-body">
         {typeof item.rank === 'number' && item.rank <= 10 && (
-          <span className="glass-badge mb-4 inline-block animate-fade-in-up">
+          <span className="mb-3 text-[12px] font-semibold uppercase tracking-[.14em] text-[var(--gold-bright)] animate-fade-in-up">
             N°{item.rank} {item.kind === 'series' ? 'des séries' : 'des films'} du moment
           </span>
         )}
 
-        <h1 className="mb-4 text-4xl font-bold leading-tight tracking-tight md:text-6xl animate-fade-in-up stagger-1">
-          {item.title}
-        </h1>
+        <h1 className="hero-title animate-fade-in-up stagger-1">{item.title}</h1>
 
-        <div className="mb-4 flex flex-wrap items-center gap-3 text-sm animate-fade-in-up stagger-2">
+        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[var(--fs-meta)] text-white/75 animate-fade-in-up stagger-2">
           {typeof item.rating === 'number' && item.rating > 0 && (
-            <span className="glass-badge flex items-center gap-1.5">
-              <ImdbIcon className="h-3.5 w-3.5 text-primary" />
+            <span className="inline-flex items-center gap-1.5 font-semibold text-white">
+              <ImdbIcon className="h-3.5 w-3.5 text-[var(--gold-bright)]" />
               {item.rating.toFixed(1)}
             </span>
           )}
-          {item.year && <span className="glass-badge">{item.year}</span>}
-          {item.runtime_minutes ? (
-            <span className="glass-badge">
-              {Math.floor(item.runtime_minutes / 60)}h{String(item.runtime_minutes % 60).padStart(2, '0')}
+          {meta.map((m, i) => (
+            <span key={i} className="inline-flex items-center gap-3">
+              <span className="h-1 w-1 rounded-full bg-white/35" />
+              {m}
             </span>
-          ) : null}
-          {item.genres?.slice(0, 3).map((genre) => (
-            <span key={genre} className="glass-badge">{genre}</span>
           ))}
         </div>
 
-        {item.synopsis && (
-          <p className="mb-8 line-clamp-3 max-w-xl text-lg text-muted-foreground animate-fade-in-up stagger-3">
-            {item.synopsis}
-          </p>
-        )}
+        {item.synopsis && <p className="hero-synopsis mt-3 animate-fade-in-up stagger-3">{item.synopsis}</p>}
 
-        <div className="flex flex-wrap gap-4 animate-fade-in-up stagger-4">
-          <Link to={href} state={{ preview: item, autoplay: true }} className="glass-button-primary !px-8 !py-4 text-lg">
-            <Play className="h-5 w-5 fill-current" />
+        <div className="mt-5 flex flex-wrap gap-3 animate-fade-in-up stagger-4">
+          <Link to={href} state={{ preview: item, autoplay: true }} className="glass-button-primary" style={{ padding: '12px 24px' }}>
+            <Play className="h-4 w-4 fill-current" />
             Regarder
           </Link>
-          <Link to={href} state={{ preview: item }} className="glass-button !px-8 !py-4 text-lg">
-            <Info className="h-5 w-5" />
+          <Link to={href} state={{ preview: item }} className="glass-button" style={{ padding: '12px 22px' }}>
+            <Info className="h-4 w-4" strokeWidth={1.75} />
             Plus d'infos
           </Link>
         </div>

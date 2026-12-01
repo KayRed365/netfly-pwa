@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Play, Clock } from 'lucide-react';
+import { Play } from 'lucide-react';
 import { type WatchingItem } from '@/lib/api';
 
 interface ContinueWatchingCardProps {
@@ -7,93 +7,58 @@ interface ContinueWatchingCardProps {
   onPlay: (item: WatchingItem) => void;
 }
 
+function remaining(item: WatchingItem): string | null {
+  if (!item.currentTime || !item.duration) return null;
+  const min = Math.max(0, Math.round((item.duration - item.currentTime) / 60));
+  if (min >= 60) return `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, '0')} restantes`;
+  return `${min} min restantes`;
+}
+
+/**
+ * Carte « Continuer à regarder » façon « À suivre » d'Apple TV :
+ * 16:9, hauteur égale à ~70 % d'une affiche de la rangée suivante,
+ * infos sous l'image, barre de progression fine collée en bas.
+ */
 export default function ContinueWatchingCard({ item, onPlay }: ContinueWatchingCardProps) {
-  const [imageLoaded, setImageLoaded] = useState(false);
-  const [imageError, setImageError] = useState(false);
-
-  const handleClick = () => {
-    onPlay(item);
-  };
-
-  // Format remaining time if available
-  const getRemainingTime = () => {
-    if (item.currentTime && item.duration) {
-      const remaining = item.duration - item.currentTime;
-      const minutes = Math.floor(remaining / 60);
-      if (minutes > 60) {
-        const hours = Math.floor(minutes / 60);
-        const mins = minutes % 60;
-        return `${hours}h ${mins}min restant`;
-      }
-      return `${minutes} min restant`;
-    }
-    return null;
-  };
-
-  const remainingTime = getRemainingTime();
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const left = remaining(item);
+  const meta = [item.episodeInfo, left].filter(Boolean).join(' · ') ||
+    (item.type === 'series' ? 'Série' : 'Film');
 
   return (
-    <div 
-      className="media-card group cursor-pointer"
-      onClick={handleClick}
-    >
-      <div className="media-card-image-wrapper">
-        {/* Skeleton */}
-        {!imageLoaded && !imageError && <div className="skeleton absolute inset-0" />}
-
-        {/* Image */}
+    <button type="button" onClick={() => onPlay(item)} className="media-card text-left">
+      <div className="media-card-image-wrapper wide">
+        {!loaded && !failed && <div className="skeleton absolute inset-0 !rounded-none" />}
         <img
-          src={imageError ? '/placeholder.svg' : item.cover}
+          src={failed || !item.cover ? '/placeholder.svg' : item.cover}
           alt={item.title}
-          className={`media-card-image ${imageLoaded ? 'opacity-100' : 'opacity-0'}`}
+          className={`media-card-image ${loaded ? 'opacity-100' : 'opacity-0'}`}
+          style={{ objectPosition: 'center 25%' }}
           loading="lazy"
-          onLoad={() => setImageLoaded(true)}
-          onError={() => setImageError(true)}
+          decoding="async"
+          onLoad={() => setLoaded(true)}
+          onError={() => setFailed(true)}
         />
 
-        {/* Progress overlay on image */}
-        <div className="absolute bottom-0 left-0 right-0 p-2 bg-gradient-to-t from-black/90 to-transparent">
-          <div className="flex items-center gap-2">
-            <div className="progress-bar flex-1 h-1.5">
-              <div
-                className="progress-bar-fill"
-                style={{ width: `${item.progress}%` }}
-              />
-            </div>
-            <span className="text-[10px] font-bold text-primary">
-              {item.progress}%
-            </span>
-          </div>
-          {remainingTime && (
-            <div className="flex items-center gap-1 mt-1 text-[9px] text-white/70">
-              <Clock className="h-3 w-3" />
-              {remainingTime}
-            </div>
-          )}
-        </div>
-
-        {/* Episode info badge */}
-        {item.episodeInfo && (
-          <div className="absolute top-2 right-2">
-            <span className="glass-badge text-[9px]">{item.episodeInfo}</span>
-          </div>
-        )}
-
-        {/* Hover Overlay with Play */}
         <div className="media-card-overlay">
-          <button className="glass-button-primary !rounded-full !p-4">
-            <Play className="h-6 w-6 fill-current" />
-          </button>
+          <span className="glass-icon !h-11 !w-11">
+            <Play className="h-5 w-5 translate-x-[1px] fill-current" />
+          </span>
+        </div>
+
+        {/* Progression : 3px, collée en bas de l'image */}
+        <div className="absolute inset-x-0 bottom-0">
+          <div className="progress-bar !rounded-none">
+            <div className="progress-bar-fill !rounded-none" style={{ width: `${Math.min(100, item.progress || 0)}%` }} />
+          </div>
         </div>
       </div>
 
-      {/* Info */}
       <div className="media-card-info">
-        <h3 className="line-clamp-2 text-sm font-semibold">{item.title}</h3>
-        <div className="mt-1 text-xs text-muted-foreground">
-          {item.type === 'series' ? 'Série' : 'Film'}
-        </div>
+        <h3 className="media-card-title">{item.title}</h3>
+        <p className="media-card-meta">{meta}</p>
       </div>
-    </div>
+    </button>
   );
 }
