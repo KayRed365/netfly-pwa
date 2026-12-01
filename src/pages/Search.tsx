@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Search as SearchIcon, X, Clock, Film, Tv, Layers, Flame } from 'lucide-react';
+import { Search as SearchIcon, X, Clock, Film, Tv, Layers, TrendingUp } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import TitleCard from '@/components/ui/title-card';
+import FlameIcon from '@/components/ui/flame-icon';
 import { MediaCardSkeleton } from '@/components/ui/custom-skeleton';
 import { getSearchHistory, saveSearchHistory, clearSearchHistory } from '@/lib/api';
-import { searchTitles, getTrending, type TitleCard as Card } from '@/lib/catalog';
-import { getSuggestions } from '@/lib/catalog-extra';
+import { searchTitles, type TitleCard as Card } from '@/lib/catalog';
+import { getHotKeywords, type HotKeyword } from '@/lib/catalog-extra';
 
 type TabType = 'all' | 'movie' | 'series';
 
@@ -17,8 +18,8 @@ const TABS: { id: TabType; label: string; icon: typeof Film }[] = [
 
 /**
  * Recherche unifiée : une carte par œuvre, jamais une par site scrapé.
- * Avant la frappe : mots-clés chauds du moment (titres les plus populaires),
- * historique, puis une rangée de séries du moment.
+ * Avant la frappe : mots-clés chauds (ultra avec flamme, puis hot) et
+ * l'historique. Pas de rangée de contenus : la page reste un outil de recherche.
  */
 export default function Search() {
   const [query, setQuery] = useState('');
@@ -27,18 +28,14 @@ export default function Search() {
   const [activeTab, setActiveTab] = useState<TabType>('all');
   const [history, setHistory] = useState<string[]>([]);
   const [hasSearched, setHasSearched] = useState(false);
-  const [trending, setTrending] = useState<Card[]>([]);
-  const [hot, setHot] = useState<string[]>([]);
+  const [hot, setHot] = useState<HotKeyword[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setHistory(getSearchHistory());
-    getSuggestions()
+    getHotKeywords()
       .then(setHot)
       .catch(() => setHot([]));
-    getTrending('series', 12)
-      .then((data) => setTrending(data.items || []))
-      .catch(() => setTrending([]));
   }, []);
 
   const run = useCallback(async (term: string) => {
@@ -79,6 +76,9 @@ export default function Search() {
     movie: results.filter((i) => i.kind === 'movie').length,
     series: results.filter((i) => i.kind === 'series').length,
   };
+
+  const ultra = hot.filter((k) => k.heat === 'ultra');
+  const warm = hot.filter((k) => k.heat !== 'ultra');
 
   return (
     <div className="min-h-screen bg-background">
@@ -155,24 +155,38 @@ export default function Search() {
             )}
           </div>
         ) : (
-          <div className="mt-8 space-y-10">
+          <div className="mx-auto mt-8 max-w-5xl space-y-10">
             {hot.length > 0 && (
               <section>
                 <div className="row-head">
                   <h2 className="row-title flex items-center gap-2">
-                    <Flame className="h-4 w-4 text-[var(--gold-solid)]" strokeWidth={1.9} />
+                    <FlameIcon className="h-5 w-5" />
                     Mots-clés chauds
                   </h2>
                 </div>
+
                 <div className="page-x flex flex-wrap gap-2">
-                  {hot.map((word, i) => (
+                  {ultra.map((k, i) => (
                     <button
-                      key={word}
-                      onClick={() => setQuery(word)}
-                      className="glass-button !py-2 !text-sm animate-fade-in-up"
-                      style={{ animationDelay: `${i * 0.03}s` }}
+                      key={k.label}
+                      onClick={() => setQuery(k.label)}
+                      className="hot-chip hot-chip--ultra animate-fade-in-up"
+                      style={{ animationDelay: `${i * 0.04}s` }}
+                      title="Ultra tendance"
                     >
-                      {word}
+                      <FlameIcon className="h-4 w-4" />
+                      {k.label}
+                    </button>
+                  ))}
+                  {warm.map((k, i) => (
+                    <button
+                      key={k.label}
+                      onClick={() => setQuery(k.label)}
+                      className="hot-chip animate-fade-in-up"
+                      style={{ animationDelay: `${(ultra.length + i) * 0.03}s` }}
+                    >
+                      <TrendingUp className="h-3.5 w-3.5 text-[var(--gold-solid)]" strokeWidth={2} />
+                      {k.label}
                     </button>
                   ))}
                 </div>
@@ -198,22 +212,9 @@ export default function Search() {
                 </div>
                 <div className="page-x flex flex-wrap gap-2">
                   {history.map((term) => (
-                    <button key={term} onClick={() => setQuery(term)} className="glass-button !py-2 !text-sm">
+                    <button key={term} onClick={() => setQuery(term)} className="hot-chip">
                       {term}
                     </button>
-                  ))}
-                </div>
-              </section>
-            )}
-
-            {trending.length > 0 && (
-              <section>
-                <div className="row-head">
-                  <h2 className="row-title">Séries du moment</h2>
-                </div>
-                <div className="grid-fluid">
-                  {trending.map((item) => (
-                    <TitleCard key={item.id} item={item} />
                   ))}
                 </div>
               </section>
