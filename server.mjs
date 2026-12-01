@@ -28,7 +28,7 @@ const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'X-Frame-Options': 'SAMEORIGIN',
-  // Micro autorisé sur notre origine uniquement (chat vocal de la Watch Party).
+  // Micro autorisé pour notre propre origine : nécessaire au chat vocal de la Watch Party.
   'Permissions-Policy': 'camera=(), microphone=(self), geolocation=()',
 };
 

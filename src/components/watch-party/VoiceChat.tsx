@@ -9,9 +9,9 @@ import { getParticipantId } from '@/lib/watch-party';
  *
  * - Audio pair-à-pair WebRTC (aucun flux audio ne passe par nos serveurs).
  * - Signalisation via Supabase Realtime (canal voice-<roomId>).
- * - Le film est lu par le Netfly Player dans une iframe : on ne touche donc
- *   jamais à une balise <video>, on lui envoie des messages via les fonctions
- *   exposées par la salle (window.__netflyRoomVolume / __netflyRoomPause).
+ * - Le film tourne dans l'iframe du Netfly Player : on ne touche jamais à une
+ *   balise <video> de la page, on pilote le Player par messages via les
+ *   fonctions exposées par la salle (window.__netflyRoomVolume / __netflyRoomPause).
  *     duck  : le son du film baisse à 20 % pendant qu'on parle, puis remonte ;
  *     keep  : on ne touche pas au film ;
  *     pause : la première voix détectée met le film en pause pour tout le monde.
@@ -32,16 +32,22 @@ const ICE: RTCConfiguration = {
 const MODE_KEY = 'netfly_voice_mode';
 const THRESHOLD = 0.045; // niveau RMS considéré comme de la voix
 const HOLD_MS = 900;
-const DUCK = 0.2;
+const DUCK_LEVEL = 0.2;
 
 type RoomBridge = { __netflyRoomVolume?: (v: number) => void; __netflyRoomPause?: () => void };
-const room = () => window as unknown as RoomBridge;
 
-function setFilmVolume(v: number) {
-  room().__netflyRoomVolume?.(Math.max(0, Math.min(1, v)));
+function roomBridge(): RoomBridge {
+  return window as unknown as RoomBridge;
 }
+
+/** Envoie un volume (0..1) au Player de la salle. */
+function setFilmVolume(v: number) {
+  roomBridge().__netflyRoomVolume?.(Math.max(0, Math.min(1, v)));
+}
+
+/** Met le film en pause pour toute la salle (si on en a le droit). */
 function pauseFilm() {
-  room().__netflyRoomPause?.();
+  roomBridge().__netflyRoomPause?.();
 }
 
 function rms(analyser: AnalyserNode, buf: Float32Array) {
@@ -66,8 +72,8 @@ export default function VoiceChat({ roomId, myName }: { roomId: string; myName: 
   const ctxRef = useRef<AudioContext | null>(null);
   const analysers = useRef(new Map<string, AnalyserNode>());
   const lastVoice = useRef(0);
-  // Volume courant envoyé au Player (1 = volume normal choisi par l'utilisateur dans le Player).
-  const filmVol = useRef(1);
+  // Volume du film suivi en mémoire (on ne peut pas le lire dans l'iframe).
+  const filmVolume = useRef(1);
   const lastSent = useRef(1);
   const modeRef = useRef(mode);
   const pausedByVoice = useRef(0);
@@ -75,6 +81,11 @@ export default function VoiceChat({ roomId, myName }: { roomId: string; myName: 
   useEffect(() => {
     modeRef.current = mode;
     localStorage.setItem(MODE_KEY, mode);
+    if (mode !== 'duck' && filmVolume.current !== 1) {
+      filmVolume.current = 1;
+      lastSent.current = 1;
+      setFilmVolume(1);
+    }
   }, [mode]);
 
   const send = useCallback((payload: Signal) => {
@@ -142,9 +153,8 @@ export default function VoiceChat({ roomId, myName }: { roomId: string; myName: 
     chanRef.current = null;
     ctxRef.current?.close().catch(() => undefined);
     ctxRef.current = null;
-    // On rend au film son volume normal.
-    if (filmVol.current !== 1) setFilmVolume(1);
-    filmVol.current = 1;
+    if (filmVolume.current !== 1) setFilmVolume(1);
+    filmVolume.current = 1;
     lastSent.current = 1;
     setPeers({});
     setJoined(false);
@@ -228,13 +238,14 @@ export default function VoiceChat({ roomId, myName }: { roomId: string; myName: 
       const active = now - lastVoice.current < HOLD_MS;
       const m = modeRef.current;
 
-      const target = m === 'duck' && active ? DUCK : 1;
-      filmVol.current = filmVol.current + (target - filmVol.current) * 0.15; // fondu doux
-      if (Math.abs(target - filmVol.current) < 0.01) filmVol.current = target;
-      // On n'envoie un message au Player que si le volume a vraiment bougé.
-      if (Math.abs(filmVol.current - lastSent.current) > 0.02 || (filmVol.current === target && lastSent.current !== target)) {
-        lastSent.current = filmVol.current;
-        setFilmVolume(filmVol.current);
+      if (m === 'duck') {
+        const target = active ? DUCK_LEVEL : 1;
+        filmVolume.current += (target - filmVolume.current) * 0.15; // fondu doux
+        // On n'envoie un message que si le volume a vraiment bougé.
+        if (Math.abs(filmVolume.current - lastSent.current) > 0.02) {
+          lastSent.current = filmVolume.current;
+          setFilmVolume(filmVolume.current);
+        }
       }
 
       if (m === 'pause' && talking[me] && now - pausedByVoice.current > 4000) {
