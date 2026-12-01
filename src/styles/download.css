@@ -1,0 +1,118 @@
+/* Page /download : trois cartes glass, icônes or Netfly. */
+
+.dl-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 22px;
+  border-radius: 22px;
+  background: #121212;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  transition: transform 0.25s cubic-bezier(.2, .8, .2, 1), border-color 0.25s ease, box-shadow 0.25s ease;
+}
+.dl-card:hover {
+  transform: translateY(-3px);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+.dl-card.mine {
+  border-color: rgba(210, 174, 109, 0.55);
+  background:
+    radial-gradient(120% 80% at 50% 0%, rgba(210, 174, 109, 0.12), transparent 60%),
+    #121212;
+  box-shadow: inset 0 1px 0 rgba(240, 210, 143, 0.18), 0 18px 40px rgba(0, 0, 0, 0.45);
+}
+@media (max-width: 767px) {
+  .dl-card.mine { order: -1; }
+}
+
+.dl-foryou {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: #1a1306;
+  background: linear-gradient(135deg, #8f6b2a, #f0d28f 45%, #b98c3e 70%, #e6c47e);
+  box-shadow: 0 4px 14px rgba(210, 174, 109, 0.35);
+}
+
+.dl-ico {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #f0d28f;
+  background: rgba(210, 174, 109, 0.1);
+  border: 1px solid rgba(210, 174, 109, 0.3);
+}
+.dl-card.mine .dl-ico {
+  background: rgba(210, 174, 109, 0.18);
+  border-color: rgba(210, 174, 109, 0.55);
+}
+
+.dl-perks {
+  margin-top: 16px;
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.78);
+}
+.dl-perks li { display: flex; align-items: center; gap: 8px; }
+
+.dl-steps {
+  margin-top: 18px;
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.78);
+}
+.dl-steps li { display: flex; align-items: center; gap: 10px; }
+.dl-step-n {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: #f0d28f;
+  border: 1px solid rgba(210, 174, 109, 0.45);
+}
+
+.dl-card > .glass-button,
+.dl-card > .glass-button-primary { margin-top: auto; }
+.dl-card > ul + .glass-button,
+.dl-card > ul + .glass-button-primary { margin-top: 20px; }
+
+/* Pastille discrète "Application" dans la navbar */
+.nav-app-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(240, 210, 143, 0.9);
+  background: rgba(210, 174, 109, 0.08);
+  border: 1px solid rgba(210, 174, 109, 0.28);
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+.nav-app-pill:hover {
+  color: #f0d28f;
+  background: rgba(210, 174, 109, 0.16);
+  border-color: rgba(210, 174, 109, 0.5);
+}
+.nav-app-pill.active {
+  color: #f0d28f;
+  border-color: rgba(210, 174, 109, 0.6);
+}
