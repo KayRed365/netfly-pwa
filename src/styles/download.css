@@ -101,7 +101,9 @@
   font-weight: 700;
 }
 
-/* Pastille discrete "Application" dans la navbar */
+/* Pastille discrete "Application" dans la navbar.
+   Les deux noms sont acceptes : la navbar pose .nav-app-pill. */
+.nav-app-pill,
 .nav-app-chip {
   display: inline-flex;
   align-items: center;
@@ -111,17 +113,26 @@
   border-radius: 999px;
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
   color: rgba(255, 255, 255, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.1);
   background: rgba(22, 22, 22, 0.52);
   -webkit-backdrop-filter: blur(18px) saturate(160%);
   backdrop-filter: blur(18px) saturate(160%);
-  transition: color 0.2s ease, border-color 0.2s ease;
+  transition: color 0.2s ease, border-color 0.2s ease, background-color 0.2s ease;
 }
+.nav-app-pill:hover,
+.nav-app-pill.active,
 .nav-app-chip:hover,
 .nav-app-chip.active {
   color: #f0d28f;
   border-color: rgba(210, 174, 109, 0.5);
+  background: rgba(210, 174, 109, 0.1);
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .nav-app-pill,
+  .nav-app-chip { background: rgba(22, 22, 22, 0.92); }
 }
 
 @media (prefers-reduced-motion: reduce) {
