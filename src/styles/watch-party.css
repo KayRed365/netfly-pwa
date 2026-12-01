@@ -24,7 +24,6 @@
   color:#fafafa;
   animation:wp-sheet-in .34s cubic-bezier(.22,.9,.25,1) both;
 }
-.wp-sheet > * + *{margin-top:0}
 .wp-sheet .wp-body{padding:20px 22px 22px}
 .wp-sheet label{font-size:12px;font-weight:500;color:rgba(255,255,255,.55)}
 .wp-sheet .glass-button-primary{width:100%;height:46px;font-size:15px}
@@ -151,7 +150,11 @@
 }
 .wp-seg button.on{color:#f0d28f;background:rgba(210,174,109,.18)}
 
-/* ---------- Salle : panneau latéral et lecteur ---------- */
+/* ---------- Salle : lecteur ----------
+   Le calque « Play » et la barre de contrôle étaient en z-index 99999, au-dessus
+   du chat (9999) et de la barre du haut : ils captaient tous les clics. On les
+   ramène sous le chat, la barre du haut et les fenêtres. */
+.z-\[99999\]{z-index:30 !important}
 .wp-room-video{position:relative;isolation:isolate}
 .wp-room-video video{display:block;width:100%;height:100%;object-fit:contain;background:#000}
 
@@ -167,6 +170,3 @@
    Un conteneur overflow-x:auto coupe aussi le débordement vertical. On donne
    de l'air en haut/bas et on compense par une marge négative. */
 .row{padding-top:14px;padding-bottom:18px;margin-top:-14px;margin-bottom:-12px}
-
-/* ---------- Pilules « ultra hot » : pas de glitch de luminosité ---------- */
-.hot-pill,.hot-pill *{-webkit-font-smoothing:antialiased;backface-visibility:hidden;transform:translateZ(0)}
