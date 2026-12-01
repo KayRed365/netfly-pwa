@@ -4,10 +4,10 @@ import ImdbIcon from '@/components/ui/imdb-icon';
 import EpisodeSheet, { formatAirDate, type EpisodeView } from '@/components/ui/episode-sheet';
 
 /**
- * Rangee d'episodes.
- *  - diffuse + source trouvee : lecture directe (bouton Lire au survol)
- *  - diffuse sans source : image grisee + "Bientot sur Netfly"
- *  - a venir : image grisee + "A venir · 12 dec."
+ * Rangée d'épisodes.
+ *  - diffusé + source trouvée : lecture directe (bouton Lire au survol)
+ *  - diffusé sans source : image grisée + « Bientôt sur Netfly »
+ *  - à venir : image grisée + « À venir · 12 déc. »
  */
 export default function EpisodeRow({
   episodes,
@@ -33,7 +33,7 @@ export default function EpisodeRow({
           const canPlay = playable.has(ep.episode) && !upcoming;
           const available = (seasonHasLinks || canPlay) && !upcoming;
           const date = formatAirDate(ep.air_date);
-          const label = upcoming ? (date ? `A venir · ${date}` : 'A venir') : 'Bientot sur Netfly';
+          const label = upcoming ? (date ? `À venir · ${date}` : 'À venir') : 'Bientôt sur Netfly';
           const busy = playingEpisode === ep.episode;
           return (
             <div key={`${ep.season}-${ep.episode}`} className="media-card episode-card group relative">
@@ -41,7 +41,7 @@ export default function EpisodeRow({
                 type="button"
                 onClick={() => setOpen(ep)}
                 className="block w-full text-left"
-                aria-label={`Voir le detail de l'episode ${ep.episode}`}
+                aria-label={`Voir le détail de l'épisode ${ep.episode}`}
               >
                 <div className="media-card-image-wrapper wide">
                   {ep.still ? (
@@ -81,7 +81,7 @@ export default function EpisodeRow({
                   )}
                 </div>
                 <div className="media-card-info">
-                  <h3 className="media-card-title">{ep.title || `Episode ${ep.episode}`}</h3>
+                  <h3 className="media-card-title">{ep.title || `Épisode ${ep.episode}`}</h3>
                   {ep.synopsis && (
                     <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-muted-foreground">{ep.synopsis}</p>
                   )}
@@ -94,7 +94,7 @@ export default function EpisodeRow({
                   onClick={() => onPlayEpisode(ep.episode)}
                   disabled={busy}
                   className="glass-icon absolute right-2 bottom-[46px] !h-9 !w-9 opacity-0 transition-opacity duration-300 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
-                  aria-label={`Lire l'episode ${ep.episode}`}
+                  aria-label={`Lire l'épisode ${ep.episode}`}
                 >
                   {busy ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
