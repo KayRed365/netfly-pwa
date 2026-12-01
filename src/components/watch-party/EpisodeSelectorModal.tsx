@@ -1,6 +1,8 @@
-import { useState, useEffect } from 'react';
-import { X, Loader2, Play, ChevronDown } from 'lucide-react';
-import { getSeriesDetails, type SeriesDetails, type SeriesEpisode } from '@/lib/api';
+import { useEffect, useState } from 'react';
+import { X, Loader2, Play } from 'lucide-react';
+import { toast } from 'sonner';
+import { getTitle, posterFor, resolvePlayUrl, searchTitles, type TitleDetails } from '@/lib/catalog';
+import { getEpisodeSources, getSeasonAvailable } from '@/lib/catalog-episodes';
 
 interface EpisodeSelectorModalProps {
   isOpen: boolean;
@@ -15,6 +17,12 @@ interface EpisodeSelectorModalProps {
   }) => void;
 }
 
+/**
+ * Sélecteur d'épisodes à l'intérieur d'une salle.
+ * La série est retrouvée dans le catalogue IMDb à partir de son titre, puis les
+ * épisodes disponibles sont demandés au serveur. Plus aucune recherche
+ * French-Stream côté navigateur.
+ */
 export default function EpisodeSelectorModal({
   isOpen,
   onClose,
@@ -22,211 +30,157 @@ export default function EpisodeSelectorModal({
   isHost = false,
   onSelectEpisode,
 }: EpisodeSelectorModalProps) {
-  const [seriesData, setSeriesData] = useState<SeriesDetails | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [selectedSeason, setSelectedSeason] = useState(0);
-  const [showSeasonDropdown, setShowSeasonDropdown] = useState(false);
+  const [details, setDetails] = useState<TitleDetails | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [season, setSeason] = useState<number | null>(null);
+  const [available, setAvailable] = useState<number[]>([]);
+  const [loadingSeason, setLoadingSeason] = useState(false);
+  const [resolving, setResolving] = useState<number | null>(null);
 
   useEffect(() => {
     if (!isOpen || !seriesTitle) return;
-
-    async function loadSeries() {
-      setIsLoading(true);
-      try {
-        // Clean the title to get the base series name
-        const cleanName = seriesTitle
-          .replace(/\s*-\s*S\d+E\d+/i, '')
-          .replace(/\s*-\s*Saison\s*\d+/i, '')
-          .trim();
-        
-        const data = await getSeriesDetails(cleanName);
-        setSeriesData(data);
-        setSelectedSeason(0);
-      } catch (error) {
-        console.error('Error loading series:', error);
-      } finally {
-        setIsLoading(false);
-      }
-    }
-
-    loadSeries();
+    let cancelled = false;
+    const clean = seriesTitle
+      .replace(/\s*[—-]\s*S\d+\s*E\d+.*$/i, '')
+      .replace(/\s*-\s*Saison\s*\d+.*$/i, '')
+      .trim();
+    setLoading(true);
+    setDetails(null);
+    searchTitles(clean)
+      .then((res) => {
+        const hit = (res.items || []).find((i) => i.kind === 'series') || (res.items || [])[0];
+        if (!hit) throw new Error('introuvable');
+        return getTitle(hit.id);
+      })
+      .then((d) => {
+        if (cancelled) return;
+        setDetails(d);
+        setSeason(d.seasons?.[0] ?? 1);
+      })
+      .catch(() => !cancelled && setDetails(null))
+      .finally(() => !cancelled && setLoading(false));
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, seriesTitle]);
 
-  const handleSelectEpisode = (episode: SeriesEpisode) => {
-    if (!seriesData) return;
+  useEffect(() => {
+    if (!details || season === null) return;
+    let cancelled = false;
+    setLoadingSeason(true);
+    setAvailable([]);
+    getSeasonAvailable(details.id, season, {
+      title: details.title,
+      original_title: details.original_title,
+      year: details.year,
+    })
+      .then((list) => !cancelled && setAvailable(list))
+      .finally(() => !cancelled && setLoadingSeason(false));
+    return () => {
+      cancelled = true;
+    };
+  }, [details, season]);
 
-    const season = seriesData.seasons[selectedSeason];
-    const streaming = [
-      ...(episode.streaming_vf || []).map((s) => ({ ...s, version: 'VF' })),
-      ...(episode.streaming_vostfr || []).map((s) => ({ ...s, version: 'VOSTFR' })),
-    ].filter((s) => !s.player.toLowerCase().includes('premium'));
-
-    if (!streaming.length) return;
-
-    onSelectEpisode({
-      title: `${seriesData.series_name} - S${season.season_number}E${episode.episode_number}`,
-      mediaUrl: streaming[0].url,
-      coverUrl: season.cover,
-      streamingOptions: streaming,
-    });
-    onClose();
-  };
+  async function pick(ep: number) {
+    if (!details || season === null || !isHost) return;
+    setResolving(ep);
+    try {
+      const sources = await getEpisodeSources(details.id, season, ep, {
+        title: details.title,
+        original_title: details.original_title,
+        year: details.year,
+      });
+      const resolved = await Promise.allSettled(sources.map((s) => resolvePlayUrl(s.id)));
+      const options = resolved
+        .map((r, i) =>
+          r.status === 'fulfilled'
+            ? { url: r.value.url, player: sources[i].hoster || 'Lecteur', version: sources[i].lang || 'VF' }
+            : null
+        )
+        .filter((o): o is { url: string; player: string; version: string } => !!o)
+        .filter((o) => !o.player.toLowerCase().includes('premium'));
+      if (!options.length) {
+        toast.error('Aucune source ne répond pour cet épisode.');
+        return;
+      }
+      onSelectEpisode({
+        title: `${details.title} — S${season}E${ep}`,
+        mediaUrl: options[0].url,
+        coverUrl: posterFor(details.poster, 'card'),
+        streamingOptions: options,
+      });
+      onClose();
+    } catch {
+      toast.error('Lecture indisponible pour le moment.');
+    } finally {
+      setResolving(null);
+    }
+  }
 
   if (!isOpen) return null;
 
-  const currentSeason = seriesData?.seasons[selectedSeason];
-
   return (
-    <div
-      className="fixed inset-0 z-[300] flex items-center justify-center bg-black/80 backdrop-blur-sm"
-      onClick={onClose}
-    >
-      <div
-        className="relative w-full max-w-2xl max-h-[80vh] mx-4 rounded-2xl overflow-hidden"
-        style={{
-          background: 'linear-gradient(180deg, rgba(28,28,30,0.98) 0%, rgba(18,18,20,0.98) 100%)',
-          backdropFilter: 'blur(25px)',
-          border: '1px solid rgba(255,255,255,0.1)',
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between p-4 border-b border-white/10">
-          <div className="flex items-center gap-3">
-            <h2 className="text-lg font-semibold">Épisodes</h2>
-            {seriesData && seriesData.seasons.length > 1 && (
-              <div className="relative">
-                <button
-                  onClick={() => setShowSeasonDropdown(!showSeasonDropdown)}
-                  className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-sm font-medium transition-colors"
-                >
-                  Saison {currentSeason?.season_number || 1}
-                  <ChevronDown className={`h-4 w-4 transition-transform ${showSeasonDropdown ? 'rotate-180' : ''}`} />
-                </button>
-
-                {showSeasonDropdown && (
-                  <div
-                    className="absolute left-0 top-full mt-1 w-40 rounded-xl overflow-hidden z-50 max-h-52 overflow-y-auto"
-                    style={{
-                      background: 'rgba(28,28,30,0.95)',
-                      backdropFilter: 'blur(20px)',
-                      border: '1px solid rgba(255,255,255,0.1)',
-                      boxShadow: '0 8px 32px rgba(0,0,0,0.5)',
-                    }}
-                  >
-                    {seriesData.seasons.map((season, index) => (
-                      <button
-                        key={season.season_number}
-                        onClick={() => {
-                          setSelectedSeason(index);
-                          setShowSeasonDropdown(false);
-                        }}
-                        className={`w-full px-3 py-2.5 text-left text-sm transition-all ${
-                          selectedSeason === index
-                            ? 'bg-primary/20 text-primary'
-                            : 'text-white/70 hover:bg-white/10 hover:text-white'
-                        }`}
-                      >
-                        Saison {season.season_number}
-                        <span className="ml-2 text-xs text-white/40">
-                          ({season.episode_count} épisodes)
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
+    <div className="wp-modal" onClick={onClose}>
+      <div className="wp-sheet !max-w-2xl flex max-h-[84vh] flex-col" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between gap-3 border-b border-white/[.07] px-5 py-4">
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold uppercase tracking-[.14em] text-[var(--gold-bright)]">Épisodes</p>
+            <h2 className="truncate text-[18px] font-semibold">{details?.title || seriesTitle}</h2>
           </div>
-          <button onClick={onClose} className="glass-button !p-2">
-            <X className="h-5 w-5" />
+          <button onClick={onClose} className="glass-icon !h-10 !w-10" aria-label="Fermer">
+            <X className="h-5 w-5" strokeWidth={1.75} />
           </button>
         </div>
 
-        {/* Info message for viewers */}
         {!isHost && (
-          <div className="px-4 py-2 bg-blue-500/10 border-b border-blue-500/20 text-xs text-blue-400">
-            Consultez les épisodes. Seul le host peut changer l'épisode actuel.
-          </div>
+          <p className="border-b border-white/[.07] bg-[rgba(210,174,109,.08)] px-5 py-2 text-[12px] text-[var(--gold-bright)]">
+            Seul l'hôte peut changer l'épisode. Tu peux consulter la liste.
+          </p>
         )}
 
-        {/* Content */}
-        <div className="p-4 overflow-y-auto max-h-[60vh]">
-          {isLoading ? (
-            <div className="flex items-center justify-center py-12">
-              <Loader2 className="h-8 w-8 animate-spin text-primary" />
+        <div className="flex-1 overflow-y-auto px-5 pb-6 pt-4">
+          {loading ? (
+            <div className="flex justify-center py-14">
+              <Loader2 className="h-7 w-7 animate-spin text-[var(--gold-bright)]" />
             </div>
-          ) : !seriesData || !currentSeason ? (
-            <div className="text-center py-12 text-muted-foreground">
-              Impossible de charger les épisodes
-            </div>
+          ) : !details ? (
+            <p className="py-12 text-center text-sm text-white/50">Série introuvable dans le catalogue.</p>
           ) : (
-            <div className="space-y-2">
-              {currentSeason.episodes.map((episode) => {
-                const hasStreaming =
-                  (episode.streaming_vf?.length || 0) > 0 || (episode.streaming_vostfr?.length || 0) > 0;
-
-                return (
-                  <button
-                    key={episode.episode_number}
-                    onClick={() => hasStreaming && handleSelectEpisode(episode)}
-                    disabled={!hasStreaming}
-                    className={`w-full flex items-center gap-4 p-3 rounded-xl transition-all ${
-                      hasStreaming
-                        ? 'bg-white/5 hover:bg-white/10 cursor-pointer'
-                        : 'bg-white/5 opacity-50 cursor-not-allowed'
-                    }`}
-                  >
-                    {/* Episode thumbnail */}
-                    <div className="relative w-24 aspect-video rounded-lg overflow-hidden bg-white/10 shrink-0">
-                      {episode.poster ? (
-                        <img
-                          src={episode.poster}
-                          alt={episode.title}
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-muted-foreground">
-                          <Play className="h-6 w-6" />
-                        </div>
-                      )}
-                      {hasStreaming && (
-                        <div className="absolute inset-0 flex items-center justify-center bg-black/40 opacity-0 hover:opacity-100 transition-opacity">
-                          <Play className="h-6 w-6 text-white" />
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Episode info */}
-                    <div className="flex-1 text-left min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-medium text-primary">
-                          E{episode.episode_number}
-                        </span>
-                        <span className="text-sm font-medium truncate">{episode.title}</span>
-                      </div>
-                      {episode.synopsis && (
-                        <p className="text-xs text-muted-foreground line-clamp-2 mt-1">
-                          {episode.synopsis}
-                        </p>
-                      )}
-                      <div className="flex items-center gap-2 mt-1">
-                        {(episode.streaming_vf?.length || 0) > 0 && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-green-500/20 text-green-400">
-                            VF
-                          </span>
-                        )}
-                        {(episode.streaming_vostfr?.length || 0) > 0 && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-400">
-                            VOSTFR
-                          </span>
-                        )}
-                      </div>
-                    </div>
+            <>
+              <div className="flex flex-wrap gap-2">
+                {(details.seasons || [1]).map((n) => (
+                  <button key={n} onClick={() => setSeason(n)} className={`filter-button ${season === n ? 'active' : ''}`}>
+                    Saison {n}
                   </button>
-                );
-              })}
-            </div>
+                ))}
+              </div>
+              {loadingSeason ? (
+                <div className="flex justify-center py-10">
+                  <Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]" />
+                </div>
+              ) : available.length === 0 ? (
+                <p className="py-10 text-center text-sm text-white/50">Aucun épisode disponible pour cette saison.</p>
+              ) : (
+                <div className="mt-4 grid grid-cols-[repeat(auto-fill,minmax(92px,1fr))] gap-2">
+                  {available.map((n) => (
+                    <button
+                      key={n}
+                      onClick={() => pick(n)}
+                      disabled={!isHost || resolving !== null}
+                      className="glass-button !justify-center !py-2.5 !text-sm disabled:opacity-50"
+                    >
+                      {resolving === n ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <>
+                          <Play className="h-3.5 w-3.5" strokeWidth={2} /> Ép. {n}
+                        </>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>

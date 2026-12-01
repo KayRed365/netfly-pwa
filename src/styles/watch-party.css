@@ -1,0 +1,172 @@
+/* ==========================================================================
+   Watch Party : feuille de style manquante.
+   Les composants utilisaient les classes wp-* sans qu'aucune règle n'existe,
+   d'où les champs blancs, les stickers géants et les fenêtres collées en bas.
+   Palette et matériaux repris du Netfly Player.
+   ========================================================================== */
+
+/* ---------- Fenêtres (Créer, Rejoindre, Sélecteur) ---------- */
+.wp-modal{
+  position:fixed;inset:0;z-index:10040;
+  display:flex;align-items:center;justify-content:center;
+  padding:max(16px,env(safe-area-inset-top)) 16px max(16px,env(safe-area-inset-bottom));
+  background:rgba(0,0,0,.72);
+  -webkit-backdrop-filter:blur(14px) saturate(140%);backdrop-filter:blur(14px) saturate(140%);
+  animation:wp-fade .22s cubic-bezier(.4,0,.2,1) both;
+}
+.wp-sheet{
+  position:relative;width:100%;max-width:440px;max-height:calc(100dvh - 32px);
+  overflow:hidden auto;
+  border-radius:22px;
+  background:linear-gradient(180deg,rgba(20,20,20,.96),rgba(12,12,12,.98));
+  border:1px solid rgba(255,255,255,.1);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 30px 80px rgba(0,0,0,.65);
+  color:#fafafa;
+  animation:wp-sheet-in .34s cubic-bezier(.22,.9,.25,1) both;
+}
+.wp-sheet .wp-body{padding:20px 22px 22px}
+.wp-sheet label{font-size:12px;font-weight:500;color:rgba(255,255,255,.55)}
+.wp-sheet .glass-button-primary{width:100%;height:46px;font-size:15px}
+
+.wp-field{
+  display:block;width:100%;height:46px;padding:0 16px;
+  border-radius:14px;
+  background:#0e0e0e;color:#fafafa;
+  border:1px solid rgba(255,255,255,.1);
+  font:inherit;font-size:15px;outline:none;
+  transition:border-color .22s ease,box-shadow .22s ease,background .22s ease;
+  -webkit-appearance:none;appearance:none;
+}
+.wp-field::placeholder{color:rgba(255,255,255,.32)}
+.wp-field:focus{border-color:rgba(210,174,109,.6);box-shadow:0 0 0 3px rgba(210,174,109,.16);background:#121212}
+.wp-code{
+  height:62px;text-align:center;text-transform:uppercase;
+  font-size:28px;font-weight:700;letter-spacing:.42em;padding-left:.42em;
+  color:#f0d28f;
+}
+.wp-code::placeholder{letter-spacing:.3em;color:rgba(240,210,143,.25)}
+
+/* ---------- Chat ---------- */
+.wp-chat{
+  position:relative;display:flex;flex-direction:column;
+  height:100%;min-height:0;width:100%;
+  background:linear-gradient(180deg,rgba(14,14,14,.94),rgba(9,9,9,.97));
+  border-left:1px solid rgba(255,255,255,.08);
+  color:#fafafa;
+}
+.wp-chat > *{flex-shrink:0}
+.wp-resize{
+  position:absolute;left:-5px;top:0;bottom:0;width:10px;z-index:20;
+  cursor:ew-resize;touch-action:none;
+}
+.wp-resize::after{
+  content:"";position:absolute;left:3px;top:50%;width:4px;height:44px;
+  transform:translateY(-50%);border-radius:4px;
+  background:rgba(255,255,255,.18);
+  transition:background .2s ease,height .2s ease;
+}
+.wp-resize:hover::after,.wp-resize:active::after{background:#d2ae6d;height:72px}
+@media (max-width:767px){.wp-resize{display:none}}
+
+.wp-msgs{
+  flex:1 1 auto !important;min-height:0;
+  display:flex;flex-direction:column;gap:6px;
+  overflow-y:auto;overscroll-behavior:contain;
+  padding:12px 12px 8px;
+  scrollbar-width:thin;
+}
+.wp-bubble{
+  position:relative;max-width:82%;
+  padding:8px 12px;border-radius:18px;
+  font-size:14px;line-height:1.4;word-wrap:break-word;overflow-wrap:anywhere;
+  animation:wp-pop .24s cubic-bezier(.22,.9,.25,1) both;
+}
+.wp-bubble.them{align-self:flex-start;background:#1c1c1c;border:1px solid rgba(255,255,255,.06);border-bottom-left-radius:6px}
+.wp-bubble.me{align-self:flex-end;color:#111;background:linear-gradient(135deg,#e6c47e,#d2ae6d);border-bottom-right-radius:6px}
+.wp-bubble.me .wp-author,.wp-bubble.me .wp-time{color:rgba(17,17,17,.6)}
+.wp-bubble.sticker,.wp-bubble.sticker.me,.wp-bubble.sticker.them{background:none;border:0;padding:2px}
+.wp-bubble.sticker img{width:104px;height:104px;object-fit:contain;display:block}
+.wp-bubble.media{padding:4px;overflow:hidden}
+.wp-bubble.media img{display:block;max-width:100%;max-height:260px;border-radius:14px;object-fit:cover;cursor:zoom-in}
+.wp-bubble .cap{padding:6px 8px 2px;font-size:14px}
+.wp-author{font-size:11px;font-weight:600;color:#d2ae6d;margin-bottom:2px}
+.wp-time{font-size:10px;color:rgba(255,255,255,.38);margin-top:3px;text-align:right}
+
+.wp-composer{
+  padding:8px 10px calc(10px + env(safe-area-inset-bottom));
+  border-top:1px solid rgba(255,255,255,.07);
+  background:rgba(10,10,10,.9);
+}
+.wp-composer form,.wp-composer > div:last-child{display:flex;align-items:center;gap:6px}
+.wp-composer input,.wp-composer textarea{
+  flex:1;min-width:0;height:40px;padding:0 14px;border-radius:999px;
+  background:#141414;border:1px solid rgba(255,255,255,.09);color:#fafafa;
+  font:inherit;font-size:14px;outline:none;resize:none;
+}
+.wp-composer input:focus,.wp-composer textarea:focus{border-color:rgba(210,174,109,.55)}
+
+.wp-tool{
+  display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;
+  width:38px;height:38px;border-radius:50%;
+  color:rgba(255,255,255,.75);
+  background:rgba(22,22,22,.6);
+  border:1px solid rgba(255,255,255,.1);
+  transition:background .2s ease,color .2s ease,transform .14s ease,border-color .2s ease;
+}
+.wp-tool:hover{background:rgba(40,40,40,.7);color:#fff}
+.wp-tool:active{transform:scale(.9)}
+.wp-tool.on{color:#f0d28f;border-color:rgba(210,174,109,.5);background:rgba(210,174,109,.15)}
+.wp-tool:disabled{opacity:.45;pointer-events:none}
+.wp-send{color:#111;border:0;background:linear-gradient(135deg,#f0d28f,#d2ae6d)}
+.wp-send:hover{color:#111;filter:brightness(1.08);background:linear-gradient(135deg,#f0d28f,#d2ae6d)}
+
+/* Tiroir stickers */
+.wp-sticker-grid{
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(58px,1fr));gap:6px;
+  max-height:220px;overflow-y:auto;padding:8px 10px;
+}
+.wp-sticker-grid button{
+  aspect-ratio:1;display:flex;align-items:center;justify-content:center;
+  border-radius:12px;background:rgba(255,255,255,.03);
+  transition:background .18s ease,transform .18s ease;
+}
+.wp-sticker-grid button:hover{background:rgba(210,174,109,.12);transform:scale(1.08)}
+.wp-sticker-grid img{width:44px;height:44px;object-fit:contain}
+
+/* ---------- Chat vocal ---------- */
+.wp-voice{
+  display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+  padding:8px 10px;border-bottom:1px solid rgba(255,255,255,.07);
+  background:rgba(12,12,12,.85);
+}
+.wp-voice .speaking{box-shadow:0 0 0 2px #2fc26b,0 0 12px rgba(47,194,107,.6)}
+.wp-seg{
+  display:inline-flex;padding:3px;gap:2px;border-radius:999px;
+  background:rgba(22,22,22,.7);border:1px solid rgba(255,255,255,.1);
+}
+.wp-seg button{
+  padding:4px 10px;border-radius:999px;font-size:11px;font-weight:500;
+  color:rgba(255,255,255,.6);transition:background .2s ease,color .2s ease;
+}
+.wp-seg button.on{color:#f0d28f;background:rgba(210,174,109,.18)}
+
+/* ---------- Salle : lecteur ----------
+   Le calque « Play » et la barre de contrôle étaient en z-index 99999, au-dessus
+   du chat (9999) et de la barre du haut : ils captaient tous les clics. On les
+   ramène sous le chat, la barre du haut et les fenêtres. */
+.z-\[99999\]{z-index:30 !important}
+.wp-room-video{position:relative;isolation:isolate}
+.wp-room-video video{display:block;width:100%;height:100%;object-fit:contain;background:#000}
+
+@keyframes wp-fade{from{opacity:0}to{opacity:1}}
+@keyframes wp-sheet-in{from{opacity:0;transform:translateY(14px) scale(.96)}to{opacity:1;transform:none}}
+@keyframes wp-pop{from{opacity:0;transform:translateY(6px) scale(.97)}to{opacity:1;transform:none}}
+
+@media (prefers-reduced-motion:reduce){
+  .wp-modal,.wp-sheet,.wp-bubble{animation:none}
+}
+
+/* ---------- Rangées défilantes : plus de cartes rognées au survol ----------
+   Un conteneur overflow-x:auto coupe aussi le débordement vertical. On donne
+   de l'air en haut/bas et on compense par une marge négative. */
+.row{padding-top:14px;padding-bottom:18px;margin-top:-14px;margin-bottom:-12px}

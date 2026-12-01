@@ -4,6 +4,7 @@ import "./index.css";
 import "./styles/legacy.css";
 import "./styles/refine.css";
 import "./styles/live.css";
+import "./styles/watch-party.css";
 import "@/lib/security"; // Initialize security defenses
 import { armImmersive } from "@/lib/pwa";
 
