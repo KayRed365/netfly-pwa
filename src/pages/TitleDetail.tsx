@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import Hls from 'hls.js';
-import { ArrowLeft, Play, Film, Loader2, Plus, Check, X, CalendarClock } from 'lucide-react';
+import { ArrowLeft, Play, Film, Loader2, Plus, Check, CalendarClock } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import ImdbIcon from '@/components/ui/imdb-icon';
-import PlayerModal from '@/components/ui/player-modal';
+import NetflyPlayer, { type PlayerSource } from '@/components/player/NetflyPlayer';
 import Lightbox, { type LightboxSource } from '@/components/ui/lightbox';
 import EpisodeRow from '@/components/ui/episode-row';
 import type { EpisodeView } from '@/components/ui/episode-sheet';
@@ -16,7 +15,7 @@ import {
   MovieGlancePanel,
   TitleMoreFacts,
 } from '@/components/ui/title-parity';
-import { isFavorite, toggleFavorite } from '@/lib/api';
+import { isFavorite, toggleFavorite, updateWatchProgress } from '@/lib/api';
 import { getTitleExtra, type TitleExtra } from '@/lib/catalog-extra';
 import { getEpisodeSources, getSeasonAvailable } from '@/lib/catalog-episodes';
 import {
@@ -31,46 +30,12 @@ import {
   type TitleDetails,
 } from '@/lib/catalog';
 
-type PlayOption = { url: string; player: string; version: string };
-
-/** Bande-annonce IMDb lue directement (HLS ou MP4), sans passer par nos serveurs. */
-function TrailerPlayer({ hls, mp4, onClose }: { hls?: string | null; mp4?: string | null; onClose: () => void }) {
-  const ref = useRef<HTMLVideoElement | null>(null);
-
-  useEffect(() => {
-    const video = ref.current;
-    if (!video) return;
-    let instance: Hls | null = null;
-    if (mp4) {
-      video.src = mp4;
-    } else if (hls && Hls.isSupported()) {
-      instance = new Hls();
-      instance.loadSource(hls);
-      instance.attachMedia(video);
-    } else if (hls && video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = hls;
-    }
-    video.play().catch(() => undefined);
-    return () => {
-      instance?.destroy();
-      video.removeAttribute('src');
-      video.load();
-    };
-  }, [hls, mp4]);
-
-  return (
-    <div className="lightbox p-3" onClick={onClose}>
-      <button onClick={onClose} className="glass-icon absolute right-4 top-4 z-10" aria-label="Fermer">
-        <X className="h-5 w-5" strokeWidth={1.75} />
-      </button>
-      <div
-        className="w-full max-w-5xl overflow-hidden rounded-[var(--radius-sheet)] border border-white/10 animate-scale-in"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <video ref={ref} className="aspect-video w-full bg-black" controls playsInline />
-      </div>
-    </div>
-  );
+interface PlayerState {
+  title: string;
+  subtitle?: string;
+  sources: PlayerSource[];
+  episode?: number;
+  trailer?: boolean;
 }
 
 function formatRuntime(minutes?: number) {
@@ -80,20 +45,23 @@ function formatRuntime(minutes?: number) {
   return h ? `${h}h${String(m).padStart(2, '0')}` : `${m} min`;
 }
 
-/** Résout une liste de jetons de source en options de lecture (Premium exclu du web). */
-async function resolveOptions(
+/** Résout une liste de jetons de source en sources du Netfly Player (Premium exclu du web). */
+async function resolveSources(
   list: Array<{ id?: string; hoster?: string; lang?: string }>
-): Promise<PlayOption[]> {
+): Promise<PlayerSource[]> {
   const usable = list.filter((s) => !!s.id);
   const resolved = await Promise.allSettled(usable.map((s) => resolvePlayUrl(s.id as string)));
-  return resolved
+  const out = resolved
     .map((result, index) =>
       result.status === 'fulfilled'
-        ? { url: result.value.url, player: usable[index].hoster || 'Lecteur', version: usable[index].lang || 'VF' }
+        ? { url: result.value.url, label: usable[index].hoster || 'Lecteur', lang: usable[index].lang || 'VF' }
         : null
     )
-    .filter((option): option is PlayOption => !!option)
-    .filter((option) => !option.player.toLowerCase().includes('premium'));
+    .filter((option): option is PlayerSource => !!option && !!option.url)
+    .filter((option) => !option.label.toLowerCase().includes('premium'));
+  // Flux directs (HLS / MP4) d'abord : ils permettent la synchro et les controles du Player.
+  const rank = (s: PlayerSource) => (/\.m3u8|\.mp4/i.test(s.url) ? 0 : 1);
+  return out.sort((a, b) => rank(a) - rank(b));
 }
 
 interface LightboxState {
@@ -119,9 +87,8 @@ export default function TitleDetail() {
   const [playingEpisode, setPlayingEpisode] = useState<number | null>(null);
   const [sources, setSources] = useState<SourceLink[]>([]);
   const [sourcesState, setSourcesState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
-  const [player, setPlayer] = useState<{ title: string; options: PlayOption[] } | null>(null);
+  const [player, setPlayer] = useState<PlayerState | null>(null);
   const [playError, setPlayError] = useState<string | null>(null);
-  const [showTrailer, setShowTrailer] = useState(false);
   const [synopsisOpen, setSynopsisOpen] = useState(false);
   const [isFav, setIsFav] = useState(() => isFavorite(`/t/${token}`));
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
@@ -139,6 +106,7 @@ export default function TitleDetail() {
     setSources([]);
     setSourcesState('idle');
     setSynopsisOpen(false);
+    setPlayer(null);
     setIsFav(isFavorite(`/t/${token}`));
     window.scrollTo({ top: 0 });
     getTitle(token)
@@ -215,12 +183,12 @@ export default function TitleDetail() {
     if (!view || playableSources.length === 0) return;
     setPlayError(null);
     try {
-      const options = await resolveOptions(playableSources);
-      if (options.length === 0) {
+      const list = await resolveSources(playableSources);
+      if (list.length === 0) {
         setPlayError('Aucune source ne répond pour le moment.');
         return;
       }
-      setPlayer({ title: view.title, options });
+      setPlayer({ title: view.title, subtitle: view.year ? String(view.year) : undefined, sources: list });
     } catch {
       setPlayError('Lecture indisponible pour le moment.');
     }
@@ -236,17 +204,41 @@ export default function TitleDetail() {
         original_title: details.original_title,
         year: details.year,
       });
-      const options = await resolveOptions(list);
-      if (options.length === 0) {
+      const resolved = await resolveSources(list);
+      if (resolved.length === 0) {
         setPlayError(`Aucune source ne répond pour l'épisode ${episode}.`);
         return;
       }
+      const ep = episodes.find((e) => e.episode === episode);
       const label = String(episode).padStart(2, '0');
-      setPlayer({ title: `${details.title} · S${season} É${label}`, options });
+      setPlayer({
+        title: details.title,
+        subtitle: `S${season} · É${label}${ep?.title ? ` · ${ep.title}` : ''}`,
+        sources: resolved,
+        episode,
+      });
     } catch {
       setPlayError('Lecture de cet épisode indisponible pour le moment.');
     } finally {
       setPlayingEpisode(null);
+    }
+  }
+
+  function playTrailer() {
+    if (!view?.trailer) return;
+    const list: PlayerSource[] = [];
+    if (view.trailer.mp4) list.push({ url: view.trailer.mp4, label: 'Bande-annonce', kind: 'mp4' });
+    if (view.trailer.hls) list.push({ url: view.trailer.hls, label: 'Bande-annonce HD', kind: 'hls' });
+    if (list.length) setPlayer({ title: view.title, subtitle: 'Bande-annonce', sources: list, trailer: true });
+  }
+
+  /** Fin d'un épisode : on enchaîne automatiquement sur le suivant disponible. */
+  function onPlayerEnded() {
+    if (!player?.episode) return;
+    const next = playableEpisodes.filter((n) => n > (player.episode as number)).sort((a, b) => a - b)[0];
+    if (next) {
+      setPlayer(null);
+      void playEpisode(next);
     }
   }
 
@@ -443,7 +435,7 @@ export default function TitleDetail() {
                   </button>
                 )}
                 {hasTrailer && (
-                  <button onClick={() => setShowTrailer(true)} className="glass-button" style={{ padding: '11px 20px' }}>
+                  <button onClick={playTrailer} className="glass-button" style={{ padding: '11px 20px' }}>
                     <Film className="h-4 w-4" strokeWidth={1.75} /> Bande-annonce
                   </button>
                 )}
@@ -601,16 +593,20 @@ export default function TitleDetail() {
         />
       )}
 
-      {showTrailer && hasTrailer && (
-        <TrailerPlayer hls={view.trailer?.hls} mp4={view.trailer?.mp4} onClose={() => setShowTrailer(false)} />
-      )}
-
       {player && (
-        <PlayerModal
-          isOpen
-          onClose={() => setPlayer(null)}
+        <NetflyPlayer
+          key={`${player.subtitle || ''}-${player.sources[0]?.url || ''}`}
           title={player.title}
-          streamingOptions={player.options}
+          subtitle={player.subtitle}
+          sources={player.sources}
+          onClose={() => setPlayer(null)}
+          onEnded={onPlayerEnded}
+          onProgress={
+            player.trailer
+              ? undefined
+              : (t, d) => updateWatchProgress(`/t/${token}`, t, d)
+          }
+          onWatchParty={player.trailer ? undefined : () => navigate('/watch-party')}
         />
       )}
     </div>
