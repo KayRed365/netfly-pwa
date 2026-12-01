@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { X, Users, Copy, Check } from 'lucide-react';
+import { X, Users, Copy, Check, Loader2, Play } from 'lucide-react';
 import { createRoom, WatchRoom } from '@/lib/watch-party';
 import { toast } from 'sonner';
 
@@ -22,175 +22,90 @@ export default function CreateRoomModal({
   mediaType,
   coverUrl,
 }: CreateRoomModalProps) {
-  const [hostName, setHostName] = useState('');
+  const [hostName, setHostName] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('watch_party_last_session') || '{}').name || '';
+    } catch {
+      return '';
+    }
+  });
   const [isCreating, setIsCreating] = useState(false);
   const [createdRoom, setCreatedRoom] = useState<WatchRoom | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const handleCreate = async () => {
-    if (!hostName.trim()) {
-      toast.error('Veuillez entrer votre pseudo');
-      return;
-    }
-
-    setIsCreating(true);
-    const room = await createRoom(
-      hostName.trim(),
-      mediaTitle,
-      mediaUrl,
-      mediaType,
-      coverUrl
-    );
-
-    if (room) {
-      setCreatedRoom(room);
-      toast.success('Room créée !');
-    } else {
-      toast.error('Erreur lors de la création');
-    }
-    setIsCreating(false);
-  };
-
-  const handleCopyCode = async () => {
-    if (!createdRoom) return;
-    
-    await navigator.clipboard.writeText(createdRoom.code);
-    setCopied(true);
-    toast.success('Code copié !');
-    setTimeout(() => setCopied(false), 2000);
-  };
-
-  const handleCopyLink = async () => {
-    if (!createdRoom) return;
-    
-    const link = `${window.location.origin}/watch-party/${createdRoom.code}`;
-    await navigator.clipboard.writeText(link);
-    toast.success('Lien copié !');
-  };
-
-  const handleStart = () => {
-    if (createdRoom) {
-      onRoomCreated(createdRoom);
-    }
-  };
-
-  const handleClose = () => {
-    setCreatedRoom(null);
-    setHostName('');
-    onClose();
-  };
-
   if (!isOpen) return null;
 
-  return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 backdrop-blur-sm animate-fade-in">
-      <div className="glass-card relative mx-4 w-full max-w-md p-6 animate-scale-in">
-        <button
-          onClick={handleClose}
-          className="absolute right-4 top-4 rounded-full p-2 text-muted-foreground hover:bg-glass-hover hover:text-foreground transition-colors"
-        >
-          <X className="h-5 w-5" />
-        </button>
+  const handleCreate = async () => {
+    const name = hostName.trim();
+    if (!name) return toast.error('Choisis un pseudo');
+    setIsCreating(true);
+    const room = await createRoom(name, mediaTitle, mediaUrl, mediaType, coverUrl);
+    setIsCreating(false);
+    if (!room) return toast.error('Impossible de créer la salle');
+    localStorage.setItem('watch_party_last_session', JSON.stringify({ code: room.code, name }));
+    setCreatedRoom(room);
+  };
 
-        <div className="mb-6 flex items-center gap-3">
-          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-primary/20">
-            <Users className="h-6 w-6 text-primary" />
-          </div>
-          <div>
-            <h2 className="text-xl font-bold">Watch Together</h2>
-            <p className="text-sm text-muted-foreground">
-              {createdRoom ? 'Partagez ce code' : 'Créer une room'}
-            </p>
+  const copy = async () => {
+    if (!createdRoom) return;
+    await navigator.clipboard.writeText(createdRoom.code);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  return (
+    <div className="wp-modal" onClick={onClose}>
+      <div className="wp-sheet" onClick={(e) => e.stopPropagation()}>
+        <div className="relative h-28 overflow-hidden">
+          {coverUrl && <img src={coverUrl} alt="" className="h-full w-full object-cover opacity-50 blur-[2px] scale-110" />}
+          <div className="absolute inset-0 bg-gradient-to-t from-[#0c0c0c] to-transparent" />
+          <button onClick={onClose} className="glass-icon absolute right-3 top-3 !h-9 !w-9" aria-label="Fermer">
+            <X className="h-4 w-4" />
+          </button>
+          <div className="absolute bottom-3 left-5 right-5">
+            <p className="text-[11px] font-semibold uppercase tracking-[.14em] text-[var(--gold-bright)]">Watch Party</p>
+            <h2 className="line-clamp-1 text-lg font-bold">{mediaTitle || 'Nouvelle salle'}</h2>
           </div>
         </div>
 
-        {!createdRoom ? (
-          <>
-            <div className="mb-4">
-              <label className="mb-2 block text-sm font-medium">
-                Contenu à regarder
+        <div className="space-y-4 p-5">
+          {!createdRoom ? (
+            <>
+              <label className="block text-[13px] text-white/60">
+                Ton pseudo
+                <input
+                  autoFocus
+                  className="wp-field mt-1.5"
+                  value={hostName}
+                  maxLength={24}
+                  onChange={(e) => setHostName(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && handleCreate()}
+                  placeholder="Ex. Ming"
+                />
               </label>
-              <div className="glass-card !p-3 flex items-center gap-3">
-                {coverUrl && (
-                  <img
-                    src={coverUrl}
-                    alt={mediaTitle}
-                    className="h-16 w-12 rounded object-cover"
-                  />
-                )}
-                <div className="flex-1 min-w-0">
-                  <p className="font-medium truncate">{mediaTitle}</p>
-                  <p className="text-xs text-muted-foreground capitalize">
-                    {mediaType === 'series' ? 'Série' : mediaType === 'movie' ? 'Film' : 'Live'}
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="mb-6">
-              <label className="mb-2 block text-sm font-medium">
-                Votre pseudo
-              </label>
-              <input
-                type="text"
-                value={hostName}
-                onChange={(e) => setHostName(e.target.value)}
-                placeholder="Ex: MovieFan42"
-                className="search-input w-full"
-                maxLength={20}
-              />
-            </div>
-
-            <button
-              onClick={handleCreate}
-              disabled={isCreating || !hostName.trim()}
-              className="glass-button w-full justify-center bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
-            >
-              {isCreating ? 'Création...' : 'Créer la Room'}
-            </button>
-          </>
-        ) : (
-          <>
-            <div className="mb-6 text-center">
-              <p className="mb-3 text-sm text-muted-foreground">
-                Code de la room
-              </p>
-              <div className="flex items-center justify-center gap-2">
-                <span className="text-4xl font-bold tracking-[0.5em] text-primary">
+              <button onClick={handleCreate} disabled={isCreating} className="glass-button-primary h-12 w-full">
+                {isCreating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Users className="h-4 w-4" />}
+                Créer la salle
+              </button>
+            </>
+          ) : (
+            <div className="animate-scale-in space-y-4 text-center">
+              <p className="text-[13px] text-white/60">Partage ce code avec tes amis</p>
+              <button onClick={copy} className="glass w-full rounded-2xl py-4 transition-transform active:scale-[.98]">
+                <span className="text-gold-gradient block text-3xl font-bold tracking-[.35em]" style={{ background: 'var(--gradient-gold)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>
                   {createdRoom.code}
                 </span>
-                <button
-                  onClick={handleCopyCode}
-                  className="glass-button !p-2"
-                  title="Copier le code"
-                >
-                  {copied ? (
-                    <Check className="h-5 w-5 text-green-500" />
-                  ) : (
-                    <Copy className="h-5 w-5" />
-                  )}
-                </button>
-              </div>
-            </div>
-
-            <div className="mb-6 space-y-3">
-              <button
-                onClick={handleCopyLink}
-                className="glass-button w-full justify-center"
-              >
-                <Copy className="mr-2 h-4 w-4" />
-                Copier le lien d'invitation
+                <span className="mt-1 inline-flex items-center gap-1.5 text-xs text-white/50">
+                  {copied ? <Check className="h-3.5 w-3.5 text-[var(--live-green)]" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copied ? 'Copié' : 'Appuie pour copier'}
+                </span>
+              </button>
+              <button onClick={() => onRoomCreated(createdRoom)} className="glass-button-primary h-12 w-full">
+                <Play className="h-4 w-4 fill-current" /> Entrer dans la salle
               </button>
             </div>
-
-            <button
-              onClick={handleStart}
-              className="glass-button w-full justify-center bg-primary text-primary-foreground hover:bg-primary/90"
-            >
-              Lancer le visionnage
-            </button>
-          </>
-        )}
+          )}
+        </div>
       </div>
     </div>
   );
