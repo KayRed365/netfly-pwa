@@ -1,26 +1,24 @@
 import { PLAYER_URL } from './player-bridge';
 
 /**
- * Sources extraites par le Netfly Player (service separe).
+ * Sources extraites par le Netfly Player (via Onyx) : flux directement lisibles.
  *
- * Le Player expose /api/catalog/search et /api/catalog/sources, qui
- * transforment les pages d'hebergeurs (Uqload, Vidzy, Voe, Dood...) en flux
- * directement lisibles (HLS ou MP4). La cle reste cote serveur du Player :
- * le navigateur n'en a pas besoin.
+ * 1. recherche du titre chez le Player (/api/catalog/search) ;
+ * 2. choix de l'entrée dont l'année correspond (±1) ;
+ * 3. extraction des flux (/api/catalog/sources) ;
+ * 4. on écarte les leurres (Voe renvoie parfois une vidéo de test) et on garde
+ *    uniquement HLS et MP4, HLS en premier.
  *
- * Si l'appel echoue (reseau, CORS, delai), on renvoie une liste vide :
- * l'appelant retombe alors sur ses sources habituelles, sans casser la page.
+ * La clé d'API reste côté serveur du Player : le navigateur n'en a pas besoin.
+ * En cas d'échec (réseau, CORS, délai), la fonction renvoie [] sans lever d'erreur.
  */
 
 export interface ExtractedSource {
   url: string;
   hoster: string;
-  type: 'hls' | 'mp4';
   lang?: string;
   quality?: string;
-  label?: string;
-  player?: string;
-  version?: string;
+  type: 'hls' | 'mp4';
 }
 
 export interface ExtractQuery {
@@ -31,40 +29,35 @@ export interface ExtractQuery {
   episode?: number;
 }
 
-// Voe renvoie actuellement une video de test au lieu du film : on l'ecarte.
-const DECOY = /test-videos\.co\.uk|big[_-]?buck[_-]?bunny/i;
-
-const cache = new Map<string, { at: number; data: ExtractedSource[] }>();
+const DECOY = /test-videos\.co\.uk|bigbuckbunny|big_buck_bunny/i;
+const CACHE = new Map<string, { at: number; data: ExtractedSource[] }>();
 const TTL = 10 * 60 * 1000;
 
-function timeout(ms: number): AbortSignal | undefined {
+async function getJson(url: string, ms: number): Promise<any> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
   try {
-    return (AbortSignal as unknown as { timeout?: (n: number) => AbortSignal }).timeout?.(ms);
-  } catch {
-    return undefined;
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) return null;
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
   }
 }
-
-interface RawEntry { kind?: string; year?: number | string; refs?: unknown[] }
-interface RawSource { success?: boolean; url?: string; type?: string; hoster?: string; lang?: string; quality?: string }
 
 export async function extractedSources(p: ExtractQuery): Promise<ExtractedSource[]> {
   if (!PLAYER_URL || !p.title) return [];
   const key = JSON.stringify(p);
-  const hit = cache.get(key);
+  const hit = CACHE.get(key);
   if (hit && Date.now() - hit.at < TTL) return hit.data;
 
   try {
-    const sRes = await fetch(`${PLAYER_URL}/api/catalog/search?q=${encodeURIComponent(p.title)}`, {
-      signal: timeout(12000),
-    });
-    if (!sRes.ok) return [];
-    const s = (await sRes.json()) as { entries?: RawEntry[] };
-    const entries = (s.entries || []).filter((e) =>
-      p.kind === 'movie' ? e.kind === 'movie' : e.kind !== 'movie'
-    );
+    const s = await getJson(`${PLAYER_URL}/api/catalog/search?q=${encodeURIComponent(p.title)}`, 12000);
+    const entries: any[] = Array.isArray(s?.entries) ? s.entries : [];
+    const sameKind = entries.filter((e) => (p.kind === 'movie' ? e?.kind === 'movie' : e?.kind !== 'movie'));
+    const pool = sameKind.length ? sameKind : entries;
     const pick =
-      entries.find((e) => !p.year || Math.abs(Number(e.year) - p.year) <= 1) || entries[0];
+      pool.find((e) => !p.year || !e?.year || Math.abs(Number(e.year) - p.year) <= 1) || pool[0];
     if (!pick?.refs?.length) return [];
 
     const q = new URLSearchParams({
@@ -72,31 +65,22 @@ export async function extractedSources(p: ExtractQuery): Promise<ExtractedSource
       sa: String(p.season || 1),
       epi: String(p.episode || 1),
     });
-    const rRes = await fetch(`${PLAYER_URL}/api/catalog/sources?${q.toString()}`, {
-      signal: timeout(25000),
-    });
-    if (!rRes.ok) return [];
-    const r = (await rRes.json()) as { sources?: RawSource[] };
+    const r = await getJson(`${PLAYER_URL}/api/catalog/sources?${q.toString()}`, 25000);
+    const list: any[] = Array.isArray(r?.sources) ? r.sources : [];
 
-    const data: ExtractedSource[] = (r.sources || [])
-      .filter((x) => x.success && x.url && !DECOY.test(x.url) && (x.type === 'hls' || x.type === 'mp4'))
+    const data: ExtractedSource[] = list
+      .filter((x) => x?.success !== false && x?.url && !DECOY.test(String(x.url)))
+      .filter((x) => x.type === 'hls' || x.type === 'mp4')
       .sort((a, b) => (a.type === 'hls' ? 0 : 1) - (b.type === 'hls' ? 0 : 1))
-      .map((x) => {
-        const hoster = x.hoster || 'Source';
-        const version = x.lang || '';
-        return {
-          url: x.url as string,
-          hoster,
-          type: x.type as 'hls' | 'mp4',
-          lang: x.lang,
-          quality: x.quality,
-          player: hoster,
-          version,
-          label: version ? `${hoster} · ${version}` : hoster,
-        };
-      });
+      .map((x) => ({
+        url: String(x.url),
+        hoster: String(x.hoster || x.name || 'Source'),
+        lang: x.lang || x.version || undefined,
+        quality: x.quality || undefined,
+        type: x.type as 'hls' | 'mp4',
+      }));
 
-    cache.set(key, { at: Date.now(), data });
+    CACHE.set(key, { at: Date.now(), data });
     return data;
   } catch {
     return [];
