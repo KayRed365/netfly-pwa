@@ -3,7 +3,7 @@
  * reecrire. Le serveur traduit automatiquement (lang=fr par defaut) les
  * titres, resumes, anecdotes et repliques restes en anglais.
  */
-import type { PosterSet } from './catalog';
+import type { PosterSet, TitleCard } from './catalog';
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
 const API_KEY = import.meta.env.VITE_API_KEY || '';
@@ -37,6 +37,35 @@ export interface SimilarCard {
   year?: number;
   rating?: number;
   poster?: PosterSet;
+  /** Champs du serveur, renommes pour TitleCard (voir normalizeSimilar). */
+  overview?: string;
+  genres?: string[];
+  runtime?: number;
+}
+
+export interface SeriesInfo {
+  network?: string;
+  status?: string;
+  running?: boolean;
+  premiered?: string;
+  ended?: string;
+  episodes_total?: number;
+  episodes_aired?: number;
+  top_episode?: {
+    season?: number;
+    episode?: number;
+    title?: string;
+    rating?: number;
+    still?: string | null;
+  };
+  season_ratings?: { season: number; rating: number; count: number }[];
+  next_episode?: {
+    season?: number;
+    episode?: number;
+    title?: string;
+    airdate?: string;
+    overview?: string;
+  };
 }
 
 /** Details enrichis : chaque bloc est optionnel, la fiche masque ce qui manque. */
@@ -50,7 +79,21 @@ export interface TitleExtra {
   box_office?: { budget?: string; worldwide?: string; opening?: string };
   specs?: { countries?: string[]; languages?: string[]; locations?: string[]; companies?: string[] };
   keywords?: string[];
+  creators?: { name: string; role: string; photo?: string | null }[];
+  series?: SeriesInfo;
   similar?: SimilarCard[];
+}
+
+/**
+ * Le serveur renvoie overview/runtime ; TitleCard lit synopsis/runtime_minutes.
+ * Sans cette conversion, le dos des cartes « Vous aimerez aussi » reste vide.
+ */
+export function normalizeSimilar(cards?: SimilarCard[]): TitleCard[] {
+  return (cards || []).map((card) => ({
+    ...(card as unknown as TitleCard),
+    synopsis: card.overview ?? (card as unknown as TitleCard).synopsis,
+    runtime_minutes: card.runtime ?? (card as unknown as TitleCard).runtime_minutes,
+  }));
 }
 
 export async function getTitleExtra(token: string): Promise<TitleExtra> {

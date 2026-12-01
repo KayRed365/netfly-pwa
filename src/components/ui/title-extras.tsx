@@ -1,19 +1,43 @@
-import { useState } from 'react';
-import { Award, Quote, Sparkles, Clapperboard, Coins, ChevronDown } from 'lucide-react';
+import { useState, type CSSProperties } from 'react';
+import {
+  Award, Quote, Sparkles, Clapperboard, Coins, ChevronDown,
+  Tv, CalendarClock, Trophy, BarChart3, Radio,
+} from 'lucide-react';
 import TitleCard from '@/components/ui/title-card';
-import type { TitleExtra } from '@/lib/catalog-extra';
+import { normalizeSimilar, type TitleExtra, type SeriesInfo } from '@/lib/catalog-extra';
+
+const GOLD_TEXT: CSSProperties = {
+  background: 'linear-gradient(135deg,#8f6b2a,#f0d28f 45%,#b98c3e 70%,#e6c47e)',
+  WebkitBackgroundClip: 'text',
+  backgroundClip: 'text',
+  color: 'transparent',
+};
 
 /**
  * Ligne de distinctions sous le titre de la fiche : classement Top 250,
- * recompenses, Metascore. Rien n'est affiche si IMDb ne renvoie rien.
+ * recompenses, Metascore, statut de la serie. Rien n'est affiche si vide.
  */
 export function TitleHonors({ extra }: { extra: TitleExtra | null }) {
   if (!extra) return null;
-  const { ranking, awards, metascore } = extra;
-  if (!ranking && !awards && !metascore) return null;
+  const { ranking, awards, metascore, series } = extra;
+  const hasSeriesPill = !!(series && (series.status || series.network));
+  if (!ranking && !awards && typeof metascore !== 'number' && !hasSeriesPill) return null;
 
   return (
     <div className="mt-3 flex flex-wrap items-center gap-1.5 animate-fade-in">
+      {series?.status && (
+        <span className={`honor-pill ${series.running ? 'honor-gold' : ''}`}>
+          <Radio className="h-3.5 w-3.5" strokeWidth={1.8} />
+          {series.running ? 'En cours' : 'Terminée'}
+          {series.premiered && ` · ${yearOf(series.premiered)}${series.ended ? `–${yearOf(series.ended)}` : ''}`}
+        </span>
+      )}
+      {series?.network && (
+        <span className="honor-pill">
+          <Tv className="h-3.5 w-3.5" strokeWidth={1.8} />
+          {series.network}
+        </span>
+      )}
       {ranking && (
         <span className="honor-pill honor-gold">
           <Sparkles className="h-3.5 w-3.5" strokeWidth={1.8} />
@@ -44,14 +68,14 @@ export function TitleHonors({ extra }: { extra: TitleExtra | null }) {
   );
 }
 
-/** Accroche officielle du film, en italique sous le titre. */
+/** Accroche officielle, en italique sous le titre. */
 export function TitleTagline({ extra }: { extra: TitleExtra | null }) {
   const line = extra?.taglines?.[0];
   if (!line) return null;
   return <p className="tagline animate-fade-in">« {line} »</p>;
 }
 
-/** Sections du bas de fiche : similaires, anecdotes, repliques, infos. */
+/** Sections du bas de fiche : serie, createurs, similaires, anecdotes, repliques, infos. */
 export function TitleExtrasSections({ extra }: { extra: TitleExtra | null }) {
   const [triviaOpen, setTriviaOpen] = useState(false);
   if (!extra) return null;
@@ -60,6 +84,8 @@ export function TitleExtrasSections({ extra }: { extra: TitleExtra | null }) {
   const quotes = extra.quotes || [];
   const box = extra.box_office;
   const specs = extra.specs;
+  const creators = extra.creators || [];
+  const similar = normalizeSimilar(extra.similar);
   const visibleTrivia = triviaOpen ? trivia : trivia.slice(0, 2);
 
   const facts: { label: string; value: string }[] = [];
@@ -70,13 +96,40 @@ export function TitleExtrasSections({ extra }: { extra: TitleExtra | null }) {
 
   return (
     <>
-      {extra.similar && extra.similar.length > 0 && (
+      {extra.series && <SeriesPanel series={extra.series} />}
+
+      {creators.length > 0 && (
+        <section className="section">
+          <div className="row-head">
+            <h2 className="row-title">Création</h2>
+          </div>
+          <div className="row py-1">
+            {creators.map((person) => (
+              <div key={person.name + person.role} className="flex w-[96px] shrink-0 flex-col items-center text-center">
+                <div className="h-[72px] w-[72px] overflow-hidden rounded-full border border-white/10 bg-[#121212]">
+                  {person.photo ? (
+                    <img src={person.photo} alt={person.name} loading="lazy" className="h-full w-full object-cover" />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center text-lg font-semibold text-[var(--gold-solid)]">
+                      {person.name.slice(0, 1)}
+                    </div>
+                  )}
+                </div>
+                <p className="mt-2 line-clamp-2 text-[13px] font-medium text-white">{person.name}</p>
+                <p className="line-clamp-1 text-[12px] text-muted-foreground">{person.role}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {similar.length > 0 && (
         <section className="section">
           <div className="row-head">
             <h2 className="row-title">Vous aimerez aussi</h2>
           </div>
-          <div className="row">
-            {extra.similar.map((item) => (
+          <div className="row py-3">
+            {similar.map((item) => (
               <TitleCard key={item.id} item={item} />
             ))}
           </div>
@@ -176,6 +229,119 @@ export function TitleExtrasSections({ extra }: { extra: TitleExtra | null }) {
   );
 }
 
+/**
+ * Bloc propre aux series : ce qui remplace le box-office (qui n'existe pas
+ * pour une serie). Diffusion, episode le mieux note, prochain episode,
+ * note moyenne par saison.
+ */
+function SeriesPanel({ series }: { series: SeriesInfo }) {
+  const top = series.top_episode;
+  const next = series.next_episode;
+  const seasons = (series.season_ratings || []).filter((s) => s.rating > 0);
+  const best = seasons.reduce((m, s) => Math.max(m, s.rating), 0);
+  const hasStats = series.episodes_total || series.premiered;
+  if (!top && !next && seasons.length === 0 && !hasStats) return null;
+
+  return (
+    <section className="section">
+      <div className="row-head">
+        <h2 className="row-title">La série en un coup d’œil</h2>
+      </div>
+      <div className="page-x grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+        {hasStats && (
+          <div className="facts-panel">
+            <p className="mb-3 inline-flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[.12em] text-[var(--gold-solid)]">
+              <Tv className="h-4 w-4" strokeWidth={1.75} /> Diffusion
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              {series.network && <BoxStat label="Chaîne" value={series.network} />}
+              {series.status && <BoxStat label="Statut" value={series.running ? 'En cours' : 'Terminée'} />}
+              {series.premiered && <BoxStat label="Première" value={formatDate(series.premiered)} />}
+              {series.ended && <BoxStat label="Fin" value={formatDate(series.ended)} />}
+              {typeof series.episodes_total === 'number' && (
+                <BoxStat
+                  label="Épisodes"
+                  value={
+                    series.episodes_aired && series.episodes_aired < series.episodes_total
+                      ? `${series.episodes_aired} / ${series.episodes_total} diffusés`
+                      : `${series.episodes_total}`
+                  }
+                />
+              )}
+            </div>
+          </div>
+        )}
+
+        {top && (
+          <div className="facts-panel relative overflow-hidden">
+            {top.still && (
+              <img
+                src={top.still}
+                alt=""
+                loading="lazy"
+                className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-25"
+              />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-[#121212] via-[#121212]/70 to-transparent" />
+            <div className="relative">
+              <p className="mb-3 inline-flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[.12em] text-[var(--gold-solid)]">
+                <Trophy className="h-4 w-4" strokeWidth={1.75} /> Épisode le mieux noté
+              </p>
+              <p className="text-[13px] text-muted-foreground">
+                S{top.season} · É{top.episode}
+              </p>
+              <p className="mt-0.5 line-clamp-2 text-[16px] font-semibold text-white">{top.title}</p>
+              {typeof top.rating === 'number' && (
+                <p className="mt-2 text-[22px] font-bold" style={GOLD_TEXT}>{top.rating.toFixed(1)}</p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {next && (
+          <div className="facts-panel">
+            <p className="mb-3 inline-flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[.12em] text-[var(--gold-solid)]">
+              <CalendarClock className="h-4 w-4" strokeWidth={1.75} /> Prochain épisode
+            </p>
+            <p className="text-[13px] text-muted-foreground">
+              S{next.season} · É{next.episode}
+              {next.airdate && ` · ${formatDate(next.airdate)}`}
+            </p>
+            <p className="mt-0.5 line-clamp-1 text-[16px] font-semibold text-white">{next.title}</p>
+            {next.overview && <p className="mt-1.5 line-clamp-3 text-[13px] text-white/70">{next.overview}</p>}
+          </div>
+        )}
+
+        {seasons.length > 1 && (
+          <div className="facts-panel md:col-span-2 xl:col-span-3">
+            <p className="mb-3 inline-flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[.12em] text-[var(--gold-solid)]">
+              <BarChart3 className="h-4 w-4" strokeWidth={1.75} /> Note par saison
+            </p>
+            <div className="flex h-[120px] items-end gap-2">
+              {seasons.map((s) => (
+                <div key={s.season} className="flex min-w-0 flex-1 flex-col items-center gap-1">
+                  <span className="text-[12px] font-semibold text-white">{s.rating.toFixed(1)}</span>
+                  <div
+                    className="w-full max-w-[44px] rounded-t-md transition-all duration-500"
+                    style={{
+                      height: `${Math.max(12, ((s.rating - 5) / 5) * 80)}px`,
+                      background:
+                        s.rating === best
+                          ? 'linear-gradient(180deg,#f0d28f,#b98c3e)'
+                          : 'rgba(255,255,255,.14)',
+                    }}
+                  />
+                  <span className="text-[11px] text-muted-foreground">S{s.season}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
 function BoxStat({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
@@ -183,4 +349,14 @@ function BoxStat({ label, value }: { label: string; value: string }) {
       <p className="truncate text-[15px] font-semibold text-white">{value}</p>
     </div>
   );
+}
+
+function yearOf(date: string): string {
+  return date.slice(0, 4);
+}
+
+function formatDate(date: string): string {
+  const d = new Date(date);
+  if (Number.isNaN(d.getTime())) return date;
+  return d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' });
 }
