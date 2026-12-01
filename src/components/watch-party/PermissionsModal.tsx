@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { X, Shield, Crown, UserMinus, AlertTriangle, Eye } from 'lucide-react';
+import { X, Shield, Crown, Eye, UserMinus, AlertTriangle } from 'lucide-react';
 import {
   RoomParticipant,
   ParticipantPermissions,
@@ -33,17 +33,22 @@ function ConfirmDialog({
   onCancel: () => void;
 }) {
   if (!isOpen) return null;
+
   return (
-    <div className="wp-perm-overlay top" onClick={onCancel}>
-      <div className="wp-perm-sheet sm" onClick={(e) => e.stopPropagation()}>
-        <span className="wp-perm-ico danger mx-auto mb-4 !h-14 !w-14">
-          <AlertTriangle className="h-6 w-6" />
+    <div className="wp-modal !z-[10000]" role="alertdialog" aria-modal="true" onClick={onCancel}>
+      <div className="wp-sheet glass text-center" onClick={(e) => e.stopPropagation()}>
+        <span className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-[rgba(229,35,31,0.14)]">
+          <AlertTriangle className="h-7 w-7 text-[#ff6b68]" />
         </span>
         <h3 className="mb-2 text-lg font-semibold">{title}</h3>
         <p className="mb-6 text-sm text-white/60">{message}</p>
         <div className="flex gap-3">
-          <button onClick={onCancel} className="wp-btn-ghost">Annuler</button>
-          <button onClick={onConfirm} className="wp-btn-danger">{confirmText}</button>
+          <button onClick={onCancel} className="glass-button flex-1 justify-center">
+            Annuler
+          </button>
+          <button onClick={onConfirm} className="wp-danger flex-1">
+            {confirmText}
+          </button>
         </div>
       </div>
     </div>
@@ -105,15 +110,15 @@ export default function PermissionsModal({
 
   return (
     <>
-      <div className="wp-perm-overlay" onClick={onClose}>
-        <div className="wp-perm-sheet" onClick={(e) => e.stopPropagation()}>
-          <div className="wp-perm-head">
-            <div className="flex items-center gap-3">
-              <span className="wp-perm-ico">
-                <Shield className="h-5 w-5" />
+      <div className="wp-modal" role="dialog" aria-modal="true" onClick={onClose}>
+        <div className="wp-sheet glass" onClick={(e) => e.stopPropagation()}>
+          <div className="mb-5 flex items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[rgba(210,174,109,0.14)]">
+                <Shield className="h-5 w-5 text-[#f0d28f]" />
               </span>
-              <div>
-                <h3 className="font-semibold">{participant.participant_name}</h3>
+              <div className="min-w-0">
+                <h3 className="truncate font-semibold">{participant.participant_name}</h3>
                 <span className="text-xs text-white/55">Gérer les permissions</span>
               </div>
             </div>
@@ -122,42 +127,38 @@ export default function PermissionsModal({
             </button>
           </div>
 
-          <div className="space-y-4 p-4">
-            <div>
-              <label className="mb-2 block text-sm font-medium text-white/80">Rôle</label>
-              <div className="grid grid-cols-2 gap-2">
-                <button onClick={() => setRole('admin')} className={`wp-perm-choice ${role === 'admin' ? 'on' : ''}`}>
-                  <Crown className="h-4 w-4" /> Admin
-                </button>
-                <button onClick={() => setRole('viewer')} className={`wp-perm-choice ${role === 'viewer' ? 'on' : ''}`}>
-                  <Eye className="h-4 w-4" /> Spectateur
-                </button>
-              </div>
-            </div>
-
-            {role === 'admin' && (
-              <div className="space-y-2">
-                <label className="block text-sm font-medium text-white/80">Permissions</label>
-                {PERMS.map(({ key, label }) => (
-                  <div
-                    key={key}
-                    role="switch"
-                    aria-checked={!!permissions[key]}
-                    tabIndex={0}
-                    className={`wp-perm-row ${permissions[key] ? 'on' : ''}`}
-                    onClick={() => togglePermission(key)}
-                    onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && togglePermission(key)}
-                  >
-                    <span>{label}</span>
-                    <span className="wp-switch" />
-                  </div>
-                ))}
-              </div>
-            )}
+          <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-white/45">Rôle</p>
+          <div className="mb-5 grid grid-cols-2 gap-2">
+            <button onClick={() => setRole('admin')} className={`wp-role ${role === 'admin' ? 'on' : ''}`}>
+              <Crown className="h-4 w-4" /> Admin
+            </button>
+            <button onClick={() => setRole('viewer')} className={`wp-role ${role === 'viewer' ? 'on' : ''}`}>
+              <Eye className="h-4 w-4" /> Spectateur
+            </button>
           </div>
 
-          <div className="wp-perm-foot">
-            <button onClick={() => setShowKickConfirm(true)} disabled={isLoading} className="wp-btn-danger">
+          {role === 'admin' && (
+            <>
+              <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-white/45">Permissions</p>
+              <div className="mb-5 flex flex-col gap-2">
+                {PERMS.map(({ key, label }) => (
+                  <button
+                    key={key}
+                    onClick={() => togglePermission(key)}
+                    className={`wp-perm-row ${permissions[key] ? 'on' : ''}`}
+                    role="switch"
+                    aria-checked={!!permissions[key]}
+                  >
+                    <span>{label}</span>
+                    <span className="wp-switch" aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+
+          <div className="flex gap-2">
+            <button onClick={() => setShowKickConfirm(true)} disabled={isLoading} className="wp-danger flex-1">
               <UserMinus className="h-4 w-4" /> Expulser
             </button>
             <button
