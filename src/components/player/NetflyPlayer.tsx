@@ -26,10 +26,11 @@ import '@/styles/player.css';
  * d'hebergeur, cascade automatique vers la source suivante en cas d'echec,
  * diagnostic clair, raccourcis Espace / fleches / M / F, reprise de lecture.
  *
- * Deux usages :
+ * Usages :
  *  - mode "overlay" : fenetre plein ecran (films, episodes, live) ;
  *  - mode "inline"  : integre dans un conteneur (Watch Party), avec un
- *    videoRef externe et des callbacks pour la synchronisation.
+ *    videoRef externe et des callbacks pour la synchronisation ;
+ *  - chrome={false} : moteur seul, sans barres (le parent dessine ses controles).
  *
  * Aucun octet de video ne passe par nos serveurs : le navigateur lit les flux
  * directement.
@@ -49,6 +50,7 @@ export interface NetflyPlayerProps {
   title: string;
   subtitle?: string;
   mode?: 'overlay' | 'inline';
+  chrome?: boolean;
   live?: boolean;
   logo?: string;
   badge?: ReactNode;
@@ -105,6 +107,7 @@ export default function NetflyPlayer({
   title,
   subtitle,
   mode = 'overlay',
+  chrome = true,
   live = false,
   logo,
   badge,
@@ -202,7 +205,7 @@ export default function NetflyPlayer({
     setLoading(true);
 
     const wasHttp = (current.url || '').startsWith('http://') && window.location.protocol === 'https:';
-    let timeout = window.setTimeout(() => {
+    const timeout = window.setTimeout(() => {
       nextSource({ title: 'La source ne répond pas', detail: 'Délai dépassé. Les autres sources ont aussi été essayées.' });
     }, 15000);
 
@@ -243,7 +246,10 @@ export default function NetflyPlayer({
     };
     const onPause = () => setPlaying(false);
     const onWaiting = () => setLoading(true);
-    const onCanPlay = () => setLoading(false);
+    const onCanPlay = () => {
+      window.clearTimeout(timeout);
+      setLoading(false);
+    };
     const onTime = () => {
       setTime(video.currentTime);
       try {
@@ -320,7 +326,6 @@ export default function NetflyPlayer({
 
     return () => {
       window.clearTimeout(timeout);
-      timeout = 0;
       video.removeEventListener('playing', onPlaying);
       video.removeEventListener('loadedmetadata', onLoaded);
       video.removeEventListener('durationchange', onLoaded);
@@ -344,16 +349,16 @@ export default function NetflyPlayer({
   // Volume / vitesse
   useEffect(() => {
     const v = videoRef.current;
-    if (!v) return;
+    if (!v || !chrome) return;
     v.muted = muted;
     v.volume = volume;
     localStorage.setItem('nf_vol', String(volume));
-  }, [muted, volume, videoRef]);
+  }, [muted, volume, videoRef, chrome]);
 
   useEffect(() => {
     const v = videoRef.current;
-    if (v) v.playbackRate = rate;
-  }, [rate, videoRef]);
+    if (v && chrome) v.playbackRate = rate;
+  }, [rate, videoRef, chrome]);
 
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
@@ -401,8 +406,9 @@ export default function NetflyPlayer({
     } catch { /* ignore */ }
   }, [videoRef]);
 
-  // Raccourcis clavier et plein ecran
+  // Raccourcis clavier et plein ecran (uniquement avec l'interface du Player)
   useEffect(() => {
+    if (!chrome) return;
     if (mode === 'overlay') document.body.style.overflow = 'hidden';
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -427,7 +433,7 @@ export default function NetflyPlayer({
       document.removeEventListener('fullscreenchange', onFs);
       if (idleRef.current) window.clearTimeout(idleRef.current);
     };
-  }, [mode, onClose, togglePlay, seekTo, toggleFs, poke, videoRef]);
+  }, [chrome, mode, onClose, togglePlay, seekTo, toggleFs, poke, videoRef]);
 
   const pct = duration > 0 ? (time / duration) * 100 : 0;
   const bufPct = duration > 0 ? (buffered / duration) * 100 : 0;
@@ -448,17 +454,46 @@ export default function NetflyPlayer({
     onSourceChange?.(i, usable[i]);
   };
 
+  const sourcesMenu = usable.length > 1 && (
+    <div className="relative">
+      <button
+        className={`np-btn ${menu === 'sources' ? 'np-on' : ''}`}
+        onClick={() => setMenu(menu === 'sources' ? null : 'sources')}
+        aria-label="Sources"
+      >
+        <Layers className="h-[18px] w-[18px]" />
+        <span className="hidden sm:inline">Sources · {usable.length}</span>
+      </button>
+      {menu === 'sources' && (
+        <div className={`np-menu ${isVideo ? '' : 'np-menu-down'}`}>
+          <div className="np-menu-head">Choisir une source</div>
+          {usable.map((s, i) => {
+            const k = detectKind(secureUrl(s.url), s.kind);
+            return (
+              <button key={`${s.url}-${i}`} className={`np-item ${i === index ? 'np-sel' : ''}`} onClick={() => pickSource(i)}>
+                <span className="min-w-0 flex-1 truncate">{s.label}</span>
+                {s.lang && <small>{s.lang}</small>}
+                <small>{k === 'iframe' ? 'Lecteur' : k.toUpperCase()}</small>
+                {i === index && <Check className="h-4 w-4" />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+
   const stage = (
     <div
       ref={rootRef}
       className={`np-root ${mode === 'inline' ? 'np-inline' : ''}`}
-      data-idle={hideUi ? 'true' : 'false'}
-      onMouseMove={poke}
-      onTouchStart={poke}
+      data-idle={chrome && hideUi ? 'true' : 'false'}
+      onMouseMove={chrome ? poke : undefined}
+      onTouchStart={chrome ? poke : undefined}
     >
-      <div className="np-stage" onDoubleClick={() => void toggleFs()}>
+      <div className="np-stage" onDoubleClick={chrome ? () => void toggleFs() : undefined}>
         {isVideo ? (
-          <video ref={videoRef} playsInline preload="auto" onClick={togglePlay} crossOrigin={undefined} />
+          <video ref={videoRef} playsInline preload="auto" onClick={chrome ? togglePlay : undefined} />
         ) : (
           src && (
             <iframe
@@ -484,7 +519,7 @@ export default function NetflyPlayer({
           </div>
         )}
 
-        {isVideo && !loading && !playing && !fail && !locked && (
+        {chrome && isVideo && !loading && !playing && !fail && !locked && (
           <div className="np-center">
             <button className="np-big" onClick={togglePlay} aria-label="Lecture">
               <Play className="h-8 w-8 fill-current" />
@@ -522,160 +557,140 @@ export default function NetflyPlayer({
           </div>
         )}
 
-        {!isVideo && !fail && !loading && !hideUi && (
+        {chrome && (
+          <div className="np-top">
+            {logo && <img src={logo} alt="" className="h-9 w-9 shrink-0 rounded-[10px] bg-[#121212] object-contain p-1" />}
+            <div className="min-w-0">
+              <div className="np-title truncate">{title}</div>
+              <div className="np-sub">
+                {live && (
+                  <span className="np-live">
+                    <i />Direct
+                  </span>
+                )}
+                {badge}
+                {subtitle && <span className="truncate">{subtitle}</span>}
+                {current && !live && (
+                  <span className="np-badge">
+                    {current.label}
+                    {current.lang ? ` · ${current.lang}` : ''}
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="np-spacer" />
+            {actions}
+            {/* Source iframe : ses propres controles sont en bas, on garde tout en haut. */}
+            {!isVideo && sourcesMenu}
+            {!isVideo && (
+              <button className="np-btn" onClick={() => void toggleFs()} aria-label="Plein écran">
+                {fs ? <Minimize className="h-5 w-5" /> : <Maximize className="h-5 w-5" />}
+              </button>
+            )}
+            {onWatchParty && (
+              <button className="np-btn" onClick={onWatchParty} title="Regarder ensemble">
+                <Users className="h-4 w-4" />
+                <span className="hidden sm:inline">Watch Party</span>
+              </button>
+            )}
+            {onClose && mode === 'overlay' && (
+              <button className="np-btn" onClick={onClose} aria-label="Fermer">
+                <X className="h-5 w-5" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {chrome && !isVideo && !fail && !loading && (
           <div className="np-note">
             Lecteur de l'hébergeur : ses propres contrôles s'appliquent. Pour la synchronisation, choisis une source HLS ou MP4.
           </div>
         )}
 
-        {/* Barre du haut */}
-        <div className="np-top">
-          {logo && <img src={logo} alt="" className="h-9 w-9 shrink-0 rounded-[10px] bg-[#121212] object-contain p-1" />}
-          <div className="min-w-0">
-            <div className="np-title truncate">{title}</div>
-            <div className="np-sub">
-              {live && (
-                <span className="np-live">
-                  <i />Direct
-                </span>
-              )}
-              {badge}
-              {subtitle && <span className="truncate">{subtitle}</span>}
-              {current && !live && (
-                <span className="np-badge">
-                  {current.label}
-                  {current.lang ? ` · ${current.lang}` : ''}
-                </span>
-              )}
-            </div>
-          </div>
-          <div className="np-spacer" />
-          {actions}
-          {onWatchParty && (
-            <button className="np-btn" onClick={onWatchParty} title="Regarder ensemble">
-              <Users className="h-4 w-4" />
-              <span className="hidden sm:inline">Watch Party</span>
-            </button>
-          )}
-          {onClose && mode === 'overlay' && (
-            <button className="np-btn" onClick={onClose} aria-label="Fermer">
-              <X className="h-5 w-5" />
-            </button>
-          )}
-        </div>
-
-        {/* Barre du bas */}
-        <div className="np-bottom">
-          {isVideo && !live && (
-            <div
-              className="np-seek"
-              onPointerDown={onSeekPointer}
-              role="slider"
-              aria-label="Progression"
-              aria-valuemin={0}
-              aria-valuemax={Math.round(duration)}
-              aria-valuenow={Math.round(time)}
-            >
-              <div className="np-seek-track">
-                <div className="np-seek-buffer" style={{ width: `${bufPct}%` }} />
-                <div className="np-seek-fill" style={{ width: `${pct}%` }} />
+        {chrome && isVideo && (
+          <div className="np-bottom">
+            {!live && (
+              <div
+                className="np-seek"
+                onPointerDown={onSeekPointer}
+                role="slider"
+                aria-label="Progression"
+                aria-valuemin={0}
+                aria-valuemax={Math.round(duration)}
+                aria-valuenow={Math.round(time)}
+              >
+                <div className="np-seek-track">
+                  <div className="np-seek-buffer" style={{ width: `${bufPct}%` }} />
+                  <div className="np-seek-fill" style={{ width: `${pct}%` }} />
+                </div>
+                <div className="np-seek-knob" style={{ left: `${pct}%` }} />
               </div>
-              <div className="np-seek-knob" style={{ left: `${pct}%` }} />
-            </div>
-          )}
-          <div className="np-row">
-            {isVideo && (
+            )}
+            <div className="np-row">
               <button className="np-btn" onClick={togglePlay} disabled={locked} aria-label={playing ? 'Pause' : 'Lecture'}>
                 {playing ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5" />}
               </button>
-            )}
-            {isVideo && !live && (
-              <>
-                <button className="np-btn" onClick={() => seekTo(time - 10)} disabled={locked} aria-label="Reculer de 10 secondes">
-                  <RotateCcw className="h-[18px] w-[18px]" />
-                </button>
-                <button className="np-btn" onClick={() => seekTo(time + 10)} disabled={locked} aria-label="Avancer de 10 secondes">
-                  <RotateCw className="h-[18px] w-[18px]" />
-                </button>
-              </>
-            )}
-            {isVideo && (
-              <>
-                <button className="np-btn" onClick={() => setMuted((m) => !m)} aria-label="Son">
-                  {muted || volume === 0 ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
-                </button>
-                <input
-                  className="np-vol"
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={muted ? 0 : volume}
-                  onChange={(e) => {
-                    setVolume(Number(e.target.value));
-                    setMuted(false);
-                  }}
-                  aria-label="Volume"
-                />
-              </>
-            )}
-            {isVideo && !live && <span className="np-time">{fmt(time)} / {fmt(duration)}</span>}
-            <div className="np-spacer" />
-
-            {isVideo && !live && (
-              <div className="relative">
-                <button className={`np-btn ${menu === 'rate' ? 'np-on' : ''}`} onClick={() => setMenu(menu === 'rate' ? null : 'rate')} aria-label="Vitesse">
-                  <Gauge className="h-[18px] w-[18px]" />
-                  <span className="hidden sm:inline">{rate}×</span>
-                </button>
-                {menu === 'rate' && (
-                  <div className="np-menu !w-40">
-                    <div className="np-menu-head">Vitesse</div>
-                    {RATES.map((r) => (
-                      <button key={r} className={`np-item ${r === rate ? 'np-sel' : ''}`} onClick={() => { setRate(r); setMenu(null); }}>
-                        {r}×{r === rate && <Check className="ml-auto h-4 w-4" />}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {usable.length > 1 && (
-              <div className="relative">
-                <button className={`np-btn ${menu === 'sources' ? 'np-on' : ''}`} onClick={() => setMenu(menu === 'sources' ? null : 'sources')} aria-label="Sources">
-                  <Layers className="h-[18px] w-[18px]" />
-                  <span className="hidden sm:inline">Sources · {usable.length}</span>
-                </button>
-                {menu === 'sources' && (
-                  <div className="np-menu">
-                    <div className="np-menu-head">Choisir une source</div>
-                    {usable.map((s, i) => {
-                      const k = detectKind(secureUrl(s.url), s.kind);
-                      return (
-                        <button key={`${s.url}-${i}`} className={`np-item ${i === index ? 'np-sel' : ''}`} onClick={() => pickSource(i)}>
-                          <span className="min-w-0 flex-1 truncate">{s.label}</span>
-                          {s.lang && <small>{s.lang}</small>}
-                          <small>{k === 'iframe' ? 'Lecteur' : k.toUpperCase()}</small>
-                          {i === index && <Check className="h-4 w-4" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {isVideo && 'pictureInPictureEnabled' in document && (
-              <button className="np-btn hidden sm:inline-flex" onClick={() => void togglePip()} aria-label="Image dans l'image">
-                <PictureInPicture2 className="h-[18px] w-[18px]" />
+              {!live && (
+                <>
+                  <button className="np-btn" onClick={() => seekTo(time - 10)} disabled={locked} aria-label="Reculer de 10 secondes">
+                    <RotateCcw className="h-[18px] w-[18px]" />
+                  </button>
+                  <button className="np-btn" onClick={() => seekTo(time + 10)} disabled={locked} aria-label="Avancer de 10 secondes">
+                    <RotateCw className="h-[18px] w-[18px]" />
+                  </button>
+                </>
+              )}
+              <button className="np-btn" onClick={() => setMuted((m) => !m)} aria-label="Son">
+                {muted || volume === 0 ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
               </button>
-            )}
-            <button className="np-btn" onClick={() => void toggleFs()} aria-label="Plein écran">
-              {fs ? <Minimize className="h-5 w-5" /> : <Maximize className="h-5 w-5" />}
-            </button>
+              <input
+                className="np-vol"
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={muted ? 0 : volume}
+                onChange={(e) => {
+                  setVolume(Number(e.target.value));
+                  setMuted(false);
+                }}
+                aria-label="Volume"
+              />
+              {!live && <span className="np-time">{fmt(time)} / {fmt(duration)}</span>}
+              <div className="np-spacer" />
+
+              {!live && (
+                <div className="relative">
+                  <button className={`np-btn ${menu === 'rate' ? 'np-on' : ''}`} onClick={() => setMenu(menu === 'rate' ? null : 'rate')} aria-label="Vitesse">
+                    <Gauge className="h-[18px] w-[18px]" />
+                    <span className="hidden sm:inline">{rate}×</span>
+                  </button>
+                  {menu === 'rate' && (
+                    <div className="np-menu !w-40">
+                      <div className="np-menu-head">Vitesse</div>
+                      {RATES.map((r) => (
+                        <button key={r} className={`np-item ${r === rate ? 'np-sel' : ''}`} onClick={() => { setRate(r); setMenu(null); }}>
+                          {r}×{r === rate && <Check className="ml-auto h-4 w-4" />}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {sourcesMenu}
+
+              {'pictureInPictureEnabled' in document && (
+                <button className="np-btn hidden sm:inline-flex" onClick={() => void togglePip()} aria-label="Image dans l'image">
+                  <PictureInPicture2 className="h-[18px] w-[18px]" />
+                </button>
+              )}
+              <button className="np-btn" onClick={() => void toggleFs()} aria-label="Plein écran">
+                {fs ? <Minimize className="h-5 w-5" /> : <Maximize className="h-5 w-5" />}
+              </button>
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );
