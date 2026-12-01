@@ -1,0 +1,525 @@
+/**
+ * Netfly Player — styles scopes (prefixe .np-).
+ *
+ * Valeurs reprises telles quelles du Player autonome (Player-netfly/public/index.html) :
+ * fond #070707, carte #121212, trait rgba(255,255,255,.09), or #d2ae6d / #f0d28f,
+ * degrade or 135deg, vert direct #2fc26b, rouge #e5231f, police Outfit.
+ *
+ * Aucune regle globale : tout est prefixe .np- pour ne jamais entrer en conflit
+ * avec le reste de la PWA. Le composant est utilisable en plein ecran (overlay)
+ * comme en inline (Watch Party).
+ */
+
+.np-root {
+  --np-bg: #070707;
+  --np-card: #121212;
+  --np-line: rgba(255, 255, 255, 0.09);
+  --np-gold: #d2ae6d;
+  --np-gold2: #f0d28f;
+  --np-grad: linear-gradient(135deg, #8f6b2a, #f0d28f 45%, #b98c3e 70%, #e6c47e);
+  --np-red: #e5231f;
+  --np-green: #2fc26b;
+  --np-mut: #9a9a9a;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: #000;
+  color: #fff;
+  font-family: Outfit, system-ui, sans-serif;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+/* Overlay plein ecran (films, series, live) */
+.np-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(0px, 2vw, 24px);
+  background: rgba(0, 0, 0, 0.92);
+  animation: np-fade 0.22s ease;
+}
+
+.np-shell {
+  position: relative;
+  width: 100%;
+  max-width: 1280px;
+  border-radius: 22px;
+  overflow: hidden;
+  border: 1px solid var(--np-line);
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.6);
+  animation: np-pop 0.26s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.np-shell.np-fs {
+  max-width: none;
+  width: 100dvw;
+  height: 100dvh;
+  border: 0;
+  border-radius: 0;
+}
+
+.np-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+}
+
+.np-shell.np-fs .np-stage,
+.np-root.np-inline .np-stage {
+  aspect-ratio: auto;
+  height: 100%;
+}
+
+.np-root.np-inline {
+  height: 100%;
+}
+
+.np-stage video,
+.np-stage iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #000;
+  object-fit: contain;
+}
+
+/* Masquage des controles apres inactivite */
+.np-root[data-idle='true'] .np-top,
+.np-root[data-idle='true'] .np-bottom {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.np-root[data-idle='true'] .np-stage {
+  cursor: none;
+}
+
+/* Barre du haut */
+.np-top {
+  position: absolute;
+  inset: 0 0 auto 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 14px 36px;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.85), transparent);
+  transition: opacity 0.28s ease;
+  padding-top: max(14px, env(safe-area-inset-top));
+}
+
+.np-title {
+  font-size: clamp(14px, 1vw + 10px, 18px);
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.np-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--np-mut);
+  margin-top: 2px;
+}
+
+.np-spacer {
+  flex: 1;
+}
+
+/* Barre du bas */
+.np-bottom {
+  position: absolute;
+  inset: auto 0 0 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 36px 14px 14px;
+  background: linear-gradient(0deg, rgba(0, 0, 0, 0.88), transparent);
+  transition: opacity 0.28s ease;
+  padding-bottom: max(14px, env(safe-area-inset-bottom));
+}
+
+.np-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Barre de progression */
+.np-seek {
+  position: relative;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.np-seek-track {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  overflow: hidden;
+  transition: height 0.18s ease;
+}
+
+.np-seek:hover .np-seek-track {
+  height: 6px;
+}
+
+.np-seek-buffer {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.np-seek-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--np-grad);
+}
+
+.np-seek-knob {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  border-radius: 50%;
+  background: var(--np-gold2);
+  transform: translateY(-50%) scale(0);
+  transition: transform 0.18s ease;
+  box-shadow: 0 0 10px rgba(240, 210, 143, 0.6);
+}
+
+.np-seek:hover .np-seek-knob {
+  transform: translateY(-50%) scale(1);
+}
+
+.np-time {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.8);
+  white-space: nowrap;
+}
+
+/* Boutons : glass leger, compatible lecture video (petites surfaces) */
+.np-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 40px;
+  min-width: 40px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(22, 22, 22, 0.52);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  backdrop-filter: blur(16px) saturate(160%);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.12s ease;
+}
+
+.np-btn:hover {
+  background: rgba(42, 42, 42, 0.62);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.np-btn:active {
+  transform: scale(0.94);
+}
+
+.np-btn:focus-visible {
+  outline: 2px solid var(--np-gold2);
+  outline-offset: 2px;
+}
+
+.np-btn.np-on {
+  background: rgba(210, 174, 109, 0.18);
+  border-color: rgba(210, 174, 109, 0.55);
+  color: var(--np-gold2);
+}
+
+.np-btn.np-primary {
+  background: var(--np-grad);
+  border-color: transparent;
+  color: #141414;
+  font-weight: 600;
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .np-btn {
+    background: rgba(18, 18, 18, 0.92);
+  }
+}
+
+.np-vol {
+  width: 90px;
+  accent-color: var(--np-gold);
+}
+
+/* Pastille direct */
+.np-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(229, 35, 31, 0.16);
+  border: 1px solid rgba(229, 35, 31, 0.45);
+  color: #ff6b68;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.np-live i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--np-red);
+  box-shadow: 0 0 8px var(--np-red);
+  animation: np-pulse 1.6s infinite;
+}
+
+.np-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--np-line);
+  background: rgba(255, 255, 255, 0.05);
+  font-size: 10px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.75);
+}
+
+/* Menu des sources */
+.np-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 20;
+  width: min(300px, 78vw);
+  max-height: 46vh;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 18px;
+  border: 1px solid var(--np-line);
+  background: rgba(14, 14, 14, 0.94);
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
+  backdrop-filter: blur(22px) saturate(170%);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6);
+  animation: np-pop 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.np-menu-head {
+  padding: 8px 10px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--np-mut);
+}
+
+.np-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.np-item:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #fff;
+}
+
+.np-item.np-sel {
+  background: rgba(210, 174, 109, 0.16);
+  color: var(--np-gold2);
+}
+
+.np-item small {
+  color: var(--np-mut);
+  font-size: 11px;
+}
+
+/* Etats centraux */
+.np-center {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  gap: 12px;
+  text-align: center;
+  padding: 20px;
+  pointer-events: none;
+}
+
+.np-center > * {
+  pointer-events: auto;
+}
+
+.np-spin {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.14);
+  border-top-color: var(--np-gold);
+  animation: np-spin 0.85s linear infinite;
+}
+
+.np-big {
+  width: 76px;
+  height: 76px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(16, 16, 16, 0.55);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  color: #fff;
+  cursor: pointer;
+  transition: transform 0.18s ease, background 0.18s ease;
+}
+
+.np-big:hover {
+  transform: scale(1.06);
+  background: rgba(210, 174, 109, 0.22);
+}
+
+.np-fail {
+  max-width: 460px;
+  padding: 22px;
+  border-radius: 20px;
+  border: 1px solid var(--np-line);
+  background: rgba(14, 14, 14, 0.9);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+}
+
+.np-fail h3 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--np-gold2);
+}
+
+.np-fail p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.np-fail-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  margin-top: 16px;
+}
+
+/* Bandeau d'information (source iframe non controlable, par ex.) */
+.np-note {
+  position: absolute;
+  left: 50%;
+  bottom: 96px;
+  z-index: 7;
+  transform: translateX(-50%);
+  max-width: min(560px, 92%);
+  padding: 9px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--np-line);
+  background: rgba(14, 14, 14, 0.9);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.78);
+  text-align: center;
+  animation: np-fade 0.25s ease;
+}
+
+@keyframes np-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes np-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@keyframes np-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes np-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .np-shell,
+  .np-menu,
+  .np-note {
+    animation: none;
+  }
+  .np-big:hover {
+    transform: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .np-vol {
+    display: none;
+  }
+  .np-btn {
+    height: 38px;
+    min-width: 38px;
+  }
+}
