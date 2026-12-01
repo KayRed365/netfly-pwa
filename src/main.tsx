@@ -2,6 +2,7 @@ import { createRoot } from "react-dom/client";
 import App from "./App.tsx";
 import "./index.css";
 import "./styles/legacy.css";
+import "./styles/refine.css";
 import "@/lib/security"; // Initialize security defenses
 import { armImmersive } from "@/lib/pwa";
 
