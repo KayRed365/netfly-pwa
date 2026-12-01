@@ -2,11 +2,12 @@ import { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, Check, Download as DownloadIcon, Share } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
+import '@/styles/download.css';
 
 /**
- * Page /download : les trois facons d'installer Netfly.
- * L'appareil de l'utilisateur est detecte et place en premier, avec l'etiquette
- * "Pour toi". Icones SVG dessinees aux couleurs du theme (or Netfly).
+ * Page /download : les trois façons d'installer Netfly.
+ * L'appareil de l'utilisateur est détecté et placé en premier, avec l'étiquette
+ * « Pour toi ». Icônes SVG dessinées aux couleurs du thème (or Netfly).
  */
 
 const APK_URL = (import.meta.env.VITE_APK_URL as string | undefined) || '';
@@ -16,16 +17,16 @@ type Platform = 'apple' | 'windows' | 'android';
 
 function detect(): Platform {
   const ua = navigator.userAgent || '';
-  const touchMac = /Macintosh/.test(ua) && navigator.maxTouchPoints > 1; // iPad moderne
-  if (/iPhone|iPad|iPod/i.test(ua) || touchMac || /Mac OS X/i.test(ua)) return 'apple';
+  const touchMac = /Macintosh/.test(ua) && navigator.maxTouchPoints > 1; // iPad récent
   if (/Android/i.test(ua)) return 'android';
+  if (/iPhone|iPad|iPod/i.test(ua) || touchMac || /Mac OS X/i.test(ua)) return 'apple';
   return 'windows';
 }
 
 function AppleMark({ className = '' }: { className?: string }) {
   return (
     <svg viewBox="0 0 24 24" className={className} fill="currentColor" aria-hidden="true">
-      <path d="M16.37 12.78c.02 2.5 2.19 3.33 2.21 3.34-.02.06-.35 1.2-1.15 2.37-.69 1.02-1.41 2.03-2.55 2.05-1.11.02-1.47-.66-2.75-.66-1.28 0-1.68.64-2.73.68-1.09.04-1.93-1.1-2.63-2.11-1.43-2.07-2.53-5.85-1.06-8.4.73-1.27 2.04-2.07 3.46-2.09 1.08-.02 2.09.72 2.75.72.66 0 1.89-.89 3.19-.76.54.02 2.07.22 3.05 1.65-.08.05-1.82 1.07-1.79 3.21zM14.3 4.9c.58-.71.98-1.7.87-2.69-.84.04-1.86.56-2.47 1.27-.54.62-1.01 1.63-.88 2.6.94.07 1.9-.47 2.48-1.18z" />
+      <path d="M16.37 12.78c.02 2.5 2.19 3.33 2.21 3.34-.02.06-.35 1.2-1.15 2.37-.69 1.02-1.41 2.03-2.55 2.05-1.11.02-1.47-.66-2.75-.66-1.28 0-1.68.64-2.73.68-1.09.04-1.930-1.1-2.63-2.11-1.43-2.07-2.53-5.85-1.06-8.4.73-1.27 2.04-2.07 3.46-2.09 1.08-.02 2.09.72 2.75.72.66 0 1.89-.89 3.19-.76.54.02 2.07.22 3.050 1.65-.08.05-1.82 1.07-1.79 3.21zM14.3 4.9c.58-.71.98-1.7.87-2.69-.84.04-1.86.56-2.47 1.27-.54.62-1.01 1.63-.88 2.6.94.07 1.9-.47 2.48-1.18z" />
     </svg>
   );
 }
@@ -57,41 +58,43 @@ interface Card {
   steps?: string[];
 }
 
+const CARDS: Card[] = [
+  {
+    id: 'apple',
+    name: 'iPhone, iPad et Mac',
+    sub: 'Application web, installée depuis Safari',
+    perks: ['Aucun store nécessaire', "Icône sur l’écran d’accueil", 'Plein écran immersif'],
+    icon: AppleMark,
+    url: '',
+    cta: 'Installer depuis Safari',
+    steps: ['Ouvrez Netfly dans Safari', 'Touchez le bouton Partager', 'Choisissez « Sur l’écran d’accueil »'],
+  },
+  {
+    id: 'windows',
+    name: 'Windows',
+    sub: 'Application de bureau (.exe)',
+    perks: ['Jusqu’à la 4K', 'Plus de titres disponibles', 'Vrai plein écran'],
+    icon: WindowsMark,
+    url: EXE_URL,
+    cta: 'Télécharger pour Windows',
+  },
+  {
+    id: 'android',
+    name: 'Android et Android TV',
+    sub: 'Application mobile et TV (.apk)',
+    perks: ['Jusqu’à la 4K', 'VF, VOSTFR et sous-titres', 'Compatible TV et box'],
+    icon: AndroidMark,
+    url: APK_URL,
+    cta: 'Télécharger l’APK',
+  },
+];
+
 export default function Download() {
   const mine = useMemo(detect, []);
-
-  const cards: Card[] = [
-    {
-      id: 'apple',
-      name: 'iPhone, iPad et Mac',
-      sub: 'Application web, installee depuis Safari',
-      perks: ['Aucune installation depuis un store', 'Icone sur l&apos;ecran d&apos;accueil', 'Plein ecran immersif'],
-      icon: AppleMark,
-      url: '',
-      cta: 'Installer depuis Safari',
-      steps: ['Ouvrez Netfly dans Safari', 'Touchez le bouton Partager', 'Choisissez "Sur l\u2019ecran d\u2019accueil"'],
-    },
-    {
-      id: 'windows',
-      name: 'Windows',
-      sub: 'Application de bureau (.exe)',
-      perks: ['Jusqu&apos;a la 4K', 'Plus de sources disponibles', 'Vrai plein ecran'],
-      icon: WindowsMark,
-      url: EXE_URL,
-      cta: 'Telecharger pour Windows',
-    },
-    {
-      id: 'android',
-      name: 'Android et Android TV',
-      sub: 'Application mobile et TV (.apk)',
-      perks: ['Jusqu&apos;a la 4K', 'Pistes VF et sous-titres', 'Compatible TV et box'],
-      icon: AndroidMark,
-      url: APK_URL,
-      cta: 'Telecharger l&apos;APK',
-    },
-  ];
-
-  const ordered = [...cards].sort((a, b) => (a.id === mine ? -1 : b.id === mine ? 1 : 0));
+  const ordered = useMemo(
+    () => [...CARDS].sort((a, b) => (a.id === mine ? -1 : b.id === mine ? 1 : 0)),
+    [mine]
+  );
 
   return (
     <div className="min-h-screen bg-background">
@@ -109,7 +112,7 @@ export default function Download() {
             Netfly, <span className="text-gold-gradient">partout.</span>
           </h1>
           <p className="mx-auto mt-3 max-w-lg text-[var(--fs-body)] text-white/65 animate-fade-in-up stagger-1">
-            Choisissez votre appareil. L&apos;experience reste la meme, en plus grand.
+            Choisissez votre appareil. La même expérience, en plus grand.
           </p>
         </div>
 
@@ -135,7 +138,7 @@ export default function Download() {
                   {card.perks.map((p) => (
                     <li key={p}>
                       <Check className="h-3.5 w-3.5 text-[var(--gold-bright)]" />
-                      <span dangerouslySetInnerHTML={{ __html: p }} />
+                      <span>{p}</span>
                     </li>
                   ))}
                 </ul>
@@ -153,11 +156,11 @@ export default function Download() {
                 ) : card.url ? (
                   <a href={card.url} className="glass-button-primary mt-5 w-full justify-center" target="_blank" rel="noopener noreferrer">
                     <DownloadIcon className="h-4 w-4" />
-                    <span dangerouslySetInnerHTML={{ __html: card.cta }} />
+                    <span>{card.cta}</span>
                   </a>
                 ) : (
                   <span className="glass-button mt-5 w-full justify-center opacity-60" aria-disabled="true">
-                    Bientot disponible
+                    Bientôt disponible
                   </span>
                 )}
               </div>
@@ -166,7 +169,7 @@ export default function Download() {
         </div>
 
         <p className="mx-auto mt-8 max-w-xl text-center text-[11px] text-white/40">
-          Qualite maximale selon les titres disponibles. Les applications Windows et Android sont en cours de preparation.
+          Qualité maximale selon les titres disponibles. Les applications Windows et Android sont en cours de préparation.
         </p>
       </div>
     </div>
