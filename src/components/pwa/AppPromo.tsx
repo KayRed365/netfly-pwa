@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Check, MonitorDown, Smartphone, X } from 'lucide-react';
+import { Languages, Library, Maximize2, MonitorDown, Smartphone, Sparkles, X } from 'lucide-react';
 import { isInstalledApp } from '@/lib/pwa';
 import '@/styles/player-bridge.css';
 
 /**
  * Popup affichée à chaque chargement de la PWA (tant que l'utilisateur n'a pas
- * coché « Ne plus afficher ») : la lecture haute définition et les torrents
- * sont réservés aux applications Netfly (APK / Windows).
+ * coché « Ne plus afficher »). Présente les applications Netfly (Android / Windows).
  * Jamais affichée dans l'app native.
  */
 const KEY = 'nf_app_promo_off';
@@ -17,6 +16,13 @@ function isNativeShell() {
   const ua = navigator.userAgent;
   return /NetflyApp/i.test(ua) || document.referrer.startsWith('android-app://') || !!(window as unknown as { __TAURI__?: unknown }).__TAURI__;
 }
+
+const PERKS = [
+  { icon: Sparkles, title: "Jusqu'à la 4K", text: 'Une image nette et lumineuse, en Full HD comme en Ultra HD.' },
+  { icon: Library, title: 'Plus de titres', text: 'Un choix de sources plus large, directement dans l’app.' },
+  { icon: Maximize2, title: 'Vraiment plein écran', text: 'Une expérience immersive, sans barre ni raccourci clavier.' },
+  { icon: Languages, title: 'Votre langue', text: 'VF, VOSTFR et sous-titres, réglés en un geste.' },
+];
 
 export default function AppPromo() {
   const [open, setOpen] = useState(false);
@@ -44,21 +50,20 @@ export default function AppPromo() {
 
   if (!open) return null;
 
-  const perks = [
-    'Lecture haute résolution, de la 1080p à la 4K la plupart du temps',
-    'Sources torrent intégrées, sans outil externe',
-    'Plein écran natif, sans F11',
-    'Pistes audio VF et sous-titres synchronisés',
-  ];
-
   return (
     <div className="ap-backdrop" onClick={close}>
       <div className="ap-card glass" onClick={(e) => e.stopPropagation()} role="dialog" aria-labelledby="ap-title">
         <button className="glass-icon ap-close" onClick={close} aria-label="Fermer"><X className="h-4 w-4" /></button>
-        <span className="ap-badge">NETFLY APP</span>
-        <h2 id="ap-title" className="ap-title">Passe à la <span className="ap-gold">haute définition</span></h2>
-        <ul className="ap-list">
-          {perks.map((p) => <li key={p}><Check className="h-4 w-4" />{p}</li>)}
+        <span className="ap-badge">APPLICATION NETFLY</span>
+        <h2 id="ap-title" className="ap-title">Netfly, <span className="ap-gold">version cinéma</span>.</h2>
+        <p className="ap-sub">L’application pour Android et Windows, pensée pour le grand écran.</p>
+        <ul className="ap-perks">
+          {PERKS.map(({ icon: Icon, title, text }) => (
+            <li key={title}>
+              <span className="ap-ico"><Icon className="h-4 w-4" strokeWidth={1.8} /></span>
+              <span><b>{title}</b><small>{text}</small></span>
+            </li>
+          ))}
         </ul>
         <div className="ap-actions">
           {APK_URL
@@ -70,8 +75,9 @@ export default function AppPromo() {
         </div>
         <label className="ap-check">
           <input type="checkbox" checked={never} onChange={(e) => setNever(e.target.checked)} />
-          Ne plus afficher ce message
+          Ne plus afficher
         </label>
+        <p className="ap-foot">Qualité maximale selon les titres disponibles.</p>
       </div>
     </div>
   );

@@ -1,9 +1,10 @@
-import { useState, type CSSProperties } from 'react';
+import { useState, type CSSProperties, type MouseEvent } from 'react';
 import {
   Award, Quote, Sparkles, Clapperboard, ChevronDown,
   Tv, CalendarClock, Trophy, BarChart3, Radio,
 } from 'lucide-react';
 import TitleCard from '@/components/ui/title-card';
+import type { LightboxSource } from '@/components/ui/lightbox';
 import { normalizeSimilar, type TitleExtra, type SeriesInfo } from '@/lib/catalog-extra';
 
 const GOLD_TEXT: CSSProperties = {
@@ -77,12 +78,14 @@ export function TitleTagline({ extra }: { extra: TitleExtra | null }) {
   return <p className="tagline animate-fade-in">« {line} »</p>;
 }
 
+type OpenImage = (items: LightboxSource[], index: number, event: MouseEvent<HTMLElement>) => void;
+
 /**
  * Sections du bas de fiche, communes aux films et aux series :
  * createurs, repliques, anecdotes, coulisses, similaires, mots-cles.
  * Le box-office et le panneau serie sont rendus plus haut (blocs de parite).
  */
-export function TitleExtrasSections({ extra }: { extra: TitleExtra | null }) {
+export function TitleExtrasSections({ extra, onOpenImage }: { extra: TitleExtra | null; onOpenImage?: OpenImage }) {
   const [triviaOpen, setTriviaOpen] = useState(false);
   if (!extra) return null;
 
@@ -90,6 +93,9 @@ export function TitleExtrasSections({ extra }: { extra: TitleExtra | null }) {
   const quotes = extra.quotes || [];
   const specs = extra.specs;
   const creators = extra.creators || [];
+  const creatorGallery: LightboxSource[] = creators
+    .filter((p) => !!p.photo)
+    .map((p) => ({ src: p.photo as string, caption: p.role ? `${p.name} · ${p.role}` : p.name }));
   const similar = normalizeSimilar(extra.similar);
   const visibleTrivia = triviaOpen ? trivia : trivia.slice(0, 2);
 
@@ -106,22 +112,31 @@ export function TitleExtrasSections({ extra }: { extra: TitleExtra | null }) {
           <div className="row-head">
             <h2 className="row-title">Création</h2>
           </div>
-          <div className="row py-1">
-            {creators.map((person) => (
-              <div key={person.name + person.role} className="flex w-[96px] shrink-0 flex-col items-center text-center">
-                <div className="h-[72px] w-[72px] overflow-hidden rounded-full border border-white/10 bg-[#121212]">
-                  {person.photo ? (
-                    <img src={person.photo} alt={person.name} loading="lazy" className="h-full w-full object-cover" />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center text-lg font-semibold text-[var(--gold-solid)]">
-                      {person.name.slice(0, 1)}
-                    </div>
-                  )}
+          <div className="row py-2" style={{ ['--n' as string]: 'auto' }}>
+            {creators.map((person) => {
+              const photoIndex = person.photo ? creatorGallery.findIndex((p) => p.src === person.photo) : -1;
+              return (
+                <div key={person.name + person.role} className="!flex-[0_0_clamp(76px,7vw,108px)] text-center">
+                  <button
+                    type="button"
+                    disabled={!person.photo || !onOpenImage}
+                    onClick={(e) => person.photo && onOpenImage && onOpenImage(creatorGallery, photoIndex, e)}
+                    className="mx-auto mb-2 block aspect-square w-full overflow-hidden rounded-full border border-white/10 bg-[#121212] transition-transform duration-300 hover:scale-105 hover:border-[rgba(210,174,109,.5)]"
+                    aria-label={person.photo ? `Agrandir la photo de ${person.name}` : person.name}
+                  >
+                    {person.photo ? (
+                      <img src={person.photo} alt="" loading="lazy" className="h-full w-full object-cover" />
+                    ) : (
+                      <span className="flex h-full w-full items-center justify-center text-lg font-semibold text-[var(--gold-solid)]">
+                        {person.name.slice(0, 1)}
+                      </span>
+                    )}
+                  </button>
+                  <p className="line-clamp-1 text-[11px] font-semibold">{person.name}</p>
+                  {person.role && <p className="line-clamp-1 text-[10px] text-muted-foreground">{person.role}</p>}
                 </div>
-                <p className="mt-2 line-clamp-2 text-[13px] font-medium text-white">{person.name}</p>
-                <p className="line-clamp-1 text-[12px] text-muted-foreground">{person.role}</p>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}
