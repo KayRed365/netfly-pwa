@@ -3,12 +3,13 @@ import { Radio, Search, ChevronDown, Globe } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import ChannelCard, { CountryFlag } from '@/components/ui/channel-card';
 import { ChannelCardSkeleton } from '@/components/ui/custom-skeleton';
-import PlayerModal from '@/components/ui/player-modal';
+import LivePlayer from '@/components/live/LivePlayer';
 import CreateRoomModal from '@/components/watch-party/CreateRoomModal';
 import WatchPartyPlayer from '@/components/watch-party/WatchPartyPlayer';
 import { type Channel, type LiveChannels } from '@/lib/api';
 import { loadChannels, flattenChannels, countryOf } from '@/lib/channels';
 import { WatchRoom } from '@/lib/watch-party';
+import '@/styles/live.css';
 
 const PAGE = 60;
 
@@ -47,7 +48,6 @@ export default function LiveTV() {
     fetchChannels();
   }, [fetchChannels]);
 
-  // Categories presentes dans le catalogue
   const categories = useMemo(() => {
     const counts = new Map<string, number>();
     channels.forEach((c) => {
@@ -57,7 +57,7 @@ export default function LiveTV() {
     return ['all', ...Array.from(counts.keys()).sort((a, b) => a.localeCompare(b, 'fr'))];
   }, [channels]);
 
-  // Pays presents, tries par nombre de chaines (comme la .fbar du Player)
+  // Pays présents, triés par nombre de chaînes (comme la .fbar du Player)
   const countries = useMemo(() => {
     const counts = new Map<string, number>();
     channels.forEach((c) => {
@@ -69,7 +69,6 @@ export default function LiveTV() {
     return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
   }, [channels, category]);
 
-  // Filtre combine : categorie + pays + recherche
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase();
     return channels.filter((c) => {
@@ -84,7 +83,6 @@ export default function LiveTV() {
     setVisibleCount(PAGE);
   }, [category, country, query]);
 
-  // Rendu progressif : on ne monte que ce qui est visible + une marge.
   useEffect(() => {
     const node = sentinelRef.current;
     if (!node) return;
@@ -104,6 +102,7 @@ export default function LiveTV() {
 
   const handleWatchPartyCreated = (room: WatchRoom) => {
     setShowWatchPartyModal(false);
+    setSelectedChannel(null);
     setActiveWatchRoom(room);
   };
 
@@ -119,7 +118,7 @@ export default function LiveTV() {
               TV en direct
             </h1>
             <p className="mt-1 text-[var(--fs-meta)] text-muted-foreground">
-              {filtered.length} chaine{filtered.length > 1 ? 's' : ''}
+              {filtered.length} chaîne{filtered.length > 1 ? 's' : ''}
               {country !== 'all' ? ' dans ce pays' : ''}
               {category !== 'all' ? ` · ${category}` : ''}
             </p>
@@ -133,14 +132,13 @@ export default function LiveTV() {
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Rechercher une chaine..."
-              aria-label="Rechercher une chaine"
+              placeholder="Rechercher une chaîne…"
+              aria-label="Rechercher une chaîne"
               className="glass h-11 w-full rounded-full pl-11 pr-4 text-[var(--fs-body)] outline-none placeholder:text-white/35 focus:border-[rgba(210,174,109,.45)]"
             />
           </div>
         </header>
 
-        {/* Barre de drapeaux : systeme .fbar / .fb / .fb.on du Netfly Player */}
         {countries.length > 0 && (
           <section className="glass mb-4 rounded-[18px] p-2.5">
             <div className="mb-1.5 flex items-center justify-between px-1.5">
@@ -153,7 +151,7 @@ export default function LiveTV() {
                   onClick={() => setFlagsOpen((v) => !v)}
                   className="flex items-center gap-1 rounded-full border border-white/10 bg-white/[.04] px-2.5 py-1 text-[11px] text-white/70 transition-colors hover:text-white"
                 >
-                  {flagsOpen ? 'Reduire' : `Tout afficher (${countries.length})`}
+                  {flagsOpen ? 'Réduire' : `Tout afficher (${countries.length})`}
                   <ChevronDown
                     className={`h-3 w-3 transition-transform duration-300 ${flagsOpen ? 'rotate-180' : ''}`}
                   />
@@ -179,7 +177,7 @@ export default function LiveTV() {
                   onClick={() => setCountry((c) => (c === code ? 'all' : code))}
                   className={`flag-pill ${country === code ? 'on' : ''}`}
                   aria-pressed={country === code}
-                  title={`${code} · ${count} chaines`}
+                  title={`${code} · ${count} chaînes`}
                 >
                   <CountryFlag code={code} size="md" />
                   <span className="flag-pill-label">
@@ -191,11 +189,7 @@ export default function LiveTV() {
           </section>
         )}
 
-        {/* Categories */}
-        <div
-          className="mb-6 flex gap-2 overflow-x-auto pb-1"
-          style={{ scrollbarWidth: 'none' }}
-        >
+        <div className="mb-6 flex gap-2 overflow-x-auto pb-1" style={{ scrollbarWidth: 'none' }}>
           {categories.map((c) => (
             <button
               key={c}
@@ -209,22 +203,22 @@ export default function LiveTV() {
 
         {isLoading ? (
           <div className="grid-channels">
-            {Array.from({ length: 18 }).map((_, i) => (
+            {Array.from({ length: 24 }).map((_, i) => (
               <ChannelCardSkeleton key={i} />
             ))}
           </div>
         ) : hasError ? (
           <div className="glass mx-auto max-w-md rounded-[22px] p-8 text-center">
             <p className="text-[var(--fs-body)] text-muted-foreground">
-              Impossible de charger les chaines pour le moment.
+              Impossible de charger les chaînes pour le moment.
             </p>
             <button onClick={fetchChannels} className="glass-button mt-4 !justify-center">
-              Reessayer
+              Réessayer
             </button>
           </div>
         ) : filtered.length === 0 ? (
           <p className="py-16 text-center text-[var(--fs-body)] text-muted-foreground">
-            Aucune chaine ne correspond a ce filtre.
+            Aucune chaîne ne correspond à ce filtre.
           </p>
         ) : (
           <>
@@ -242,18 +236,10 @@ export default function LiveTV() {
         )}
       </main>
 
-      {selectedChannel && (
-        <PlayerModal
-          isOpen={!!selectedChannel}
+      {selectedChannel && !showWatchPartyModal && (
+        <LivePlayer
+          channel={selectedChannel}
           onClose={() => setSelectedChannel(null)}
-          title={selectedChannel.name}
-          streamingOptions={[
-            {
-              url: selectedChannel.player_url,
-              player: 'Direct',
-              version: selectedChannel.quality || selectedChannel.category || 'Live',
-            },
-          ]}
           onWatchParty={() => setShowWatchPartyModal(true)}
         />
       )}
