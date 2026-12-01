@@ -15,9 +15,9 @@ function remaining(item: WatchingItem): string | null {
 }
 
 /**
- * Carte « Continuer à regarder » façon « À suivre » d'Apple TV :
- * 16:9, hauteur égale à ~70 % d'une affiche de la rangée suivante,
- * infos sous l'image, barre de progression fine collée en bas.
+ * Carte « Continuer à regarder » façon « À suivre » d'Apple TV : 16:9, infos
+ * sous l'image, barre de progression fine. Le nombre de cartes par rangée
+ * (.row-wide) la garde plus basse qu'une affiche de la rangée suivante.
  */
 export default function ContinueWatchingCard({ item, onPlay }: ContinueWatchingCardProps) {
   const [loaded, setLoaded] = useState(false);
@@ -42,15 +42,17 @@ export default function ContinueWatchingCard({ item, onPlay }: ContinueWatchingC
         />
 
         <div className="media-card-overlay">
-          <span className="glass-icon !h-11 !w-11">
-            <Play className="h-5 w-5 translate-x-[1px] fill-current" />
+          <span className="glass-icon !h-10 !w-10">
+            <Play className="h-4 w-4 translate-x-[1px] fill-current" />
           </span>
         </div>
 
-        {/* Progression : 3px, collée en bas de l'image */}
         <div className="absolute inset-x-0 bottom-0">
           <div className="progress-bar !rounded-none">
-            <div className="progress-bar-fill !rounded-none" style={{ width: `${Math.min(100, item.progress || 0)}%` }} />
+            <div
+              className="progress-bar-fill !rounded-none"
+              style={{ width: `${Math.min(100, item.progress || 0)}%` }}
+            />
           </div>
         </div>
       </div>
