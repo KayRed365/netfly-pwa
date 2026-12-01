@@ -13,16 +13,16 @@ type TabType = 'all' | 'movie' | 'series';
 const TABS: { id: TabType; label: string; icon: typeof Film }[] = [
   { id: 'all', label: 'Tout', icon: Layers },
   { id: 'movie', label: 'Films', icon: Film },
-  { id: 'series', label: 'Series', icon: Tv },
+  { id: 'series', label: 'Séries', icon: Tv },
 ];
 
-/** Les 4 premiers titres du classement sont les plus chauds : flamme doree. */
+/** Les 4 premiers titres du classement sont les plus chauds : flamme dorée. */
 const ULTRA_HOT = 4;
 
 /**
- * Recherche unifiee : une carte par oeuvre, jamais une par site scrape.
- * Avant la frappe : mots-cles chauds du moment + historique. Rien d'autre :
- * une rangee de series ici faisait doublon avec l'accueil.
+ * Recherche unifiée : une carte par œuvre, jamais une par site scrapé.
+ * Avant la frappe : mots-clés chauds du moment + historique. Rien d'autre :
+ * une rangée de séries ici faisait doublon avec l'accueil.
  */
 export default function Search() {
   const [query, setQuery] = useState('');
@@ -88,7 +88,7 @@ export default function Search() {
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Rechercher un film, une serie..."
+              placeholder="Rechercher un film, une série…"
               autoFocus
               className="glass h-[52px] w-full rounded-full pl-12 pr-11 text-[var(--fs-body)] outline-none placeholder:text-white/35 focus:border-[rgba(210,174,109,.45)]"
             />
@@ -116,11 +116,7 @@ export default function Search() {
                 </div>
                 <div className="page-x flex flex-wrap gap-2">
                   {hot.slice(0, ULTRA_HOT).map((word) => (
-                    <button
-                      key={word}
-                      onClick={() => setQuery(word)}
-                      className="glass-button glass-gold !py-2 !text-sm"
-                    >
+                    <button key={word} onClick={() => setQuery(word)} className="glass-button glass-gold !py-2 !text-sm">
                       <FlameIcon className="h-3.5 w-3.5" />
                       {word}
                     </button>
@@ -144,7 +140,7 @@ export default function Search() {
                 <div className="row-head !items-center">
                   <h2 className="row-title inline-flex items-center gap-2">
                     <Clock className="h-[1em] w-[1em] text-white/50" strokeWidth={1.75} />
-                    Recherches recentes
+                    Recherches récentes
                   </h2>
                   <button
                     onClick={() => {
@@ -188,21 +184,19 @@ export default function Search() {
 
             <section className="section">
               {isLoading ? (
-                <div className="grid-cards page-x">
+                <div className="grid-fluid">
                   {Array.from({ length: 12 }).map((_, i) => (
                     <MediaCardSkeleton key={i} />
                   ))}
                 </div>
               ) : visible.length > 0 ? (
-                <div className="grid-cards page-x">
+                <div className="grid-fluid">
                   {visible.map((item) => (
                     <TitleCard key={item.id} item={item} />
                   ))}
                 </div>
               ) : (
-                <p className="page-x py-10 text-center text-muted-foreground">
-                  Aucun resultat pour "{query}".
-                </p>
+                <p className="page-x py-10 text-center text-muted-foreground">Aucun résultat pour « {query} ».</p>
               )}
             </section>
           </>
