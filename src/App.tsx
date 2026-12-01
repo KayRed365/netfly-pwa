@@ -13,6 +13,7 @@ import SeriesDetail from "./pages/SeriesDetail";
 import LiveTV from "./pages/LiveTV";
 import Favorites from "./pages/Favorites";
 import WatchParty from "./pages/WatchParty";
+import Download from "./pages/Download";
 import NotFound from "./pages/NotFound";
 import AppPromo from "./components/pwa/AppPromo";
 
@@ -49,6 +50,7 @@ const App = () => {
             <Route path="/favorites" element={<Favorites />} />
             <Route path="/watch-party" element={<WatchParty />} />
             <Route path="/watch-party/:code" element={<WatchParty />} />
+            <Route path="/download" element={<Download />} />
             <Route path="*" element={<NotFound />} />
           </Routes>
         </BrowserRouter>
