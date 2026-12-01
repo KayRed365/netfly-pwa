@@ -6,6 +6,13 @@ import {
 import TitleCard from '@/components/ui/title-card';
 import { normalizeSimilar, type TitleExtra, type SeriesInfo } from '@/lib/catalog-extra';
 
+const GOLD_TEXT: React.CSSProperties = {
+  background: 'linear-gradient(135deg,#8f6b2a,#f0d28f 45%,#b98c3e 70%,#e6c47e)',
+  WebkitBackgroundClip: 'text',
+  backgroundClip: 'text',
+  color: 'transparent',
+};
+
 /**
  * Ligne de distinctions sous le titre de la fiche : classement Top 250,
  * recompenses, Metascore, statut de la serie. Rien n'est affiche si vide.
@@ -285,7 +292,7 @@ function SeriesPanel({ series }: { series: SeriesInfo }) {
               </p>
               <p className="mt-0.5 line-clamp-2 text-[16px] font-semibold text-white">{top.title}</p>
               {typeof top.rating === 'number' && (
-                <p className="mt-2 text-[22px] font-bold text-gradient-gold">{top.rating.toFixed(1)}</p>
+                <p className="mt-2 text-[22px] font-bold" style={GOLD_TEXT}>{top.rating.toFixed(1)}</p>
               )}
             </div>
           </div>
