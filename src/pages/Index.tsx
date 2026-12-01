@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import HeroSection from '@/components/ui/hero-section';
@@ -7,8 +7,9 @@ import Carousel from '@/components/ui/content-carousel';
 import TitleCard from '@/components/ui/title-card';
 import ChannelCard from '@/components/ui/channel-card';
 import ContinueWatchingCard from '@/components/ui/continue-watching-card';
-import { MediaCardSkeleton, WideCardSkeleton, ChannelCardSkeleton } from '@/components/ui/custom-skeleton';
-import PlayerModal, { filterPremiumPlayers } from '@/components/ui/player-modal';
+import { MediaCardSkeleton, ChannelCardSkeleton } from '@/components/ui/custom-skeleton';
+import NetflyPlayer, { type PlayerSource } from '@/components/player/NetflyPlayer';
+import LivePlayer from '@/components/live/LivePlayer';
 import {
   getTrending,
   getTitle,
@@ -21,11 +22,20 @@ import {
   getLiveChannels,
   getContinueWatching,
   getMovieDetails,
+  updateWatchProgress,
   type Channel,
   type WatchingItem,
 } from '@/lib/api';
 
+interface ResumeState {
+  url: string;
+  title: string;
+  sources: PlayerSource[];
+  startAt?: number;
+}
+
 export default function Index() {
+  const navigate = useNavigate();
   const [movies, setMovies] = useState<Card[]>([]);
   const [series, setSeries] = useState<Card[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
@@ -34,10 +44,7 @@ export default function Index() {
   const [isLoading, setIsLoading] = useState(true);
   const [catalogError, setCatalogError] = useState(false);
   const [selectedChannel, setSelectedChannel] = useState<Channel | null>(null);
-  const [resumePlayer, setResumePlayer] = useState<{
-    title: string;
-    streamingOptions: Array<{ url: string; player: string; version: string }>;
-  } | null>(null);
+  const [resumePlayer, setResumePlayer] = useState<ResumeState | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -85,6 +92,7 @@ export default function Index() {
   }, []);
 
   const handleResumePlay = useCallback(async (item: WatchingItem) => {
+    const startAt = (item as WatchingItem & { currentTime?: number }).currentTime;
     try {
       // Nouveau format : /t/<jeton>. Les sources sont résolues au clic.
       if (item.url.startsWith('/t/')) {
@@ -92,34 +100,30 @@ export default function Index() {
         const { sources } = await getSources(token);
         const playable = sources.filter((s) => !!s.id);
         const resolved = await Promise.allSettled(playable.map((s) => resolvePlayUrl(s.id as string)));
-        const options = resolved
+        const list = resolved
           .map((result, index) =>
             result.status === 'fulfilled'
-              ? {
-                  url: result.value.url,
-                  player: playable[index].hoster || 'Lecteur',
-                  version: playable[index].lang || 'VF',
-                }
+              ? { url: result.value.url, label: playable[index].hoster || 'Lecteur', lang: playable[index].lang || 'VF' }
               : null
           )
-          .filter((option): option is { url: string; player: string; version: string } => !!option);
-        const filtered = filterPremiumPlayers(options);
-        if (filtered.length > 0) setResumePlayer({ title: item.title, streamingOptions: filtered });
+          .filter((s): s is PlayerSource => !!s && !!s.url && !s.label.toLowerCase().includes('premium'));
+        if (list.length > 0) setResumePlayer({ url: item.url, title: item.title, sources: list, startAt });
+        else navigate(item.url);
         return;
       }
 
       // Ancien format conservé le temps que les reprises enregistrées expirent.
       if (item.type === 'movie') {
         const details = await getMovieDetails(item.url);
-        const filtered = filterPremiumPlayers(details?.streaming || []);
-        if (filtered.length > 0) {
-          setResumePlayer({ title: details.title, streamingOptions: filtered });
-        }
+        const list = (details?.streaming || [])
+          .filter((s: { player: string }) => !s.player.toLowerCase().includes('premium'))
+          .map((s: { url: string; player: string; version: string }) => ({ url: s.url, label: s.player, lang: s.version }));
+        if (list.length > 0) setResumePlayer({ url: item.url, title: details.title, sources: list, startAt });
       }
     } catch (error) {
       console.error('Reprise de lecture impossible', error);
     }
-  }, []);
+  }, [navigate]);
 
   const topRated = [...movies, ...series]
     .filter((item) => typeof item.rating === 'number')
@@ -199,26 +203,23 @@ export default function Index() {
       </div>
 
       {selectedChannel && (
-        <PlayerModal
-          isOpen
+        <LivePlayer
+          channel={selectedChannel}
           onClose={() => setSelectedChannel(null)}
-          title={selectedChannel.name}
-          streamingOptions={[
-            {
-              url: selectedChannel.player_url,
-              player: 'Live',
-              version: selectedChannel.category,
-            },
-          ]}
+          onWatchParty={() => navigate('/watch-party')}
         />
       )}
 
       {resumePlayer && (
-        <PlayerModal
-          isOpen
-          onClose={() => setResumePlayer(null)}
+        <NetflyPlayer
           title={resumePlayer.title}
-          streamingOptions={resumePlayer.streamingOptions}
+          sources={resumePlayer.sources}
+          startAt={resumePlayer.startAt}
+          onClose={() => {
+            setResumePlayer(null);
+            setContinueWatching(getContinueWatching());
+          }}
+          onProgress={(t, d) => updateWatchProgress(resumePlayer.url, t, d)}
         />
       )}
     </div>
