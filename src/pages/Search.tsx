@@ -1,207 +1,213 @@
-import { useState, useEffect, useCallback } from 'react';
-import { Search as SearchIcon, X, Clock, TrendingUp, Film, Tv, Flame } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { Search as SearchIcon, X, Clock, Film, Tv, Layers } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import TitleCard from '@/components/ui/title-card';
 import { MediaCardSkeleton } from '@/components/ui/custom-skeleton';
 import { getSearchHistory, saveSearchHistory, clearSearchHistory } from '@/lib/api';
 import { searchTitles, getTrending, type TitleCard as Card } from '@/lib/catalog';
 
-type TabType = 'all' | 'movies' | 'series';
+type TabType = 'all' | 'movie' | 'series';
+
+const TABS: { id: TabType; label: string; icon: typeof Film }[] = [
+  { id: 'all', label: 'Tout', icon: Layers },
+  { id: 'movie', label: 'Films', icon: Film },
+  { id: 'series', label: 'Séries', icon: Tv },
+];
 
 /**
- * Recherche unifiée : une carte par œuvre.
+ * Recherche unifiée : une carte par œuvre, jamais une par site scrapé.
  *
- * Avant, la même série pouvait apparaître plusieurs fois, une par site scrapé.
- * Désormais la recherche interroge IMDb : chaque résultat est une œuvre unique,
- * et les sources sont rattachées à sa fiche.
+ * Les résultats viennent d'IMDb puis sont enrichis côté API (note, genres,
+ * synopsis, durée) : la carte retournable montre donc la même chose que sur
+ * l'accueil. Les courts-métrages, clips et fiches sans affiche sont écartés
+ * côté serveur, ce qui supprime les résultats incohérents.
  */
 export default function Search() {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<Card[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<TabType>('all');
-  const [searchHistory, setSearchHistory] = useState<string[]>([]);
+  const [history, setHistory] = useState<string[]>([]);
   const [hasSearched, setHasSearched] = useState(false);
   const [trending, setTrending] = useState<Card[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    setSearchHistory(getSearchHistory());
-    getTrending('series', 15)
-      .then((data) => setTrending(data.items))
+    setHistory(getSearchHistory());
+    getTrending('series', 12)
+      .then((data) => setTrending(data.items || []))
       .catch(() => setTrending([]));
   }, []);
 
-  const performSearch = useCallback(async (searchQuery: string, saveToHistory = false) => {
-    if (searchQuery.length < 2) {
-      setResults([]);
-      setHasSearched(false);
-      return;
-    }
+  const run = useCallback(async (term: string) => {
+    const value = term.trim();
+    if (value.length < 2) return;
 
     setIsLoading(true);
     setHasSearched(true);
     setError(null);
-
     try {
-      const data = await searchTitles(searchQuery);
-      setResults(data.items);
-      if (saveToHistory) {
-        saveSearchHistory(searchQuery);
-        setSearchHistory(getSearchHistory());
-      }
+      const data = await searchTitles(value);
+      setResults(data.items || []);
+      saveSearchHistory(value);
+      setHistory(getSearchHistory());
     } catch {
       setResults([]);
-      setError('La recherche est momentanément indisponible.');
+      setError('Recherche momentanément indisponible.');
     } finally {
       setIsLoading(false);
     }
   }, []);
 
+  // Recherche à la frappe, avec une pause pour ne pas marteler l'API.
   useEffect(() => {
-    const timeoutId = setTimeout(() => {
-      if (query.trim()) performSearch(query.trim());
-    }, 300);
-    return () => clearTimeout(timeoutId);
-  }, [query, performSearch]);
+    if (query.trim().length < 2) {
+      setResults([]);
+      setHasSearched(false);
+      return;
+    }
+    const timer = setTimeout(() => run(query), 420);
+    return () => clearTimeout(timer);
+  }, [query, run]);
 
-  const movies = results.filter((item) => item.kind === 'movie');
-  const series = results.filter((item) => item.kind === 'series');
-  const displayed = activeTab === 'movies' ? movies : activeTab === 'series' ? series : results;
+  const visible =
+    activeTab === 'all' ? results : results.filter((item) => item.kind === activeTab);
 
-  const tabs = [
-    { id: 'all', label: 'Tout', count: results.length },
-    { id: 'movies', label: 'Films', count: movies.length, icon: Film },
-    { id: 'series', label: 'S\u00E9ries', count: series.length, icon: Tv },
-  ];
+  const counts = {
+    all: results.length,
+    movie: results.filter((i) => i.kind === 'movie').length,
+    series: results.filter((i) => i.kind === 'series').length,
+  };
 
   return (
     <div className="min-h-screen bg-background">
       <Navbar />
 
-      <div className="container mx-auto px-4 pb-16 pt-24 md:px-8">
-        <div className="mx-auto max-w-2xl">
-          <div className="search-input mb-8">
-            <button
-              onClick={() => query.trim() && performSearch(query.trim(), true)}
-              className="rounded-full p-1 transition-colors hover:bg-glass-hover"
-              aria-label="Rechercher"
-            >
-              <SearchIcon className="h-5 w-5 text-muted-foreground" />
-            </button>
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && query.trim()) performSearch(query.trim(), true);
-              }}
-              placeholder={'Rechercher un film, une s\u00E9rie...'}
-              className="text-lg"
-              autoFocus
-            />
-            {query && (
-              <button onClick={() => setQuery('')} className="rounded-full p-1 transition-colors hover:bg-glass-hover">
-                <X className="h-5 w-5" />
-              </button>
-            )}
+      <div className="pad-safe-top pb-16">
+        {/* Barre de recherche */}
+        <div className="page-x pt-6">
+          <div className="mx-auto w-full max-w-3xl">
+            <div className="search-input">
+              <SearchIcon className="h-5 w-5 shrink-0 text-muted-foreground" />
+              <input
+                autoFocus
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && run(query)}
+                placeholder="Rechercher un film, une série…"
+                aria-label="Rechercher"
+              />
+              {query && (
+                <button
+                  onClick={() => setQuery('')}
+                  className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
+                  aria-label="Effacer"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
-        {!query && !hasSearched && (
-          <div className="mx-auto max-w-2xl">
-            {searchHistory.length > 0 && (
-              <div className="mb-8">
-                <div className="mb-4 flex items-center justify-between">
-                  <h3 className="flex items-center gap-2 text-lg font-semibold">
-                    <Clock className="h-5 w-5" />
-                    Recherches r&eacute;centes
-                  </h3>
-                  <button
-                    onClick={() => {
-                      clearSearchHistory();
-                      setSearchHistory([]);
-                    }}
-                    className="text-sm text-muted-foreground hover:text-foreground"
-                  >
-                    Effacer
-                  </button>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {searchHistory.map((term) => (
-                    <button key={term} onClick={() => setQuery(term)} className="glass-button !px-4 !py-2 text-sm">
-                      {term}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div>
-              <h3 className="mb-4 flex items-center gap-2 text-lg font-semibold">
-                <TrendingUp className="h-5 w-5" />
-                Tendances
-              </h3>
-              <div className="flex flex-wrap gap-2">
-                {trending.map((item, index) => (
-                  <button
-                    key={item.id}
-                    onClick={() => setQuery(item.title)}
-                    className="glass-button flex items-center gap-1.5 !px-4 !py-2 text-sm"
-                    style={{ whiteSpace: 'nowrap' }}
-                  >
-                    {index < 5 && <Flame className="h-3.5 w-3.5 text-primary" />}
-                    {item.title}
-                  </button>
-                ))}
-              </div>
+        {/* Onglets : conteneur dédié et centré. Auparavant ils vivaient dans un
+            flex justify-between partagé avec d'autres éléments, ce qui les
+            collait à gauche et dupliquait le fond sur certains écrans. */}
+        {hasSearched && (
+          <div className="page-x mt-5">
+            <div className="mx-auto flex w-full max-w-3xl items-center justify-center gap-2">
+              {TABS.map((tab) => (
+                <button
+                  key={tab.id}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`filter-button ${activeTab === tab.id ? 'active' : ''}`}
+                >
+                  <tab.icon className="h-4 w-4" />
+                  <span>{tab.label}</span>
+                  {counts[tab.id] > 0 && (
+                    <span className="ml-1 opacity-60">{counts[tab.id]}</span>
+                  )}
+                </button>
+              ))}
             </div>
           </div>
         )}
 
-        {(query || hasSearched) && (
-          <>
-            <div className="tabs-list mb-6 flex justify-center">
-              {tabs.map((tab) => (
-                <button
-                  key={tab.id}
-                  onClick={() => setActiveTab(tab.id as TabType)}
-                  className={`tab-trigger flex items-center gap-2 ${activeTab === tab.id ? 'active' : ''}`}
-                >
-                  {tab.icon && <tab.icon className="h-4 w-4" />}
-                  {tab.label}
-                  <span className="rounded-full bg-glass-hover px-2 py-0.5 text-xs">{tab.count}</span>
-                </button>
-              ))}
-            </div>
-
+        {/* Résultats */}
+        {hasSearched ? (
+          <div className="mt-7">
             {isLoading ? (
-              <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+              <div className="grid-fluid">
                 {Array.from({ length: 12 }).map((_, i) => (
-                  <MediaCardSkeleton key={i} />
+                  <MediaCardSkeleton key={`sk-${i}`} />
                 ))}
               </div>
-            ) : displayed.length > 0 ? (
-              <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-                {displayed.map((item, index) => (
+            ) : visible.length > 0 ? (
+              <div className="grid-fluid">
+                {visible.map((item, index) => (
                   <div
                     key={item.id}
                     className="animate-fade-in-up"
-                    style={{ animationDelay: `${(index % 12) * 0.05}s` }}
+                    style={{ animationDelay: `${(index % 12) * 0.04}s` }}
                   >
                     <TitleCard item={item} />
                   </div>
                 ))}
               </div>
             ) : (
-              <div className="py-20 text-center">
-                <p className="text-lg text-muted-foreground">
-                  {error || `Aucun r\u00E9sultat pour "${query}"`}
+              <div className="page-x py-20 text-center">
+                <p className="text-muted-foreground">
+                  {error || `Aucun résultat pour « ${query} »`}
                 </p>
-                <p className="mt-2 text-sm text-muted-foreground">Essayez une autre recherche</p>
               </div>
             )}
-          </>
+          </div>
+        ) : (
+          <div className="mt-8 space-y-10">
+            {history.length > 0 && (
+              <section>
+                <div className="row-head">
+                  <h2 className="row-title flex items-center gap-2">
+                    <Clock className="h-4 w-4 text-muted-foreground" />
+                    Recherches récentes
+                  </h2>
+                  <button
+                    onClick={() => {
+                      clearSearchHistory();
+                      setHistory([]);
+                    }}
+                    className="text-sm text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    Effacer
+                  </button>
+                </div>
+                <div className="page-x flex flex-wrap gap-2">
+                  {history.map((term) => (
+                    <button
+                      key={term}
+                      onClick={() => setQuery(term)}
+                      className="glass-button !py-2 !text-sm"
+                    >
+                      {term}
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {trending.length > 0 && (
+              <section>
+                <div className="row-head">
+                  <h2 className="row-title">Séries du moment</h2>
+                </div>
+                <div className="grid-fluid">
+                  {trending.map((item) => (
+                    <TitleCard key={item.id} item={item} />
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
         )}
       </div>
     </div>

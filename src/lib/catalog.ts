@@ -71,6 +71,8 @@ export interface Episode {
   still?: string | null;
   air_date?: string;
   rating?: number;
+  runtime_minutes?: number;
+  source?: string;
 }
 
 export interface SourceLink {
@@ -87,6 +89,13 @@ export interface SourcesResponse {
   sources: SourceLink[];
   status: Record<string, string>;
 }
+
+/** Classements IMDb exposés par l'API (page Explorateur). */
+export type ChartName =
+  | 'popular_movies'
+  | 'popular_series'
+  | 'top_movies'
+  | 'top_series';
 
 const CACHE_KEY = 'netfly_v2_cache_v1';
 const MAX_ENTRIES = 160;
@@ -153,6 +162,7 @@ async function get<T>(path: string, ttl: number): Promise<T> {
 
 const TTL = {
   trending: 30 * 60 * 1000,
+  charts: 60 * 60 * 1000,
   search: 10 * 60 * 1000,
   title: 60 * 60 * 1000,
   season: 60 * 60 * 1000,
@@ -164,6 +174,14 @@ export async function getTrending(kind: 'movie' | 'series', limit = 24) {
   return get<{ kind: string; count: number; items: TitleCard[] }>(
     `/v2/trending?kind=${kind}&limit=${limit}`,
     TTL.trending
+  );
+}
+
+/** Classement nommé (Explorateur) : populaires ou mieux notés. */
+export async function getChart(name: ChartName, limit = 40) {
+  return get<{ name: string; count: number; items: TitleCard[] }>(
+    `/v2/charts?name=${name}&limit=${limit}`,
+    TTL.charts
   );
 }
 

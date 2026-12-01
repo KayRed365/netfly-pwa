@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Play, Info, Volume2, VolumeX } from 'lucide-react';
 import Hls from 'hls.js';
@@ -10,191 +10,226 @@ interface HeroSectionProps {
   isLoading?: boolean;
 }
 
+/** Seuil de défilement au-delà duquel l'aperçu se met en pause. */
+const TOP_THRESHOLD = 140;
+/** Délai avant lancement, comme Netflix : on laisse d'abord lire l'image. */
+const START_DELAY = 2200;
+
+function saveData(): boolean {
+  const c = (navigator as any).connection;
+  if (!c) return false;
+  return !!c.saveData || /(^|-)2g$/.test(c.effectiveType || '');
+}
+
 /**
- * Hero d'accueil. Quatre éléments : titre, une ligne de méta, deux lignes de
- * synopsis, deux boutons.
+ * Hero d'accueil façon Netflix.
  *
- * Aperçu vidéo façon Netflix : la bande-annonce démarre en sourdine après un
- * court délai, uniquement quand l'utilisateur est en haut de page et que
- * l'onglet est visible. Le flux vient directement d'IMDb : aucun octet de vidéo
- * ne passe par nos serveurs.
+ * Lecture de l'aperçu :
+ * 1. MP4 en premier : un <video src> ne demande pas de CORS, contrairement à
+ *    hls.js qui charge en XHR. C'était la cause la plus probable d'un aperçu
+ *    qui ne démarrait jamais.
+ * 2. HLS natif (Safari, iOS) ensuite.
+ * 3. hls.js en dernier recours.
+ *
+ * L'image reste visible tant que la vidéo n'a pas produit d'image ('playing'),
+ * puis fondu enchaîné. Pause dès qu'on quitte le haut de page ou l'onglet,
+ * reprise quand on y revient. Rien ne passe par nos serveurs.
  */
 export default function HeroSection({ item, isLoading }: HeroSectionProps) {
-  const [loaded, setLoaded] = useState(false);
-  const [playing, setPlaying] = useState(false);
+  const [imgLoaded, setImgLoaded] = useState(false);
+  const [videoOn, setVideoOn] = useState(false);
   const [muted, setMuted] = useState(true);
+  const [atTop, setAtTop] = useState(true);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const hlsRef = useRef<Hls | null>(null);
+  const armedRef = useRef(false);
 
   const image = item ? item.backdrops?.[0] || posterFor(item.poster, 'full') : '';
   const isBackdrop = !!item?.backdrops?.[0];
-  const hls = item?.trailer?.hls || null;
   const mp4 = item?.trailer?.mp4 || null;
-
-  useEffect(() => setLoaded(false), [image]);
+  const hls = item?.trailer?.hls || null;
+  const hasTrailer = !!(mp4 || hls);
 
   useEffect(() => {
-    setPlaying(false);
-    if (!hls && !mp4) return;
+    setImgLoaded(false);
+    setVideoOn(false);
+    armedRef.current = false;
+  }, [image]);
 
-    // Connexion lente ou économie de données : on reste sur l'image fixe.
-    const connection = (navigator as unknown as { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
-    if (connection?.saveData || (connection?.effectiveType && /2g/.test(connection.effectiveType))) return;
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  // Suivi du haut de page.
+  useEffect(() => {
+    const onScroll = () => setAtTop(window.scrollY < TOP_THRESHOLD);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
 
-    let instance: Hls | null = null;
-    let disposed = false;
+  // Branchement de la source, une seule fois par titre.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !hasTrailer || saveData()) return;
 
+    let cancelled = false;
     const timer = window.setTimeout(() => {
-      if (disposed || window.scrollY > 80 || document.hidden) return;
-      const video = videoRef.current;
-      if (!video) return;
+      if (cancelled || armedRef.current) return;
+      armedRef.current = true;
 
-      if (hls && Hls.isSupported()) {
-        instance = new Hls({ capLevelToPlayerSize: true, maxBufferLength: 20 });
-        instance.loadSource(hls);
-        instance.attachMedia(video);
-      } else if (hls && video.canPlayType('application/vnd.apple.mpegurl')) {
-        video.src = hls;
-      } else if (mp4) {
+      const tryHls = () => {
+        if (!hls) return;
+        if (video.canPlayType('application/vnd.apple.mpegurl')) {
+          video.src = hls;
+        } else if (Hls.isSupported()) {
+          const instance = new Hls({ maxBufferLength: 12, capLevelToPlayerSize: true });
+          hlsRef.current = instance;
+          instance.loadSource(hls);
+          instance.attachMedia(video);
+          instance.on(Hls.Events.ERROR, (_e, data) => {
+            if (data.fatal) {
+              instance.destroy();
+              hlsRef.current = null;
+              setVideoOn(false);
+            }
+          });
+        }
+      };
+
+      if (mp4) {
         video.src = mp4;
+        video.addEventListener('error', tryHls, { once: true });
       } else {
-        return;
+        tryHls();
       }
 
-      video.play().then(() => !disposed && setPlaying(true)).catch(() => undefined);
-    }, 2600);
-
-    const stopIfAway = () => {
-      const video = videoRef.current;
-      if (!video) return;
-      if (window.scrollY > 160 || document.hidden) {
-        video.pause();
-      } else if (playing && video.paused) {
+      if (window.scrollY < TOP_THRESHOLD && !document.hidden) {
         video.play().catch(() => undefined);
       }
-    };
-
-    window.addEventListener('scroll', stopIfAway, { passive: true });
-    document.addEventListener('visibilitychange', stopIfAway);
+    }, START_DELAY);
 
     return () => {
-      disposed = true;
+      cancelled = true;
       window.clearTimeout(timer);
-      window.removeEventListener('scroll', stopIfAway);
-      document.removeEventListener('visibilitychange', stopIfAway);
-      instance?.destroy();
-      const video = videoRef.current;
-      if (video) {
-        video.pause();
-        video.removeAttribute('src');
-        video.load();
-      }
+      hlsRef.current?.destroy();
+      hlsRef.current = null;
+      video.removeAttribute('src');
+      video.load();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hls, mp4]);
+  }, [mp4, hls, hasTrailer]);
+
+  // Pause / reprise selon la position et la visibilité de l'onglet.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !armedRef.current) return;
+    if (atTop && !document.hidden) {
+      video.play().catch(() => undefined);
+    } else {
+      video.pause();
+    }
+  }, [atTop]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      const video = videoRef.current;
+      if (!video || !armedRef.current) return;
+      if (document.hidden) video.pause();
+      else if (window.scrollY < TOP_THRESHOLD) video.play().catch(() => undefined);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
 
   if (isLoading || !item) {
     return (
       <section className="hero">
         <div className="skeleton absolute inset-0 !rounded-none" />
         <div className="hero-scrim" />
-        <div className="hero-body gap-4">
-          <div className="h-10 w-72 max-w-full rounded-xl bg-white/5" />
-          <div className="h-4 w-44 rounded-full bg-white/5" />
-          <div className="h-9 w-full max-w-md rounded-xl bg-white/5" />
-          <div className="flex gap-3">
-            <div className="h-10 w-32 rounded-full bg-white/5" />
-            <div className="h-10 w-32 rounded-full bg-white/5" />
-          </div>
-        </div>
       </section>
     );
   }
 
-  const href = titleHref(item.id);
-  const runtime = item.runtime_minutes
-    ? `${Math.floor(item.runtime_minutes / 60)} h ${String(item.runtime_minutes % 60).padStart(2, '0')}`
-    : null;
   const meta = [
     item.year,
-    item.kind === 'series' ? 'Série' : runtime,
-    item.genres?.slice(0, 2).join(' · '),
-  ].filter(Boolean);
+    item.kind === 'series' ? 'Série' : null,
+    ...(item.genres || []).slice(0, 2),
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   return (
     <section className="hero">
       <div className="hero-media">
+        {!imgLoaded && <div className="skeleton absolute inset-0 !rounded-none" />}
         <img
           src={image}
           alt=""
-          decoding="async"
+          onLoad={() => setImgLoaded(true)}
+          className="absolute inset-0"
+          style={{
+            objectPosition: isBackdrop ? 'center 30%' : 'center 20%',
+            opacity: imgLoaded && !videoOn ? 1 : videoOn ? 0 : 0,
+            transition: 'opacity .9s cubic-bezier(.4,0,.2,1)',
+          }}
           fetchPriority="high"
-          style={{ objectPosition: isBackdrop ? 'center 30%' : 'center 18%' }}
-          className={`transition-opacity duration-700 ${loaded && !playing ? 'opacity-100' : playing ? 'opacity-0' : 'opacity-0'}`}
-          onLoad={() => setLoaded(true)}
         />
-        {(hls || mp4) && (
+        {hasTrailer && (
           <video
             ref={videoRef}
             muted={muted}
-            loop
             playsInline
+            loop
             preload="none"
-            aria-hidden="true"
-            className={`absolute inset-0 transition-opacity duration-1000 ${playing ? 'opacity-100' : 'opacity-0'}`}
-            style={{ objectPosition: 'center 30%' }}
+            onPlaying={() => setVideoOn(true)}
+            onPause={() => undefined}
+            onEnded={() => setVideoOn(false)}
+            className="absolute inset-0"
+            style={{
+              opacity: videoOn ? 1 : 0,
+              transition: 'opacity .9s cubic-bezier(.4,0,.2,1)',
+            }}
+            aria-hidden
           />
         )}
       </div>
       <div className="hero-scrim" />
 
-      {playing && (
-        <button
-          onClick={() => setMuted((value) => !value)}
-          className="glass-icon absolute bottom-5 right-[var(--page-x)] z-10 !h-10 !w-10"
-          aria-label={muted ? 'Activer le son' : 'Couper le son'}
-        >
-          {muted ? <VolumeX className="h-4 w-4" strokeWidth={1.75} /> : <Volume2 className="h-4 w-4" strokeWidth={1.75} />}
-        </button>
-      )}
-
       <div className="hero-body">
-        {typeof item.rank === 'number' && item.rank <= 10 && (
-          <span className="mb-2.5 text-[11px] font-semibold uppercase tracking-[.14em] text-[var(--gold-bright)] animate-fade-in-up">
-            N°{item.rank} {item.kind === 'series' ? 'des séries' : 'des films'} du moment
-          </span>
-        )}
+        <h1 className="hero-title animate-fade-in-up">{item.title}</h1>
 
-        <h1 className="hero-title animate-fade-in-up stagger-1">{item.title}</h1>
-
-        <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[var(--fs-meta)] text-white/75 animate-fade-in-up stagger-2">
-          {typeof item.rating === 'number' && item.rating > 0 && (
-            <span className="inline-flex items-center gap-1.5 font-semibold text-white">
-              <ImdbIcon className="h-3.5 w-3.5 text-[var(--gold-bright)]" />
+        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[var(--fs-meta)] text-muted-foreground animate-fade-in-up stagger-1">
+          {item.rating != null && (
+            <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--gold-bright)]">
+              <ImdbIcon className="h-[14px] w-auto" />
               {item.rating.toFixed(1)}
             </span>
           )}
-          {meta.map((value, i) => (
-            <span key={i} className="inline-flex items-center gap-3">
-              <span className="h-1 w-1 rounded-full bg-white/35" />
-              {value}
-            </span>
-          ))}
+          {meta && <span>{meta}</span>}
         </div>
 
-        {item.synopsis && <p className="hero-synopsis mt-2.5 animate-fade-in-up stagger-3">{item.synopsis}</p>}
+        {item.synopsis && (
+          <p className="hero-synopsis mt-3 animate-fade-in-up stagger-2">{item.synopsis}</p>
+        )}
 
-        <div className="mt-4 flex flex-wrap gap-3 animate-fade-in-up stagger-4">
-          <Link to={href} state={{ preview: item, autoplay: true }} className="glass-button-primary" style={{ padding: '11px 22px' }}>
+        <div className="mt-5 flex flex-wrap items-center gap-2.5 animate-fade-in-up stagger-3">
+          <Link to={titleHref(item.id)} state={{ preview: item, autoplay: true }} className="glass-button-primary">
             <Play className="h-4 w-4 fill-current" />
-            Regarder
+            Lecture
           </Link>
-          <Link to={href} state={{ preview: item }} className="glass-button" style={{ padding: '11px 20px' }}>
-            <Info className="h-4 w-4" strokeWidth={1.75} />
+          <Link to={titleHref(item.id)} state={{ preview: item }} className="glass-button">
+            <Info className="h-4 w-4" />
             Plus d'infos
           </Link>
         </div>
       </div>
+
+      {videoOn && (
+        <button
+          onClick={() => setMuted((m) => !m)}
+          className="glass-icon absolute z-20 animate-fade-in"
+          style={{ right: 'var(--page-x)', bottom: 'clamp(44px, 5.5vh, 86px)' }}
+          aria-label={muted ? 'Activer le son' : 'Couper le son'}
+        >
+          {muted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
+        </button>
+      )}
     </section>
   );
 }
