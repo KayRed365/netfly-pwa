@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
 import {
   Award, Quote, Sparkles, Clapperboard, Coins, ChevronDown,
   Tv, CalendarClock, Trophy, BarChart3, Radio,
@@ -6,7 +6,7 @@ import {
 import TitleCard from '@/components/ui/title-card';
 import { normalizeSimilar, type TitleExtra, type SeriesInfo } from '@/lib/catalog-extra';
 
-const GOLD_TEXT: React.CSSProperties = {
+const GOLD_TEXT: CSSProperties = {
   background: 'linear-gradient(135deg,#8f6b2a,#f0d28f 45%,#b98c3e 70%,#e6c47e)',
   WebkitBackgroundClip: 'text',
   backgroundClip: 'text',
