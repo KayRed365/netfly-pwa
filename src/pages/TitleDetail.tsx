@@ -586,7 +586,7 @@ export default function TitleDetail() {
           </section>
         )}
 
-        <TitleExtrasSections extra={extra} />
+        <TitleExtrasSections extra={extra} onOpenImage={openLightbox} />
 
         <TitleMoreFacts extra={extra} />
       </div>
