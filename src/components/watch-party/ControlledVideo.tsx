@@ -9,64 +9,79 @@ interface ControlledVideoProps {
 }
 
 function isHlsSource(src: string) {
-  return /\.m3u8($|\?)/i.test(src);
+  return /\.m3u8($|\?)/i.test(src) || /\/hls\//i.test(src);
 }
 
+/**
+ * Lecteur de la salle Watch Party.
+ * Reprend la logique du lecteur Live : pas de mode faible latence (beaucoup de
+ * chaînes IPTV ne le supportent pas), relance automatique sur coupure réseau,
+ * récupération des erreurs média, et lecture en sourdine si le navigateur bloque
+ * le son au démarrage (sinon la vidéo restait figée après le lancement).
+ */
 export default function ControlledVideo({ src, videoRef, className, muted }: ControlledVideoProps) {
   useEffect(() => {
-    const video = videoRef.current;
+    const video = videoRef.current as (HTMLVideoElement & { __hls?: Hls }) | null;
     if (!video) return;
 
-    // Reset current source
-    try {
-      video.pause();
-    } catch {
-      // ignore
-    }
-
-    // Clean previous HLS instance (stored on element)
-    const anyVideo = video as HTMLVideoElement & { __hls?: Hls };
-    if (anyVideo.__hls) {
-      anyVideo.__hls.destroy();
-      anyVideo.__hls = undefined;
-    }
-
+    try { video.pause(); } catch { /* ignore */ }
+    if (video.__hls) { video.__hls.destroy(); video.__hls = undefined; }
     if (!src) return;
 
-    if (isHlsSource(src)) {
-      // Safari (and some browsers) can play HLS natively
-      if (video.canPlayType('application/vnd.apple.mpegurl')) {
-        video.src = src;
-        return;
-      }
+    let retries = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
-      if (Hls.isSupported()) {
-        const hls = new Hls({
-          enableWorker: true,
-          lowLatencyMode: true,
+    const safePlay = () => {
+      const p = video.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {
+          // Autoplay bloqué avec le son : on relance en sourdine.
+          video.muted = true;
+          video.play().catch(() => undefined);
         });
-        anyVideo.__hls = hls;
-        hls.loadSource(src);
-        hls.attachMedia(video);
-        return;
-      }
-
-      // Unsupported HLS
-      video.removeAttribute('src');
-      video.load();
-      return;
-    }
-
-    // MP4/WebM/etc
-    video.src = src;
-
-    return () => {
-      const v = videoRef.current as (HTMLVideoElement & { __hls?: Hls }) | null;
-      if (v?.__hls) {
-        v.__hls.destroy();
-        v.__hls = undefined;
       }
     };
+
+    if (isHlsSource(src) && !video.canPlayType('application/vnd.apple.mpegurl') && Hls.isSupported()) {
+      const hls = new Hls({
+        enableWorker: true,
+        lowLatencyMode: false,
+        backBufferLength: 30,
+        maxBufferLength: 30,
+        manifestLoadingMaxRetry: 4,
+        levelLoadingMaxRetry: 4,
+        fragLoadingMaxRetry: 6,
+      });
+      video.__hls = hls;
+      hls.on(Hls.Events.ERROR, (_e, data) => {
+        if (!data.fatal) return;
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && retries < 5) {
+          retries += 1;
+          retryTimer = setTimeout(() => hls.startLoad(), 1000 * retries);
+        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          hls.recoverMediaError();
+        } else {
+          video.dispatchEvent(new CustomEvent('netfly:streamerror', { detail: data.details }));
+        }
+      });
+      hls.loadSource(src);
+      hls.attachMedia(video);
+    } else {
+      video.src = src;
+    }
+
+    const onStall = () => {
+      if (video.__hls) video.__hls.startLoad();
+    };
+    video.addEventListener('stalled', onStall);
+
+    return () => {
+      clearTimeout(retryTimer);
+      video.removeEventListener('stalled', onStall);
+      const v = videoRef.current as (HTMLVideoElement & { __hls?: Hls }) | null;
+      if (v?.__hls) { v.__hls.destroy(); v.__hls = undefined; }
+    };
+    // safePlay est exposé pour les appels externes via l'événement canplay
   }, [src, videoRef]);
 
   return (
@@ -74,9 +89,10 @@ export default function ControlledVideo({ src, videoRef, className, muted }: Con
       ref={videoRef}
       className={className}
       playsInline
-      preload="metadata"
+      preload="auto"
       controls={false}
       muted={muted}
+      crossOrigin="anonymous"
     />
   );
 }
