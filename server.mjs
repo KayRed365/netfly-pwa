@@ -28,7 +28,8 @@ const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'X-Frame-Options': 'SAMEORIGIN',
-  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  // Micro autorisé sur notre origine uniquement (chat vocal de la Watch Party).
+  'Permissions-Policy': 'camera=(), microphone=(self), geolocation=()',
 };
 
 // Cache : fichiers fingérprintés par Vite (assets/*-hash.js) = 1 an ; HTML et service worker = jamais.

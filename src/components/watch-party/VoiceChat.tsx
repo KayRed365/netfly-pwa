@@ -9,7 +9,9 @@ import { getParticipantId } from '@/lib/watch-party';
  *
  * - Audio pair-à-pair WebRTC (aucun flux audio ne passe par nos serveurs).
  * - Signalisation via Supabase Realtime (canal voice-<roomId>).
- * - Détection de voix locale et distante (AnalyserNode) pour piloter le film :
+ * - Le film est lu par le Netfly Player dans une iframe : on ne touche donc
+ *   jamais à une balise <video>, on lui envoie des messages via les fonctions
+ *   exposées par la salle (window.__netflyRoomVolume / __netflyRoomPause).
  *     duck  : le son du film baisse à 20 % pendant qu'on parle, puis remonte ;
  *     keep  : on ne touche pas au film ;
  *     pause : la première voix détectée met le film en pause pour tout le monde.
@@ -30,9 +32,16 @@ const ICE: RTCConfiguration = {
 const MODE_KEY = 'netfly_voice_mode';
 const THRESHOLD = 0.045; // niveau RMS considéré comme de la voix
 const HOLD_MS = 900;
+const DUCK = 0.2;
 
-function findVideo(): HTMLVideoElement | null {
-  return document.querySelector<HTMLVideoElement>('video');
+type RoomBridge = { __netflyRoomVolume?: (v: number) => void; __netflyRoomPause?: () => void };
+const room = () => window as unknown as RoomBridge;
+
+function setFilmVolume(v: number) {
+  room().__netflyRoomVolume?.(Math.max(0, Math.min(1, v)));
+}
+function pauseFilm() {
+  room().__netflyRoomPause?.();
 }
 
 function rms(analyser: AnalyserNode, buf: Float32Array) {
@@ -57,7 +66,9 @@ export default function VoiceChat({ roomId, myName }: { roomId: string; myName: 
   const ctxRef = useRef<AudioContext | null>(null);
   const analysers = useRef(new Map<string, AnalyserNode>());
   const lastVoice = useRef(0);
-  const baseVolume = useRef<number | null>(null);
+  // Volume courant envoyé au Player (1 = volume normal choisi par l'utilisateur dans le Player).
+  const filmVol = useRef(1);
+  const lastSent = useRef(1);
   const modeRef = useRef(mode);
   const pausedByVoice = useRef(0);
 
@@ -78,6 +89,18 @@ export default function VoiceChat({ roomId, myName }: { roomId: string; myName: 
     an.fftSize = 512;
     src.connect(an);
     analysers.current.set(id, an);
+  }, []);
+
+  const dropPeer = useCallback((id: string) => {
+    pcs.current.get(id)?.close();
+    pcs.current.delete(id);
+    analysers.current.delete(id);
+    document.querySelectorAll(`audio[data-peer="${id}"]`).forEach((a) => a.remove());
+    setPeers((p) => {
+      const n = { ...p };
+      delete n[id];
+      return n;
+    });
   }, []);
 
   const makePeer = useCallback(
@@ -105,21 +128,8 @@ export default function VoiceChat({ roomId, myName }: { roomId: string; myName: 
       };
       return pc;
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [me, send, attachAnalyser]
+    [me, send, attachAnalyser, dropPeer]
   );
-
-  const dropPeer = (id: string) => {
-    pcs.current.get(id)?.close();
-    pcs.current.delete(id);
-    analysers.current.delete(id);
-    document.querySelectorAll(`audio[data-peer="${id}"]`).forEach((a) => a.remove());
-    setPeers((p) => {
-      const n = { ...p };
-      delete n[id];
-      return n;
-    });
-  };
 
   const leave = useCallback(() => {
     send({ kind: 'bye', from: me });
@@ -132,9 +142,10 @@ export default function VoiceChat({ roomId, myName }: { roomId: string; myName: 
     chanRef.current = null;
     ctxRef.current?.close().catch(() => undefined);
     ctxRef.current = null;
-    const v = findVideo();
-    if (v && baseVolume.current !== null) v.volume = baseVolume.current;
-    baseVolume.current = null;
+    // On rend au film son volume normal.
+    if (filmVol.current !== 1) setFilmVolume(1);
+    filmVol.current = 1;
+    lastSent.current = 1;
     setPeers({});
     setJoined(false);
   }, [me, send]);
@@ -172,11 +183,8 @@ export default function VoiceChat({ roomId, myName }: { roomId: string; myName: 
         } else if (msg.kind === 'bye') {
           dropPeer(msg.from);
         } else if (msg.kind === 'voice-pause') {
-          const v = findVideo();
-          if (v && !v.paused) {
-            v.pause();
-            toast.info(`${msg.name} parle : film en pause`);
-          }
+          pauseFilm();
+          toast.info(`${msg.name} parle : film en pause`);
         }
       });
       ch.subscribe((status) => {
@@ -218,21 +226,20 @@ export default function VoiceChat({ roomId, myName }: { roomId: string; myName: 
 
       if (anyone) lastVoice.current = now;
       const active = now - lastVoice.current < HOLD_MS;
-      const v = findVideo();
       const m = modeRef.current;
 
-      if (v && m === 'duck') {
-        if (baseVolume.current === null) baseVolume.current = v.volume;
-        const target = active ? baseVolume.current * 0.2 : baseVolume.current;
-        v.volume = v.volume + (target - v.volume) * 0.15; // fondu doux
-      } else if (v && baseVolume.current !== null) {
-        v.volume = baseVolume.current;
-        baseVolume.current = null;
+      const target = m === 'duck' && active ? DUCK : 1;
+      filmVol.current = filmVol.current + (target - filmVol.current) * 0.15; // fondu doux
+      if (Math.abs(target - filmVol.current) < 0.01) filmVol.current = target;
+      // On n'envoie un message au Player que si le volume a vraiment bougé.
+      if (Math.abs(filmVol.current - lastSent.current) > 0.02 || (filmVol.current === target && lastSent.current !== target)) {
+        lastSent.current = filmVol.current;
+        setFilmVolume(filmVol.current);
       }
 
-      if (v && m === 'pause' && talking[me] && !v.paused && now - pausedByVoice.current > 4000) {
+      if (m === 'pause' && talking[me] && now - pausedByVoice.current > 4000) {
         pausedByVoice.current = now;
-        v.pause();
+        pauseFilm();
         send({ kind: 'voice-pause', from: me, name: myName });
       }
       raf = requestAnimationFrame(tick);
