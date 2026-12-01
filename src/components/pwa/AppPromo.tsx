@@ -7,6 +7,9 @@ import '@/styles/player-bridge.css';
  * Popup affichée à chaque chargement de la PWA (tant que l'utilisateur n'a pas
  * coché « Ne plus afficher »). Présente les applications Netfly (Android / Windows).
  * Jamais affichée dans l'app native.
+ *
+ * data-no-immersive : un clic dans la popup ne déclenche PAS le plein écran
+ * automatique de l'app installée (c'est ce qui la faisait disparaître).
  */
 const KEY = 'nf_app_promo_off';
 const APK_URL = (import.meta.env.VITE_APK_URL as string | undefined) || '';
@@ -29,55 +32,76 @@ export default function AppPromo() {
   const [never, setNever] = useState(false);
 
   useEffect(() => {
+    if (isNativeShell()) return;
     let off = false;
-    try { off = localStorage.getItem(KEY) === '1'; } catch { /* ignore */ }
-    if (off || isNativeShell()) return;
-    const t = window.setTimeout(() => setOpen(true), isInstalledApp() ? 1200 : 1800);
+    try { off = localStorage.getItem(KEY) === '1'; } catch { /* stockage indisponible */ }
+    if (off) return;
+    const t = window.setTimeout(() => setOpen(true), 1200);
     return () => window.clearTimeout(t);
   }, []);
-
-  const close = () => {
-    if (never) { try { localStorage.setItem(KEY, '1'); } catch { /* ignore */ } }
-    setOpen(false);
-  };
 
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }); // eslint-disable-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, never]);
+
+  function close() {
+    if (never) { try { localStorage.setItem(KEY, '1'); } catch { /* ignore */ } }
+    setOpen(false);
+  }
 
   if (!open) return null;
+  const installed = isInstalledApp();
 
   return (
-    <div className="ap-backdrop" onClick={close}>
-      <div className="ap-card glass" onClick={(e) => e.stopPropagation()} role="dialog" aria-labelledby="ap-title">
-        <button className="glass-icon ap-close" onClick={close} aria-label="Fermer"><X className="h-4 w-4" /></button>
+    <div
+      className="ap-backdrop"
+      data-no-immersive
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ap-title"
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => { if (e.target === e.currentTarget) close(); }}
+    >
+      <div className="ap-card glass" data-no-immersive onClick={(e) => e.stopPropagation()}>
+        <button type="button" className="glass-button !p-2 ap-close" aria-label="Fermer" onClick={close}>
+          <X className="h-4 w-4" />
+        </button>
+
         <span className="ap-badge">APPLICATION NETFLY</span>
-        <h2 id="ap-title" className="ap-title">Netfly, <span className="ap-gold">version cinéma</span>.</h2>
+        <h2 id="ap-title" className="ap-title">Netfly, <span className="ap-gold">version cinéma.</span></h2>
         <p className="ap-sub">L’application pour Android et Windows, pensée pour le grand écran.</p>
+
         <ul className="ap-perks">
           {PERKS.map(({ icon: Icon, title, text }) => (
             <li key={title}>
-              <span className="ap-ico"><Icon className="h-4 w-4" strokeWidth={1.8} /></span>
+              <span className="ap-ico"><Icon className="h-4 w-4" /></span>
               <span><b>{title}</b><small>{text}</small></span>
             </li>
           ))}
         </ul>
+
         <div className="ap-actions">
-          {APK_URL
-            ? <a className="glass-button-primary" href={APK_URL}><Smartphone className="h-4 w-4" />Android</a>
-            : <span className="glass-button opacity-60 justify-center"><Smartphone className="h-4 w-4" />Android · bientôt</span>}
-          {EXE_URL
-            ? <a className="glass-button-primary" href={EXE_URL}><MonitorDown className="h-4 w-4" />Windows</a>
-            : <span className="glass-button opacity-60 justify-center"><MonitorDown className="h-4 w-4" />Windows · bientôt</span>}
+          {APK_URL ? (
+            <a className="glass-button glass-gold" href={APK_URL} target="_blank" rel="noopener noreferrer"><Smartphone className="h-4 w-4 mr-2" />Android</a>
+          ) : (
+            <span className="glass-button opacity-60 justify-center" aria-disabled="true"><Smartphone className="h-4 w-4 mr-2" />Android · bientôt</span>
+          )}
+          {EXE_URL ? (
+            <a className="glass-button glass-gold" href={EXE_URL} target="_blank" rel="noopener noreferrer"><MonitorDown className="h-4 w-4 mr-2" />Windows</a>
+          ) : (
+            <span className="glass-button opacity-60 justify-center" aria-disabled="true"><MonitorDown className="h-4 w-4 mr-2" />Windows · bientôt</span>
+          )}
         </div>
+
         <label className="ap-check">
           <input type="checkbox" checked={never} onChange={(e) => setNever(e.target.checked)} />
-          Ne plus afficher
+          Ne plus afficher ce message
         </label>
-        <p className="ap-foot">Qualité maximale selon les titres disponibles.</p>
+        <p className="ap-foot">{installed ? 'Vous utilisez déjà Netfly en application web. ' : ''}Qualité maximale selon les titres disponibles.</p>
       </div>
     </div>
   );

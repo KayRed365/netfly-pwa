@@ -1,17 +1,36 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, Users } from 'lucide-react';
-import { buildPlayerUrl, isPlayerMessage, postToPlayer, type BridgeKind, type BridgeSource } from '@/lib/player-bridge';
+import { buildPlayerUrl, isPlayerMessage, type BridgeKind, type BridgeSource } from '@/lib/player-bridge';
 import '@/styles/player-bridge.css';
 
 /**
  * Pont unique vers le Netfly Player (service séparé). Utilisé partout :
- * films, épisodes, bande-annonce, Live TV. La Watch Party pilote le même
- * Player via `frameRef` + postMessage.
+ * films, épisodes, bande-annonce, Live TV, Watch Party (via frameRef).
  *
- * - N'affiche QUE le lecteur (mode embed=player côté Player), jamais sa page.
- * - Si une source échoue, passe automatiquement à la suivante.
- * - Remonte la progression toutes les 10 s (Continuer à regarder).
+ * - La PWA n'ajoute AUCUN contrôle par-dessus : tout (retour, sources,
+ *   erreurs) est dessiné par le Player lui-même. Avant, la PWA posait ses
+ *   propres boutons au-dessus de ceux du Player : d'où la superposition.
+ * - Si une source échoue, la suivante est essayée automatiquement.
+ * - Live : flux direct d'abord ; s'il échoue (http, en-têtes, CORS), repli
+ *   via le relais du Player/Onyx, comme dans l'onglet Live du Player.
  */
+const RELAY_BASE = ((import.meta.env.VITE_STREAM_RELAY as string | undefined) || 'https://onyx-tv-api-production.up.railway.app').replace(/\/+$/, '');
+
+function relayed(url: string) {
+  return `${RELAY_BASE}/player/stream?url=${encodeURIComponent(url)}`;
+}
+
+function expand(list: BridgeSource[], kind: BridgeKind): BridgeSource[] {
+  const out: BridgeSource[] = [];
+  for (const s of list) {
+    const isHttp = /^http:\/\//i.test(s.url);
+    const isStream = /\.m3u8|\.ts(\?|$)|\/live\/|mpegurl/i.test(s.url);
+    // Un flux http est bloqué sur un site https : on passe directement par le relais.
+    if (!isHttp) out.push(s);
+    if (kind === 'live' && (isHttp || isStream)) out.push({ ...s, url: relayed(s.url), label: (s.label || 'Flux') + ' · relais' });
+  }
+  return out;
+}
+
 interface Props {
   sources: BridgeSource[];
   title: string;
@@ -24,106 +43,82 @@ interface Props {
   onWatchParty?: () => void;
   frameRef?: React.MutableRefObject<HTMLIFrameElement | null>;
   onMessage?: (m: Record<string, unknown>) => void;
+  /** Watch Party : le pont reste dans son conteneur au lieu de couvrir l'écran. */
+  inline?: boolean;
 }
 
-export default function PlayerBridge({ sources, title, sub, kind = 'movie', startAt = 0, onClose, onProgress, onEnded, onWatchParty, frameRef, onMessage }: Props) {
+export default function PlayerBridge({ sources, title, sub, kind = 'movie', startAt = 0, onClose, onProgress, onEnded, frameRef, onMessage, inline }: Props) {
   const ownRef = useRef<HTMLIFrameElement | null>(null);
   const ref = frameRef ?? ownRef;
-  const list = useMemo(() => sources.filter((s) => s && /^https?:\/\//i.test(s.url)), [sources]);
+  const list = useMemo(() => expand(sources.filter((s) => s && /^https?:\/\//i.test(s.url)), kind), [sources, kind]);
   const [idx, setIdx] = useState(0);
-  const [failed, setFailed] = useState<string | null>(null);
-  const [menu, setMenu] = useState(false);
+  const [failed, setFailed] = useState(false);
   const lastT = useRef(startAt);
 
-  // L'URL initiale ne dépend que de la première source : les changements passent ensuite par postMessage (pas de rechargement).
-  const initialUrl = useMemo(() => (list[0] ? buildPlayerUrl({ src: list[0].url, title, sub, t: startAt, kind }) : ''), [list.length ? list[0].url : '']); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setIdx(0); setFailed(false); }, [list]);
 
-  const loadAt = useCallback((i: number, t = 0) => {
-    const s = list[i];
-    if (!s) return;
-    setIdx(i);
-    setFailed(null);
-    postToPlayer(ref.current, { netfly: 'load', src: s.url, title, sub: sub || s.label || '', t });
-  }, [list, ref, title, sub]);
+  const next = useCallback(() => {
+    setIdx((i) => {
+      if (i + 1 < list.length) return i + 1;
+      setFailed(true);
+      return i;
+    });
+  }, [list.length]);
 
   useEffect(() => {
     const onMsg = (e: MessageEvent) => {
       if (!isPlayerMessage(e)) return;
-      const m = e.data;
-      onMessage?.(m as unknown as Record<string, unknown>);
+      const m = e.data as unknown as Record<string, unknown> & { netfly: string };
+      onMessage?.(m);
       switch (m.netfly) {
-        case 'close': onClose(); break;
-        case 'progress': lastT.current = m.t; onProgress?.(m.t, m.d); break;
-        case 'ended': onEnded?.(); break;
-        case 'error':
-          if (idx + 1 < list.length) loadAt(idx + 1, lastT.current);
-          else setFailed(m.detail || 'Aucune source ne répond pour le moment.');
+        case 'progress':
+          lastT.current = Number(m.t) || 0;
+          onProgress?.(lastT.current, (m.d as number | null) ?? null);
           break;
+        case 'ended': onEnded?.(); break;
+        case 'error': next(); break;
+        case 'close': onClose(); break;
       }
     };
     window.addEventListener('message', onMsg);
     return () => window.removeEventListener('message', onMsg);
-  }, [idx, list.length, loadAt, onClose, onEnded, onProgress, onMessage]);
+  }, [next, onClose, onEnded, onMessage, onProgress]);
 
   useEffect(() => {
+    if (inline) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.fullscreenElement) onClose(); };
+    window.addEventListener('keydown', onKey);
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    return () => { document.body.style.overflow = prev; };
-  }, []);
+    return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = prev; };
+  }, [inline, onClose]);
+
+  const cur = list[idx];
+  const src = cur ? buildPlayerUrl({ src: cur.url, title, sub: sub || cur.label, t: idx === 0 ? startAt : lastT.current, kind }) : '';
 
   return (
-    <div className="pb-backdrop" role="dialog" aria-label={title}>
+    <div className={inline ? 'pb-inline' : 'pb-backdrop'} data-no-immersive>
       <div className="pb-shell">
-        {initialUrl ? (
+        {cur && !failed && (
           <iframe
+            key={src}
             ref={ref}
-            src={initialUrl}
+            src={src}
             title={title}
             className="pb-frame"
             allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
             allowFullScreen
             referrerPolicy="origin"
           />
-        ) : (
-          <div className="pb-empty">
-            <p>Aucune source disponible pour l'instant.</p>
-            <button className="glass-button" onClick={onClose}>Fermer</button>
-          </div>
         )}
-
-        {(list.length > 1 || onWatchParty) && (
-          <div className="pb-tools">
-            {onWatchParty && (
-              <button className="glass-button pb-chip" onClick={onWatchParty}><Users className="h-4 w-4" /><span className="hidden sm:inline">Watch Party</span></button>
-            )}
-            {list.length > 1 && (
-              <div className="relative">
-                <button className="glass-button pb-chip" onClick={() => setMenu((v) => !v)}>
-                  <span className="truncate max-w-[140px]">{list[idx]?.label || `Source ${idx + 1}`}</span>
-                  <ChevronDown className="h-4 w-4" />
-                </button>
-                {menu && (
-                  <div className="pb-menu glass">
-                    {list.map((s, i) => (
-                      <button key={s.url + i} className={i === idx ? 'on' : ''} onClick={() => { setMenu(false); loadAt(i, lastT.current); }}>
-                        {s.label || `Source ${i + 1}`}{s.lang ? <em>{s.lang}</em> : null}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {failed && (
+        {(!cur || failed) && (
           <div className="pb-fail">
-            <div className="glass pb-fail-card">
-              <h3>Lecture impossible</h3>
-              <p>{failed}</p>
+            <div className="pb-fail-card glass">
+              <h3>{cur ? 'Lecture impossible' : 'Aucune source disponible'}</h3>
+              <p>{cur ? `Aucune des ${list.length} sources n’a répondu. Réessaie, ou choisis un autre titre.` : 'Ce titre n’a pas encore de source sur Netfly.'}</p>
               <div className="pb-fail-actions">
-                {list.length > 1 && <button className="glass-button" onClick={() => loadAt(0, lastT.current)}>Réessayer</button>}
-                <button className="glass-button-primary" onClick={onClose}>Fermer</button>
+                {cur && <button className="glass-button glass-gold" onClick={() => { setFailed(false); setIdx(0); }}>Réessayer</button>}
+                <button className="glass-button" onClick={onClose}>Fermer</button>
               </div>
             </div>
           </div>
