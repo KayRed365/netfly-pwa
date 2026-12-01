@@ -112,10 +112,8 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
   // Messages venant du Player.
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
-      if (PLAYER_ORIGIN && event.origin !== PLAYER_ORIGIN) return;
-      const m = event.data;
-      if (!isPlayerMessage(m)) return;
-      const data = m as unknown as { netfly: string; t?: number; user?: boolean; paused?: boolean };
+      if (!isPlayerMessage(event)) return;
+      const data = event.data as unknown as { netfly: string; t?: number; user?: boolean; paused?: boolean };
 
       switch (data.netfly) {
         case 'mounted':
