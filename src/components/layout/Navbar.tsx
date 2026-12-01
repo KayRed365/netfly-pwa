@@ -9,7 +9,14 @@ export default function Navbar() {
   const [scrolled, setScrolled] = useState(false);
 
   useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 24);
+    // Hystérésis : on passe en "scrolled" à 28px et on revient à 8px, pour que
+    // la navbar ne clignote pas pendant un scroll hésitant.
+    let state = false;
+    const onScroll = () => {
+      const y = window.scrollY;
+      if (!state && y > 28) { state = true; setScrolled(true); }
+      else if (state && y < 8) { state = false; setScrolled(false); }
+    };
     onScroll();
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => window.removeEventListener('scroll', onScroll);
@@ -18,7 +25,7 @@ export default function Navbar() {
   const links = [
     { to: '/', label: 'Accueil', icon: Home },
     { to: '/browse', label: 'Explorer', icon: Clapperboard },
-    { to: '/live', label: 'Live TV', icon: Radio },
+    { to: '/live', label: 'Live TV', icon: Radio, live: true },
     { to: '/watch-party', label: 'Watch Party', short: 'Party', icon: Users, badge: true },
     { to: '/favorites', label: 'Ma Liste', icon: Heart },
   ];
@@ -28,13 +35,12 @@ export default function Navbar() {
 
   return (
     <>
-      {/* Zone draggable quand l'app tourne en window-controls-overlay */}
       <div className="titlebar-drag" aria-hidden="true" />
 
-      <nav className={`nav-top ${scrolled ? 'scrolled' : 'at-top'}`}>
+      <nav className={`nav-top ${scrolled ? 'scrolled' : ''}`}>
         <div className="nav-inner">
           <Link to="/" className="flex shrink-0 items-center gap-2.5">
-            <img src={logoImage} alt="" className="h-9 w-9 object-contain" />
+            <img src={logoImage} alt="" className="h-8 w-8 object-contain" />
             <span className="text-lg font-semibold tracking-tight">Netfly</span>
           </Link>
 
@@ -43,7 +49,7 @@ export default function Navbar() {
               <Link
                 key={link.to}
                 to={link.to}
-                className={`nav-link ${isActive(link.to) ? 'active' : ''}`}
+                className={`nav-link ${link.live ? 'live' : ''} ${isActive(link.to) ? 'active' : ''}`}
               >
                 <link.icon className="h-4 w-4" strokeWidth={1.75} />
                 {link.label}
@@ -59,20 +65,19 @@ export default function Navbar() {
 
           <div className="flex shrink-0 items-center gap-2">
             <PWAInstallButton />
-            <Link to="/search" className="glass-icon" aria-label="Rechercher">
+            <Link to="/search" className="glass-icon !h-10 !w-10" aria-label="Rechercher">
               <Search className="h-[18px] w-[18px]" strokeWidth={1.75} />
             </Link>
           </div>
         </div>
       </nav>
 
-      {/* Barre d'onglets mobile : schéma des apps natives, libère le haut. */}
       <nav className="bottom-nav">
         {links.map((link) => (
           <Link
             key={link.to}
             to={link.to}
-            className={`bottom-nav-item ${isActive(link.to) ? 'active' : ''}`}
+            className={`bottom-nav-item ${link.live ? 'live' : ''} ${isActive(link.to) ? 'active' : ''}`}
           >
             {link.badge && (
               <span className="bn-badge">
