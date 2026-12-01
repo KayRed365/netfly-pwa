@@ -8,7 +8,10 @@ import PlayerModal from '@/components/ui/player-modal';
 import Lightbox, { type LightboxSource } from '@/components/ui/lightbox';
 import EpisodeRow from '@/components/ui/episode-row';
 import type { EpisodeView } from '@/components/ui/episode-sheet';
+import { TitleHonors, TitleTagline, TitleExtrasSections } from '@/components/ui/title-extras';
 import { isFavorite, toggleFavorite } from '@/lib/api';
+import { getTitleExtra, type TitleExtra } from '@/lib/catalog-extra';
+import { getEpisodeSources, getSeasonAvailable } from '@/lib/catalog-episodes';
 import {
   getSeason,
   getSources,
@@ -20,6 +23,8 @@ import {
   type TitleCard,
   type TitleDetails,
 } from '@/lib/catalog';
+
+type PlayOption = { url: string; player: string; version: string };
 
 /** Bande-annonce IMDb lue directement (HLS ou MP4), sans passer par nos serveurs. */
 function TrailerPlayer({ hls, mp4, onClose }: { hls?: string | null; mp4?: string | null; onClose: () => void }) {
@@ -68,6 +73,22 @@ function formatRuntime(minutes?: number) {
   return h ? `${h}h${String(m).padStart(2, '0')}` : `${m} min`;
 }
 
+/** Résout une liste de jetons de source en options de lecture (Premium exclu du web). */
+async function resolveOptions(
+  list: Array<{ id?: string; hoster?: string; lang?: string }>
+): Promise<PlayOption[]> {
+  const usable = list.filter((s) => !!s.id);
+  const resolved = await Promise.allSettled(usable.map((s) => resolvePlayUrl(s.id as string)));
+  return resolved
+    .map((result, index) =>
+      result.status === 'fulfilled'
+        ? { url: result.value.url, player: usable[index].hoster || 'Lecteur', version: usable[index].lang || 'VF' }
+        : null
+    )
+    .filter((option): option is PlayOption => !!option)
+    .filter((option) => !option.player.toLowerCase().includes('premium'));
+}
+
 interface LightboxState {
   items: LightboxSource[];
   index: number;
@@ -81,14 +102,17 @@ export default function TitleDetail() {
   const state = (location.state || {}) as { preview?: TitleCard; autoplay?: boolean };
 
   const [details, setDetails] = useState<TitleDetails | null>(null);
+  const [extra, setExtra] = useState<TitleExtra | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [season, setSeason] = useState<number | null>(null);
   const [episodes, setEpisodes] = useState<Episode[]>([]);
   const [episodesLoading, setEpisodesLoading] = useState(false);
   const [seasonAnnounced, setSeasonAnnounced] = useState(false);
+  const [playableEpisodes, setPlayableEpisodes] = useState<number[]>([]);
+  const [playingEpisode, setPlayingEpisode] = useState<number | null>(null);
   const [sources, setSources] = useState<SourceLink[]>([]);
   const [sourcesState, setSourcesState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
-  const [player, setPlayer] = useState<{ title: string; options: Array<{ url: string; player: string; version: string }> } | null>(null);
+  const [player, setPlayer] = useState<{ title: string; options: PlayOption[] } | null>(null);
   const [playError, setPlayError] = useState<string | null>(null);
   const [showTrailer, setShowTrailer] = useState(false);
   const [synopsisOpen, setSynopsisOpen] = useState(false);
@@ -100,12 +124,15 @@ export default function TitleDetail() {
   useEffect(() => {
     let cancelled = false;
     setDetails(null);
+    setExtra(null);
     setError(null);
     setSeason(null);
     setEpisodes([]);
+    setPlayableEpisodes([]);
     setSources([]);
     setSourcesState('idle');
     setSynopsisOpen(false);
+    setIsFav(isFavorite(`/t/${token}`));
     window.scrollTo({ top: 0 });
     getTitle(token)
       .then((data) => {
@@ -114,6 +141,10 @@ export default function TitleDetail() {
         if (data.kind === 'series' && data.seasons?.length) setSeason(data.seasons[0]);
       })
       .catch(() => !cancelled && setError('Cette fiche est introuvable ou momentanément indisponible.'));
+    // Détails enrichis chargés à part : ils ne retardent jamais la fiche.
+    getTitleExtra(token)
+      .then((data) => !cancelled && setExtra(data))
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
@@ -140,6 +171,7 @@ export default function TitleDetail() {
     let cancelled = false;
     setEpisodesLoading(true);
     setSeasonAnnounced(false);
+    setPlayableEpisodes([]);
     getSeason(token, season)
       .then((data: any) => {
         if (cancelled) return;
@@ -152,10 +184,19 @@ export default function TitleDetail() {
         setSeasonAnnounced(true);
       })
       .finally(() => !cancelled && setEpisodesLoading(false));
+
+    // Épisodes réellement jouables chez nos sources pour cette saison.
+    if (details) {
+      getSeasonAvailable(token, season, {
+        title: details.title,
+        original_title: details.original_title,
+        year: details.year,
+      }).then((list) => !cancelled && setPlayableEpisodes(list));
+    }
     return () => {
       cancelled = true;
     };
-  }, [season, token]);
+  }, [season, token, details]);
 
   const playableSources = useMemo(() => sources.filter((s) => !!s.id), [sources]);
   const seasonsWithLinks = useMemo(
@@ -167,19 +208,7 @@ export default function TitleDetail() {
     if (!view || playableSources.length === 0) return;
     setPlayError(null);
     try {
-      const resolved = await Promise.allSettled(playableSources.map((s) => resolvePlayUrl(s.id as string)));
-      const options = resolved
-        .map((result, index) =>
-          result.status === 'fulfilled'
-            ? {
-                url: result.value.url,
-                player: playableSources[index].hoster || 'Lecteur',
-                version: playableSources[index].lang || 'VF',
-              }
-            : null
-        )
-        .filter((option): option is { url: string; player: string; version: string } => !!option)
-        .filter((option) => !option.player.toLowerCase().includes('premium'));
+      const options = await resolveOptions(playableSources);
       if (options.length === 0) {
         setPlayError('Aucune source ne répond pour le moment.');
         return;
@@ -187,6 +216,30 @@ export default function TitleDetail() {
       setPlayer({ title: view.title, options });
     } catch {
       setPlayError('Lecture indisponible pour le moment.');
+    }
+  }
+
+  async function playEpisode(episode: number) {
+    if (!details || season === null || playingEpisode !== null) return;
+    setPlayError(null);
+    setPlayingEpisode(episode);
+    try {
+      const list = await getEpisodeSources(token, season, episode, {
+        title: details.title,
+        original_title: details.original_title,
+        year: details.year,
+      });
+      const options = await resolveOptions(list);
+      if (options.length === 0) {
+        setPlayError(`Aucune source ne répond pour l'épisode ${episode}.`);
+        return;
+      }
+      const label = String(episode).padStart(2, '0');
+      setPlayer({ title: `${details.title} · S${season} É${label}`, options });
+    } catch {
+      setPlayError('Lecture de cet épisode indisponible pour le moment.');
+    } finally {
+      setPlayingEpisode(null);
     }
   }
 
@@ -259,8 +312,9 @@ export default function TitleDetail() {
     .filter((p) => !!p.photo)
     .map((p) => ({ src: p.photo as string, caption: p.role ? `${p.name} · ${p.role}` : p.name }));
   const posterGallery: LightboxSource[] = [{ src: posterFor(view.poster, 'full'), caption: view.title }];
-  const seasonHasLinks = season !== null && seasonsWithLinks.has(season);
+  const seasonHasLinks = season !== null && (seasonsWithLinks.has(season) || playableEpisodes.length > 0);
   const upcomingCount = (episodes as EpisodeView[]).filter((e) => e.status === 'upcoming' || e.status === 'announced').length;
+  const firstPlayable = !isMovie && playableEpisodes.length > 0 ? Math.min(...playableEpisodes) : null;
 
   return (
     <div className="min-h-screen bg-background">
@@ -292,6 +346,7 @@ export default function TitleDetail() {
               {view.original_title && view.original_title !== view.title && (
                 <p className="mt-1 text-[var(--fs-meta)] text-muted-foreground">{view.original_title}</p>
               )}
+              <TitleTagline extra={extra} />
 
               <div className="mt-3 flex flex-wrap items-center gap-1.5 animate-fade-in-up stagger-1">
                 {typeof view.rating === 'number' && view.rating > 0 && (
@@ -320,6 +375,8 @@ export default function TitleDetail() {
                   <span key={genre} className="glass-badge !text-white/70">{genre}</span>
                 ))}
               </div>
+
+              <TitleHonors extra={extra} />
 
               {view.synopsis && (
                 <button
@@ -362,6 +419,21 @@ export default function TitleDetail() {
                         : 'Bientôt disponible'}
                   </button>
                 )}
+                {firstPlayable !== null && season !== null && (
+                  <button
+                    onClick={() => playEpisode(firstPlayable)}
+                    disabled={playingEpisode !== null}
+                    className="glass-button-primary disabled:opacity-50"
+                    style={{ padding: '11px 24px' }}
+                  >
+                    {playingEpisode === firstPlayable ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Play className="h-4 w-4 fill-current" />
+                    )}
+                    Regarder S{season} É{firstPlayable}
+                  </button>
+                )}
                 {hasTrailer && (
                   <button onClick={() => setShowTrailer(true)} className="glass-button" style={{ padding: '11px 20px' }}>
                     <Film className="h-4 w-4" strokeWidth={1.75} /> Bande-annonce
@@ -397,6 +469,7 @@ export default function TitleDetail() {
                 {!episodesLoading && episodes.length > 0 && (
                   <span className="ml-2 text-[var(--fs-meta)] font-normal text-muted-foreground">
                     {episodes.length} épisode{episodes.length > 1 ? 's' : ''}
+                    {playableEpisodes.length > 0 ? ` · ${playableEpisodes.length} disponible${playableEpisodes.length > 1 ? 's' : ''}` : ''}
                     {upcomingCount > 0 ? ` · ${upcomingCount} à venir` : ''}
                   </span>
                 )}
@@ -426,7 +499,13 @@ export default function TitleDetail() {
                 ))}
               </div>
             ) : episodes.length > 0 ? (
-              <EpisodeRow episodes={episodes as EpisodeView[]} seasonHasLinks={seasonHasLinks} />
+              <EpisodeRow
+                episodes={episodes as EpisodeView[]}
+                seasonHasLinks={seasonHasLinks}
+                playableEpisodes={playableEpisodes}
+                playingEpisode={playingEpisode}
+                onPlayEpisode={playEpisode}
+              />
             ) : seasonAnnounced ? (
               <div className="page-x py-4">
                 <div className="glass inline-flex items-center gap-3 rounded-[16px] px-4 py-3 animate-fade-in">
@@ -439,7 +518,7 @@ export default function TitleDetail() {
             ) : null}
 
             <p className="page-x mt-1 text-[11px] text-muted-foreground">
-              Cliquez sur un épisode pour lire son résumé complet. Le point vert indique les saisons déjà trouvées chez nos sources.
+              Cliquez sur un épisode pour lire son résumé complet. Le bouton lecture apparaît sur les épisodes disponibles.
             </p>
           </section>
         )}
@@ -494,6 +573,8 @@ export default function TitleDetail() {
             </div>
           </section>
         )}
+
+        <TitleExtrasSections extra={extra} />
       </div>
 
       {lightbox && (

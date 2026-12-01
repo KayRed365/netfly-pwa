@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { X, CalendarClock, Clock } from 'lucide-react';
+import { X, CalendarClock, Clock, Play, Loader2 } from 'lucide-react';
 import ImdbIcon from '@/components/ui/imdb-icon';
 
 export interface EpisodeView {
@@ -21,17 +21,22 @@ export function formatAirDate(date?: string | null) {
 }
 
 /**
- * Panneau de detail d'un episode : texte complet (plus de troncature), image en
- * grand, date de diffusion. Ouverture en fondu + zoom doux, fermeture par Echap
- * ou clic a cote.
+ * Panneau de detail d'un episode : texte complet, image en grand, date de
+ * diffusion et lecture directe quand une source existe.
  */
 export default function EpisodeSheet({
   episode,
   available,
+  playable,
+  loading,
+  onPlay,
   onClose,
 }: {
   episode: EpisodeView;
   available: boolean;
+  playable?: boolean;
+  loading?: boolean;
+  onPlay?: () => void;
   onClose: () => void;
 }) {
   useEffect(() => {
@@ -82,7 +87,7 @@ export default function EpisodeSheet({
         <div className="max-h-[48vh] overflow-y-auto px-5 pb-6 pt-1 sm:px-6">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="glass-badge">
-              S{episode.season} · É{episode.episode}
+              S{episode.season} · E{episode.episode}
             </span>
             {typeof episode.rating === 'number' && episode.rating > 0 && (
               <span className="glass-badge !text-[var(--gold-bright)]">
@@ -96,16 +101,28 @@ export default function EpisodeSheet({
                 {upcoming ? `Sortie le ${date}` : date}
               </span>
             )}
-            {!upcoming && !available && <span className="glass-badge !text-white/60">Bientôt sur Netfly</span>}
+            {!upcoming && !playable && <span className="glass-badge !text-white/60">Bientot sur Netfly</span>}
           </div>
 
           <h3 className="mt-3 text-[clamp(18px,1vw+12px,24px)] font-semibold leading-tight">
-            {episode.title || `Épisode ${episode.episode}`}
+            {episode.title || `Episode ${episode.episode}`}
           </h3>
 
           <p className="mt-2 text-[var(--fs-body)] leading-relaxed text-white/75">
-            {episode.synopsis || 'Résumé pas encore publié.'}
+            {episode.synopsis || 'Resume pas encore publie.'}
           </p>
+
+          {playable && onPlay && (
+            <button
+              onClick={onPlay}
+              disabled={loading}
+              className="glass-button-primary mt-4 disabled:opacity-60"
+              style={{ padding: '11px 24px' }}
+            >
+              {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4 fill-current" />}
+              {loading ? 'Recherche des sources...' : 'Regarder cet episode'}
+            </button>
+          )}
         </div>
       </div>
     </div>

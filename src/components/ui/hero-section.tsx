@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Play, Info, Volume2, VolumeX } from 'lucide-react';
 import Hls from 'hls.js';
 import ImdbIcon from '@/components/ui/imdb-icon';
+import RankBadge from '@/components/ui/rank-badge';
 import { posterFor, titleHref, type TitleDetails } from '@/lib/catalog';
 
 interface HeroSectionProps {
@@ -21,19 +22,19 @@ function saveData(): boolean {
   return !!c.saveData || /(^|-)2g$/.test(c.effectiveType || '');
 }
 
+function compactVotes(n?: number) {
+  if (!n) return null;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace('.', ',')} M`;
+  if (n >= 1_000) return `${Math.round(n / 1_000)} k`;
+  return String(n);
+}
+
 /**
  * Hero d'accueil façon Netflix.
  *
- * Lecture de l'aperçu :
- * 1. MP4 en premier : un <video src> ne demande pas de CORS, contrairement à
- *    hls.js qui charge en XHR. C'était la cause la plus probable d'un aperçu
- *    qui ne démarrait jamais.
- * 2. HLS natif (Safari, iOS) ensuite.
- * 3. hls.js en dernier recours.
- *
- * L'image reste visible tant que la vidéo n'a pas produit d'image ('playing'),
- * puis fondu enchaîné. Pause dès qu'on quitte le haut de page ou l'onglet,
- * reprise quand on y revient. Rien ne passe par nos serveurs.
+ * Lecture de l'aperçu : MP4 d'abord (pas de CORS), puis HLS natif, puis hls.js.
+ * L'image reste visible jusqu'à la première image vidéo, puis fondu. Pause dès
+ * qu'on quitte le haut de page ou l'onglet. Rien ne passe par nos serveurs.
  */
 export default function HeroSection({ item, isLoading }: HeroSectionProps) {
   const [imgLoaded, setImgLoaded] = useState(false);
@@ -56,7 +57,6 @@ export default function HeroSection({ item, isLoading }: HeroSectionProps) {
     armedRef.current = false;
   }, [image]);
 
-  // Suivi du haut de page.
   useEffect(() => {
     const onScroll = () => setAtTop(window.scrollY < TOP_THRESHOLD);
     onScroll();
@@ -64,7 +64,6 @@ export default function HeroSection({ item, isLoading }: HeroSectionProps) {
     return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
-  // Branchement de la source, une seule fois par titre.
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !hasTrailer || saveData()) return;
@@ -115,15 +114,11 @@ export default function HeroSection({ item, isLoading }: HeroSectionProps) {
     };
   }, [mp4, hls, hasTrailer]);
 
-  // Pause / reprise selon la position et la visibilité de l'onglet.
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !armedRef.current) return;
-    if (atTop && !document.hidden) {
-      video.play().catch(() => undefined);
-    } else {
-      video.pause();
-    }
+    if (atTop && !document.hidden) video.play().catch(() => undefined);
+    else video.pause();
   }, [atTop]);
 
   useEffect(() => {
@@ -146,13 +141,17 @@ export default function HeroSection({ item, isLoading }: HeroSectionProps) {
     );
   }
 
+  const runtime = item.runtime_minutes
+    ? `${Math.floor(item.runtime_minutes / 60)}h${String(item.runtime_minutes % 60).padStart(2, '0')}`
+    : null;
   const meta = [
     item.year,
-    item.kind === 'series' ? 'Série' : null,
+    item.kind === 'series' ? 'Série' : runtime,
     ...(item.genres || []).slice(0, 2),
   ]
     .filter(Boolean)
     .join(' · ');
+  const votes = compactVotes(item.vote_count);
 
   return (
     <section className="hero">
@@ -165,7 +164,7 @@ export default function HeroSection({ item, isLoading }: HeroSectionProps) {
           className="absolute inset-0"
           style={{
             objectPosition: isBackdrop ? 'center 30%' : 'center 20%',
-            opacity: imgLoaded && !videoOn ? 1 : videoOn ? 0 : 0,
+            opacity: imgLoaded && !videoOn ? 1 : 0,
             transition: 'opacity .9s cubic-bezier(.4,0,.2,1)',
           }}
           fetchPriority="high"
@@ -178,13 +177,9 @@ export default function HeroSection({ item, isLoading }: HeroSectionProps) {
             loop
             preload="none"
             onPlaying={() => setVideoOn(true)}
-            onPause={() => undefined}
             onEnded={() => setVideoOn(false)}
             className="absolute inset-0"
-            style={{
-              opacity: videoOn ? 1 : 0,
-              transition: 'opacity .9s cubic-bezier(.4,0,.2,1)',
-            }}
+            style={{ opacity: videoOn ? 1 : 0, transition: 'opacity .9s cubic-bezier(.4,0,.2,1)' }}
             aria-hidden
           />
         )}
@@ -192,6 +187,10 @@ export default function HeroSection({ item, isLoading }: HeroSectionProps) {
       <div className="hero-scrim" />
 
       <div className="hero-body">
+        {typeof item.rank === 'number' && item.rank > 0 && item.rank <= 10 && (
+          <RankBadge rank={item.rank} kind={item.kind} />
+        )}
+
         <h1 className="hero-title animate-fade-in-up">{item.title}</h1>
 
         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[var(--fs-meta)] text-muted-foreground animate-fade-in-up stagger-1">
@@ -199,14 +198,18 @@ export default function HeroSection({ item, isLoading }: HeroSectionProps) {
             <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--gold-bright)]">
               <ImdbIcon className="h-[14px] w-auto" />
               {item.rating.toFixed(1)}
+              {votes && <span className="font-normal text-white/45">({votes} votes)</span>}
             </span>
           )}
           {meta && <span>{meta}</span>}
+          {item.certifications?.[0] && (
+            <span className="rounded border border-white/25 px-1.5 text-[11px] leading-[1.6] text-white/70">
+              {item.certifications[0].split(':')[1]}
+            </span>
+          )}
         </div>
 
-        {item.synopsis && (
-          <p className="hero-synopsis mt-3 animate-fade-in-up stagger-2">{item.synopsis}</p>
-        )}
+        {item.synopsis && <p className="hero-synopsis mt-3 animate-fade-in-up stagger-2">{item.synopsis}</p>}
 
         <div className="mt-5 flex flex-wrap items-center gap-2.5 animate-fade-in-up stagger-3">
           <Link to={titleHref(item.id)} state={{ preview: item, autoplay: true }} className="glass-button-primary">
