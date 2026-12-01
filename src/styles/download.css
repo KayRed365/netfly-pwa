@@ -1,0 +1,141 @@
+/* Page /download : trois cartes au theme Netfly (fond sombre, or, glass). */
+
+.dl-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 24px 22px 22px;
+  border-radius: 22px;
+  background: #121212;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 10px 30px rgba(0, 0, 0, 0.35);
+  transition: transform 0.3s cubic-bezier(.2, .8, .2, 1), border-color 0.3s ease, box-shadow 0.3s ease;
+}
+.dl-card:hover {
+  transform: translateY(-3px);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+.dl-card.mine {
+  border-color: rgba(210, 174, 109, 0.55);
+  background:
+    radial-gradient(120% 80% at 50% 0%, rgba(210, 174, 109, 0.12), transparent 60%),
+    #121212;
+  box-shadow: 0 0 0 1px rgba(210, 174, 109, 0.18), 0 16px 40px rgba(0, 0, 0, 0.45);
+}
+
+.dl-foryou {
+  position: absolute;
+  top: -11px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 3px 12px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #8f6b2a, #f0d28f 45%, #b98c3e 70%, #e6c47e);
+  color: #070707;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(210, 174, 109, 0.3);
+}
+
+.dl-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  color: #f0d28f;
+  background: rgba(210, 174, 109, 0.1);
+  border: 1px solid rgba(210, 174, 109, 0.35);
+}
+.dl-card.mine .dl-ico {
+  color: #070707;
+  background: linear-gradient(135deg, #8f6b2a, #f0d28f 45%, #b98c3e 70%, #e6c47e);
+  border-color: transparent;
+}
+
+.dl-perks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.78);
+}
+.dl-perks li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dl-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 18px;
+  padding: 12px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.75);
+}
+.dl-steps li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dl-step-n {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: rgba(210, 174, 109, 0.16);
+  color: #f0d28f;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* Pastille discrete "Application" dans la navbar.
+   Les deux noms sont acceptes : la navbar pose .nav-app-pill. */
+.nav-app-pill,
+.nav-app-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(22, 22, 22, 0.52);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  backdrop-filter: blur(18px) saturate(160%);
+  transition: color 0.2s ease, border-color 0.2s ease, background-color 0.2s ease;
+}
+.nav-app-pill:hover,
+.nav-app-pill.active,
+.nav-app-chip:hover,
+.nav-app-chip.active {
+  color: #f0d28f;
+  border-color: rgba(210, 174, 109, 0.5);
+  background: rgba(210, 174, 109, 0.1);
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .nav-app-pill,
+  .nav-app-chip { background: rgba(22, 22, 22, 0.92); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dl-card { transition: none; }
+  .dl-card:hover { transform: none; }
+}

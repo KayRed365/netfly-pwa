@@ -1,49 +1,33 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  X,
-  Users,
-  Crown,
-  Play,
-  Pause,
-  SkipBack,
-  SkipForward,
-  Maximize,
-  Copy,
-  LogOut,
-  MessageCircle,
-  Shield,
-  ChevronDown,
-  Film,
-  Tv,
-  Minus,
-  ShieldOff,
-  Radio,
-  Monitor,
-  MonitorOff,
-  List,
-  Upload,
-  Download,
-  Construction,
+  X, Users, Crown, Copy, LogOut, MessageCircle, Shield, Film, Radio, List, Check,
 } from 'lucide-react';
-import { useWatchParty } from '@/hooks/useWatchParty';
-import { useFileTransfer } from '@/hooks/useFileTransfer';
-
-import {
-  WatchRoom,
-  leaveRoom,
-  RoomParticipant,
-  canPerformAction,
-  getCurrentParticipant,
-  updateRoomMedia,
-  subscribeToKickEvents,
-} from '@/lib/watch-party';
 import { toast } from 'sonner';
+import { useWatchParty } from '@/hooks/useWatchParty';
+import {
+  WatchRoom, RoomParticipant, leaveRoom, canPerformAction, getCurrentParticipant,
+  updateRoomMedia, subscribeToKickEvents, isHost as isRoomHost,
+} from '@/lib/watch-party';
+import { PLAYER_URL, PLAYER_ORIGIN, isPlayerMessage } from '@/lib/player-bridge';
 import ChatPanel from './ChatPanel';
 import PermissionsModal from './PermissionsModal';
-import LiveEmojiOverlay from './LiveEmojiOverlay';
 import ContentSelectorModal from './ContentSelectorModal';
-import EpisodeSelectorModal from './EpisodeSelectorModal';
-import ControlledVideo from './ControlledVideo';
+import '@/styles/player-bridge.css';
+import '@/styles/watch-party-room-v2.css';
+
+/**
+ * Salle Watch Party.
+ *
+ * La lecture est assurée par le Netfly Player (service séparé), chargé en
+ * iframe avec `embed=player&room=1`. Le Player dessine lui-même ses contrôles :
+ * la PWA ne pose plus aucun calque par-dessus (c'est ce qui bloquait le clic
+ * sur Play et donnait deux interfaces superposées).
+ *
+ * Synchronisation :
+ *   - l'hôte agit dans le Player -> message `user: true` -> diffusé à la salle ;
+ *   - l'invité reçoit -> la PWA commande SON Player (play/pause/seek) ;
+ *   - `lock=1` empêche un invité sans droit de contrôler la lecture.
+ */
 
 interface StreamOption {
   url: string;
@@ -58,924 +42,325 @@ interface WatchPartyPlayerProps {
   streamingOptions?: StreamOption[];
 }
 
-// Check if URL is a direct video source (MP4, M3U8, WebM) vs iframe player
-function isDirectVideoSource(url: string): boolean {
-  if (!url) return false;
-  const lowerUrl = url.toLowerCase();
-  return (
-    lowerUrl.includes('.mp4') ||
-    lowerUrl.includes('.m3u8') ||
-    lowerUrl.includes('.webm') ||
-    lowerUrl.includes('.mkv') ||
-    lowerUrl.includes('/manifest') ||
-    lowerUrl.includes('video/') ||
-    lowerUrl.includes('stream/') ||
-    lowerUrl.includes('cloudinary') || // Trust Cloudinary links
-    lowerUrl.includes('mux.dev') ||    // Trust Mux test links
-    lowerUrl.startsWith('blob:')       // Trust local blob URLs
-  );
+function initials(name: string) {
+  return (name || '?').trim().slice(0, 2).toUpperCase();
 }
 
-function normalizeStreamUrl(url?: string): string {
-  const trimmed = (url ?? '').trim();
-  if (!trimmed) return '';
+export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOptions = [] }: WatchPartyPlayerProps) {
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const readyRef = useRef(false);
+  const [currentRoom, setCurrentRoom] = useState<WatchRoom>(room);
+  const [showChat, setShowChat] = useState(true);
+  const [showSelector, setShowSelector] = useState(false);
+  const [showSources, setShowSources] = useState(false);
+  const [sourceIndex, setSourceIndex] = useState(0);
+  const [permTarget, setPermTarget] = useState<RoomParticipant | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [synced, setSynced] = useState(true);
 
-  let normalized = trimmed;
-  // Allow http(s), blob, and file protocols
-  // Note: blob: URLs do not usually have // after the protocol
-  if (!/^(https?|file):\/\/|^blob:/i.test(normalized)) {
-    normalized = `https://${normalized}`;
-  }
+  const amHost = isRoomHost(currentRoom);
 
+  const onRoomUpdate = useCallback((next: WatchRoom) => setCurrentRoom(next), []);
 
-  try {
-    const u = new URL(normalized);
-    if (!['http:', 'https:', 'blob:', 'file:'].includes(u.protocol)) return '';
-    return normalized;
-  } catch {
-    return '';
-  }
-}
+  /** Commande envoyée à NOTRE Player (jamais rediffusée ensuite : user=false). */
+  const post = useCallback((msg: Record<string, unknown>) => {
+    const win = frameRef.current?.contentWindow;
+    if (!win || !PLAYER_ORIGIN) return;
+    try { win.postMessage(msg, PLAYER_ORIGIN); } catch { /* iframe pas prête */ }
+  }, []);
 
-export default function WatchPartyPlayer({
-  room: initialRoom,
-  streamUrl: initialStreamUrl,
-  onClose,
-  streamingOptions: initialStreamingOptions,
-}: WatchPartyPlayerProps) {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
+  /** Reçoit l'état de l'hôte : on recale notre Player. */
+  const applyRemote = useCallback((time: number, action?: string) => {
+    if (!readyRef.current) return;
+    if (typeof time === 'number' && isFinite(time)) post({ netfly: 'seek', t: time });
+    if (action === 'play') post({ netfly: 'play' });
+    if (action === 'pause') post({ netfly: 'pause' });
+    setSynced(true);
+  }, [post]);
 
-  const [showControls, setShowControls] = useState(true);
-  const [showParticipants, setShowParticipants] = useState(false);
-  const [isChatVisible, setIsChatVisible] = useState(false);
-  const [showSourceSelector, setShowSourceSelector] = useState(false);
-  const [showContentSelector, setShowContentSelector] = useState(false);
-  const [showEpisodeSelector, setShowEpisodeSelector] = useState(false);
-  const [selectedParticipant, setSelectedParticipant] = useState<RoomParticipant | null>(null);
-  const [liveReactions, setLiveReactions] = useState<any[]>([]);
-  const [currentRoom, setCurrentRoom] = useState(initialRoom);
-  const [currentStreamUrl, setCurrentStreamUrl] = useState(initialStreamUrl);
-  const [streamingOptions, setStreamingOptions] = useState<StreamOption[]>(
-    initialStreamingOptions || []
+  const { participants, playbackState, isHost: hostFlag, participantId, broadcastAction, syncPlayback } =
+    useWatchParty({ room: currentRoom, onSync: applyRemote, onRoomUpdate });
+
+  const me = getCurrentParticipant(participants);
+  const canControl = amHost || hostFlag || canPerformAction(participants, 'canControl');
+  const canChangeMedia = amHost || canPerformAction(participants, 'canChangeMedia');
+
+  const sources = useMemo(
+    () => streamingOptions.filter((o) => !!o.url && !o.player.toLowerCase().includes('premium')),
+    [streamingOptions]
   );
-  const [selectedSourceIndex, setSelectedSourceIndex] = useState(0);
-  const [isProtectionActive, setIsProtectionActive] = useState(true); // Start with protection ON for viewers (will be disabled for hosts)
-  const [lastSyncAction, setLastSyncAction] = useState<{ type: string; time: number } | null>(null);
-  const [displayTitle, setDisplayTitle] = useState(initialRoom.title);
-  const [displayMediaType, setDisplayMediaType] = useState<'movie' | 'series' | 'live'>(initialRoom.media_type);
-  const controlsTimeoutRef = useRef<number | null>(null);
-  const lastHostDbSyncRef = useRef<number>(0);
+  const activeUrl = sources[sourceIndex]?.url || streamUrl || currentRoom.media_url || '';
 
-  const handleSync = useCallback(
-    (time: number, action?: string) => {
-      setLastSyncAction({ type: action || 'sync', time: Date.now() });
+  const playerSrc = useMemo(() => {
+    if (!activeUrl) return '';
+    const q = new URLSearchParams({
+      embed: 'player',
+      src: activeUrl,
+      kind: currentRoom.media_type === 'live' ? 'live' : 'movie',
+      title: currentRoom.title || 'Watch Party',
+      room: '1',
+    });
+    if (!canControl) q.set('lock', '1');
+    const t = Number(playbackState.playback_time) || 0;
+    if (t > 5) q.set('t', String(Math.floor(t)));
+    return `${PLAYER_URL}/?${q.toString()}`;
+    // La reconstruction de l'URL ne doit pas dépendre du temps courant : sinon
+    // l'iframe se rechargerait à chaque mise à jour de la salle.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeUrl, currentRoom.media_type, currentRoom.title, canControl]);
 
-      const player = videoRef.current;
-      if (!player) return;
-
-      // Viewers: disable protection as soon as we receive a sync.
-      if (isProtectionActive) setIsProtectionActive(false);
-
-      // Viewers: mute by default to satisfy autoplay policies (user can unmute).
-      player.muted = true;
-
-      // 1) Seek if drift > 0.5s
-      if (Number.isFinite(time) && Math.abs(player.currentTime - time) > 0.5) {
-        try {
-          player.currentTime = time;
-        } catch {
-          // ignore
-        }
-      }
-
-      // 2) Apply action
-      if (action === 'play') {
-        player.play().catch(() => {
-          // Autoplay can still be blocked on some devices.
-        });
-      } else if (action === 'pause') {
-        try {
-          player.pause();
-        } catch {
-          // ignore
-        }
-      }
-    },
-    [isProtectionActive]
-  );
-
-  const handleRoomUpdate = useCallback(
-    (updatedRoom: WatchRoom) => {
-      setCurrentRoom(updatedRoom);
-      if (updatedRoom.media_url !== currentStreamUrl) {
-        setCurrentStreamUrl(updatedRoom.media_url);
-        setSelectedSourceIndex(0);
-        toast.info(`Contenu changé: ${updatedRoom.title}`);
-      }
-    },
-    [currentStreamUrl]
-  );
-
-  const {
-    participants,
-    playbackState,
-    isConnected,
-    isHost,
-    play,
-    pause,
-    seek,
-    syncPlayback,
-    broadcastAction,
-  } = useWatchParty({
-    room: currentRoom,
-    onSync: handleSync,
-    onRoomUpdate: handleRoomUpdate,
-  });
-
-  // Some sessions were incorrectly treated as "viewer" due to transient participant role state.
-  // We infer host status from the room.host_id as a hard fallback.
-  const inferredIsHost =
-    isHost || (getCurrentParticipant(participants)?.participant_id === currentRoom.host_id);
-
-  // P2P File Transfer Hook
-  const { transferState, sendFileP2P } = useFileTransfer(
-    currentRoom.id,
-    getCurrentParticipant(participants)?.participant_id || '',
-    inferredIsHost,
-    participants
-  );
-
-  const currentParticipant = getCurrentParticipant(participants);
-  const canControl = inferredIsHost || canPerformAction(participants, 'canControl');
-  const canChangeMedia = inferredIsHost || canPerformAction(participants, 'canChangeMedia');
-
-  // Host should never be blocked by the "activate player" overlay.
+  // Messages venant du Player.
   useEffect(() => {
-    setIsProtectionActive(!inferredIsHost);
-  }, [inferredIsHost]);
+    const onMessage = (event: MessageEvent) => {
+      if (!isPlayerMessage(event)) return;
+      const data = event.data as unknown as { netfly: string; t?: number; user?: boolean; paused?: boolean };
 
-  // Host should never be blocked by the "activate player" overlay.
-  useEffect(() => {
-    setIsProtectionActive(!inferredIsHost);
-  }, [inferredIsHost]);
+      switch (data.netfly) {
+        case 'mounted':
+          readyRef.current = true;
+          break;
+        case 'ready':
+          readyRef.current = true;
+          // Un invité qui arrive en retard se cale tout de suite sur l'hôte.
+          if (!canControl && Number(playbackState.playback_time) > 5) {
+            post({ netfly: 'seek', t: Number(playbackState.playback_time) });
+            if (playbackState.is_playing) post({ netfly: 'play' });
+          }
+          break;
+        case 'playing':
+          if (data.user && canControl) {
+            broadcastAction('play', Number(data.t) || 0);
+            void syncPlayback({ is_playing: true, playback_time: Number(data.t) || 0 });
+          }
+          break;
+        case 'pause':
+          if (data.user && canControl) {
+            broadcastAction('pause', Number(data.t) || 0);
+            void syncPlayback({ is_playing: false, playback_time: Number(data.t) || 0 });
+          }
+          break;
+        case 'seeked':
+          if (data.user && canControl) {
+            broadcastAction('seek', Number(data.t) || 0);
+            void syncPlayback({ playback_time: Number(data.t) || 0 });
+          }
+          break;
+        case 'progress':
+          if (canControl) void syncPlayback({ playback_time: Number(data.t) || 0 });
+          else {
+            const drift = Math.abs((Number(data.t) || 0) - (Number(playbackState.playback_time) || 0));
+            setSynced(drift < 2.5);
+          }
+          break;
+        case 'error':
+          toast.error('Cette source ne répond pas. Essayez-en une autre.');
+          break;
+        default:
+          break;
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [canControl, broadcastAction, syncPlayback, playbackState.playback_time, playbackState.is_playing, post]);
 
-  // Subscribe to kick events - if we get kicked, leave immediately
+  // Un invité qui perd le droit de contrôler voit son Player se verrouiller.
+  useEffect(() => { post({ netfly: 'lock', on: !canControl }); }, [canControl, post]);
+
+  // Expulsion
   useEffect(() => {
-    const unsubscribe = subscribeToKickEvents(currentRoom.id, () => {
-      toast.error('Vous avez été expulsé de la session');
-      // Clear localStorage and redirect
-      localStorage.removeItem('watchparty:lastRoomCode');
+    const stop = subscribeToKickEvents(currentRoom.id, () => {
+      toast.error('Vous avez été retiré de la salle');
       onClose();
     });
-
-    return unsubscribe;
+    return stop;
   }, [currentRoom.id, onClose]);
 
+  // Le chat vocal baisse le son du film à l'intérieur de l'iframe.
   useEffect(() => {
-    if (!isHost) return;
-    if (!playbackState.is_playing) return;
-
-    const player = videoRef.current;
-    if (!player) return;
-
-    const interval = window.setInterval(() => {
-      const t = player.currentTime || 0;
-      broadcastAction?.('seek', t);
-
-      const now = Date.now();
-      if (now - lastHostDbSyncRef.current > 8000) {
-        syncPlayback({ playback_time: t });
-        lastHostDbSyncRef.current = now;
-      }
-    }, 2000);
-
-    return () => window.clearInterval(interval);
-  }, [isHost, playbackState.is_playing, broadcastAction, syncPlayback]);
-
-  const isPanelOpen = isChatVisible || showParticipants;
-
-  const resetControlsTimer = useCallback(() => {
-    setShowControls(true);
-    if (controlsTimeoutRef.current) window.clearTimeout(controlsTimeoutRef.current);
-    controlsTimeoutRef.current = window.setTimeout(() => {
-      if (!showParticipants && !isChatVisible && !showSourceSelector) {
-        setShowControls(false);
-      }
-    }, 5000);
-  }, [showParticipants, isChatVisible, showSourceSelector]);
-
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-
-    const onMove = () => resetControlsTimer();
-    container.addEventListener('mousemove', onMove);
-    container.addEventListener('touchstart', onMove, { passive: true });
-
-    return () => {
-      container.removeEventListener('mousemove', onMove);
-      container.removeEventListener('touchstart', onMove);
-      if (controlsTimeoutRef.current) window.clearTimeout(controlsTimeoutRef.current);
+    const w = window as unknown as { __netflyRoomVolume?: (v: number) => void; __netflyRoomPause?: () => void };
+    w.__netflyRoomVolume = (v: number) => post({ netfly: 'volume', v });
+    w.__netflyRoomPause = () => {
+      post({ netfly: 'pause' });
+      if (canControl) broadcastAction('pause', Number(playbackState.playback_time) || 0);
     };
-  }, [resetControlsTimer]);
+    return () => { delete w.__netflyRoomVolume; delete w.__netflyRoomPause; };
+  }, [post, canControl, broadcastAction, playbackState.playback_time]);
 
-  const handleCopyCode = async () => {
-    await navigator.clipboard.writeText(currentRoom.code);
-    toast.success('Code copié !');
-  };
-
-  const handleLeave = async () => {
+  async function quit() {
     await leaveRoom(currentRoom.id);
     onClose();
-  };
+  }
 
-  const handleFullscreen = async () => {
-    if (!containerRef.current) return;
-    try {
-      if (document.fullscreenElement) {
-        await document.exitFullscreen();
-      } else {
-        await containerRef.current.requestFullscreen();
-        try {
-          await (screen.orientation as unknown as { lock?: (o: string) => Promise<void> })?.lock?.(
-            'landscape'
-          );
-        } catch {
-          // ignore
-        }
-      }
-    } catch {
-      // ignore
-    }
-  };
+  function copyCode() {
+    navigator.clipboard?.writeText(currentRoom.code).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    }).catch(() => toast.error('Copie impossible'));
+  }
 
-  const handlePlayPause = () => {
-    if (!canControl) {
-      toast.error("Vous n'avez pas la permission de contrôler la lecture");
-      return;
-    }
-
-    const player = videoRef.current;
-    if (!player) {
-      toast.error('Lecteur non prêt');
-      return;
-    }
-
-    // If host uses the controls, we ensure the player is activated
-    if (isProtectionActive) setIsProtectionActive(false);
-
-    const t = player.currentTime || playbackState.playback_time;
-
-    if (playbackState.is_playing) {
-      // Persist accurate time on pause
-      syncPlayback({ is_playing: false, playback_time: t });
-      try {
-        player.pause();
-      } catch {
-        // ignore
-      }
-      broadcastAction?.('pause', t);
-    } else {
-      // Persist accurate time on play
-      syncPlayback({ is_playing: true, playback_time: t });
-      player.play().catch(() => {
-        // ignore (autoplay policy)
-      });
-      broadcastAction?.('play', t);
-    }
-  };
-
-  const handleSeek = (delta: number) => {
-    if (!canControl) {
-      toast.error("Vous n'avez pas la permission de contrôler la lecture");
-      return;
-    }
-
-    const player = videoRef.current;
-    const base = player?.currentTime ?? playbackState.playback_time;
-    const newTime = Math.max(0, base + delta);
-
-    // Update backend state
-    seek(newTime);
-
-    // Update local player immediately
-    if (player) {
-      try {
-        player.currentTime = newTime;
-      } catch {
-        // ignore
-      }
-    }
-
-    broadcastAction?.('seek', newTime);
-  };
-
-  const handleParticipantClick = (p: RoomParticipant) => {
-    if (isHost && p.participant_id !== currentRoom.host_id) {
-      setSelectedParticipant(p);
-    }
-  };
-
-  const handleSourceChange = (index: number) => {
-    if (!canControl && !isHost) {
-      toast.error("Vous n'avez pas la permission de changer de source");
-      return;
-    }
-    const next = streamingOptions[index];
-    if (!next?.url) {
-      toast.error('Source invalide');
-      return;
-    }
-    setSelectedSourceIndex(index);
-    setCurrentStreamUrl(next.url);
-    setShowSourceSelector(false);
-    setIsProtectionActive(true);
-    toast.success(`Source changée: ${next.player}`);
-  };
-
-  const handleContentSelect = async (content: {
-    title: string;
-    mediaUrl: string;
-    mediaType: 'movie' | 'series' | 'live';
-    coverUrl: string;
-    streamingOptions?: StreamOption[];
-  }) => {
-    if (!canChangeMedia) {
-      toast.error("Vous n'avez pas la permission de changer de contenu");
-      return;
-    }
-
-    const success = await updateRoomMedia(
-      currentRoom.id,
-      content.title,
-      content.mediaUrl,
-      content.mediaType,
-      content.coverUrl
-    );
-
-    if (success) {
-      setCurrentStreamUrl(content.mediaUrl);
-      if (content.streamingOptions) {
-        setStreamingOptions(content.streamingOptions);
-        setSelectedSourceIndex(0);
-      }
-      setIsProtectionActive(true);
-      // Update display immediately for the host
-      setDisplayTitle(content.title);
-      setDisplayMediaType(content.mediaType);
-      toast.success(`Contenu changé: ${content.title}`);
-    } else {
-      toast.error('Erreur lors du changement de contenu');
-    }
-  };
-
-  const getRoleBadge = (p: RoomParticipant) => {
-    if (p.role === 'host') return <Crown className="h-4 w-4 text-primary" />;
-    if (p.role === 'admin') return <Shield className="h-4 w-4 text-primary" />;
-    return null;
-  };
-
-  const currentSource = streamingOptions[selectedSourceIndex];
-
-  // Use P2P file URL if available, otherwise use stream URL
-  const activeStreamUrl = transferState.fileUrl || currentStreamUrl;
-  const normalizedUrl = normalizeStreamUrl(activeStreamUrl);
-
-  const handleLocalFileTransfer = (file: File) => {
-    if (inferredIsHost) {
-      sendFileP2P(file);
-    }
-  };
+  const kindLabel = currentRoom.media_type === 'live' ? 'En direct' : currentRoom.media_type === 'series' ? 'Série' : 'Film';
 
   return (
-    <div
-      ref={containerRef}
-      className="fixed inset-0 z-[100] bg-black flex flex-col"
-      onClick={resetControlsTimer}
-      onTouchStart={resetControlsTimer}
-    >
-      <LiveEmojiOverlay reactions={liveReactions} />
+    <div className="fixed inset-0 z-[9000] flex flex-col bg-[#070707]">
+      <header className="wp-room-head">
+        <button onClick={quit} className="glass-icon" aria-label="Quitter la salle">
+          <X className="h-5 w-5" strokeWidth={1.9} />
+        </button>
 
-      {/* Tap-catcher over iframe - only when controls hidden AND no panel open */}
-      {!showControls && !isPanelOpen && (
-        <div
-          className="absolute inset-0 z-[5]"
-          onClick={(e) => {
-            e.stopPropagation();
-            resetControlsTimer();
-          }}
-          onTouchStart={(e) => {
-            e.stopPropagation();
-            resetControlsTimer();
-          }}
-        />
-      )}
+        {currentRoom.cover_url && (
+          <img src={currentRoom.cover_url} alt="" className="wp-room-cover" />
+        )}
 
-      {/* Top bar - HIDE when chat/participants open */}
-      <div
-        className={`absolute top-0 left-0 right-0 z-30 transition-all duration-300 ${showControls && !isPanelOpen ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-full pointer-events-none'
-          }`}
-        style={{ paddingTop: 'env(safe-area-inset-top)' }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between p-4 bg-gradient-to-b from-black/90 to-transparent">
-          <div className="flex items-center gap-3">
-            <button onClick={handleLeave} className="glass-button !p-2">
-              <X className="h-5 w-5" />
-            </button>
-            <div>
-              <h3 className="font-semibold line-clamp-1">{currentRoom.title}</h3>
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <span
-                  className={`inline-block h-2 w-2 rounded-full ${isConnected ? 'bg-green-500 animate-pulse' : 'bg-red-500'
-                    }`}
-                />
-                {isConnected ? 'Synchronisé' : 'Déconnecté'}
-                {lastSyncAction && Date.now() - lastSyncAction.time < 3000 && (
-                  <span className="flex items-center gap-1 text-primary animate-pulse">
-                    <Radio className="h-3 w-3" />
-                    {lastSyncAction.type === 'play' ? '▶' : lastSyncAction.type === 'pause' ? '⏸' : '⏩'}
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            {streamingOptions.length > 1 && (
-              <div className="relative">
-                <button
-                  onClick={() => setShowSourceSelector(!showSourceSelector)}
-                  className="glass-button !py-1.5 !px-3 text-sm"
-                >
-                  <span className="max-w-[60px] truncate">{currentSource?.player || 'Source'}</span>
-                  <ChevronDown
-                    className={`ml-1 h-4 w-4 transition-transform ${showSourceSelector ? 'rotate-180' : ''
-                      }`}
-                  />
-                </button>
-
-                {showSourceSelector && (
-                  <div
-                    className="absolute right-0 top-full mt-1 w-48 rounded-xl overflow-hidden z-50 animate-scale-in max-h-52 overflow-y-auto"
-                    style={{
-                      background: 'rgba(28,28,30,0.95)',
-                      backdropFilter: 'blur(20px)',
-                      border: '1px solid rgba(255,255,255,0.1)',
-                      boxShadow: '0 8px 32px rgba(0,0,0,0.5)',
-                    }}
-                  >
-                    {streamingOptions.map((option, index) => (
-                      <button
-                        key={index}
-                        onClick={() => handleSourceChange(index)}
-                        className={`w-full px-3 py-2.5 text-left text-xs transition-all ${selectedSourceIndex === index
-                          ? 'bg-primary/20 text-primary'
-                          : 'text-white/70 hover:bg-white/10 hover:text-white'
-                          }`}
-                      >
-                        <span className="font-medium">{option.player}</span>
-                        <span className="ml-1.5 text-white/40">({option.version})</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Episode selector for series - everyone can view episodes */}
-            {currentRoom.media_type === 'series' && (
-              <button
-                onClick={() => setShowEpisodeSelector(true)}
-                className="glass-button !py-1.5 !px-3 text-sm"
-                title={canChangeMedia ? "Changer d'épisode" : "Consulter les épisodes"}
-              >
-                <List className="h-4 w-4" />
-                <span className="hidden sm:inline ml-1.5">Épisodes</span>
-              </button>
-            )}
-
-            {canChangeMedia && (
-              <button
-                onClick={() => setShowContentSelector(true)}
-                className="glass-button !py-1.5 !px-3 text-sm"
-                title="Changer de contenu"
-              >
-                {currentRoom.media_type === 'live' ? <Tv className="h-4 w-4" /> : <Film className="h-4 w-4" />}
-                <span className="hidden sm:inline ml-1.5">Contenu</span>
-              </button>
-            )}
-
-            <button
-              onClick={() => {
-                setIsProtectionActive((prev) => !prev);
-                resetControlsTimer();
-              }}
-              className={`glass-button !p-2 ${isProtectionActive
-                ? 'bg-primary/20 text-primary border-primary/30'
-                : 'bg-green-500/20 text-green-400 border-green-500/30'
-                }`}
-              title={isProtectionActive ? 'Protection anti-pub active' : 'Protection désactivée'}
-            >
-              {isProtectionActive ? (
-                <Shield className="h-4 w-4" />
-              ) : (
-                <ShieldOff className="h-4 w-4" />
-              )}
-            </button>
-
-            <button onClick={handleCopyCode} className="glass-button !py-1.5 !px-3 text-sm">
-              <Copy className="mr-1.5 h-4 w-4" />
-              {currentRoom.code}
-            </button>
-
-            <button
-              onClick={() => {
-                setIsChatVisible(!isChatVisible);
-                setShowParticipants(false);
-                resetControlsTimer();
-              }}
-              className={`glass-button !p-2 ${isChatVisible ? 'bg-primary/20' : ''}`}
-            >
-              <MessageCircle className="h-5 w-5" />
-            </button>
-
-            <button
-              onClick={() => {
-                setShowParticipants(!showParticipants);
-                setIsChatVisible(false);
-                resetControlsTimer();
-              }}
-              className={`glass-button !p-2 ${showParticipants ? 'bg-primary/20' : ''}`}
-            >
-              <Users className="h-5 w-5" />
-              <span className="ml-1 text-sm">{participants.length}</span>
-            </button>
-          </div>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[var(--fs-body)] font-semibold">
+            {currentRoom.title || 'Aucun contenu'}
+          </p>
+          <p className="flex items-center gap-2 text-[11px] text-white/55">
+            {currentRoom.media_type === 'live' ? <Radio className="h-3 w-3" /> : <Film className="h-3 w-3" />}
+            {kindLabel}
+            <span className={`wp-sync ${synced ? 'ok' : 'off'}`}>{synced ? 'Synchronisé' : 'Resynchronisation…'}</span>
+          </p>
         </div>
-      </div>
 
-      {/* Chat sidebar - HIGHEST z-index so it's clickable */}
-      <div
-        className={`absolute top-0 right-0 bottom-0 w-80 z-[9999] transition-transform duration-300 ${isChatVisible ? 'translate-x-0' : 'translate-x-full'
-          }`}
-        style={{ pointerEvents: isChatVisible ? 'auto' : 'none' }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="h-full bg-background/95 backdrop-blur-xl border-l border-glass-border flex flex-col" style={{ pointerEvents: 'auto' }}>
-          <div className="h-16 flex items-center justify-between px-4 bg-gradient-to-b from-black/70 to-transparent shrink-0">
-            <div className="text-sm font-semibold">Chat</div>
-            <button onClick={() => setIsChatVisible(false)} className="glass-button !p-2" title="Réduire">
-              <Minus className="h-4 w-4" />
+        <button onClick={copyCode} className={`glass-button !py-1.5 !text-xs ${copied ? 'glass-gold' : ''}`} title="Copier le code">
+          {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+          {currentRoom.code}
+        </button>
+
+        <div className="wp-avatars">
+          {participants.slice(0, 5).map((p) => (
+            <button
+              key={p.id}
+              className={`wp-avatar ${p.role === 'host' ? 'host' : ''}`}
+              title={p.participant_name}
+              onClick={() => amHost && p.participant_id !== participantId && setPermTarget(p)}
+            >
+              {p.role === 'host' ? <Crown className="h-3 w-3" /> : initials(p.participant_name)}
             </button>
-          </div>
-          <div className="flex-1 overflow-hidden relative" style={{ pointerEvents: 'auto' }}>
-            <ChatPanel roomId={currentRoom.id} onReaction={(r) => setLiveReactions((prev) => [...prev, r])} />
-          </div>
+          ))}
+          {participants.length > 5 && <span className="wp-avatar more">+{participants.length - 5}</span>}
         </div>
-      </div>
 
-      {/* Participants sidebar - HIGHEST z-index */}
-      <div
-        className={`absolute top-0 right-0 bottom-0 w-64 z-[9998] transition-transform duration-300 ${showParticipants ? 'translate-x-0' : 'translate-x-full'
-          }`}
-        style={{ pointerEvents: showParticipants ? 'auto' : 'none' }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="h-full bg-background/95 backdrop-blur-xl border-l border-glass-border p-4 pt-4" style={{ pointerEvents: 'auto' }}>
-          <div className="flex items-center justify-between mb-4">
-            <h4 className="font-semibold flex items-center gap-2">
-              <Users className="h-4 w-4" />
-              Participants ({participants.length})
-            </h4>
-            <button onClick={() => setShowParticipants(false)} className="glass-button !p-2" title="Fermer">
-              <Minus className="h-4 w-4" />
+        {sources.length > 1 && (
+          <button onClick={() => setShowSources((v) => !v)} className="glass-icon" title="Changer de source">
+            <List className="h-4 w-4" />
+          </button>
+        )}
+        {canChangeMedia && (
+          <button onClick={() => setShowSelector(true)} className="glass-icon" title="Changer de contenu">
+            <Film className="h-4 w-4" />
+          </button>
+        )}
+        <button onClick={() => setShowChat((v) => !v)} className={`glass-icon ${showChat ? 'glass-gold' : ''}`} title="Discussion">
+          <MessageCircle className="h-4 w-4" />
+        </button>
+      </header>
+
+      {showSources && sources.length > 1 && (
+        <div className="wp-sources">
+          {sources.map((s, i) => (
+            <button
+              key={`${s.url}-${i}`}
+              onClick={() => { setSourceIndex(i); setShowSources(false); readyRef.current = false; }}
+              className={`filter-button !py-1.5 !text-xs ${i === sourceIndex ? 'active' : ''}`}
+            >
+              {s.player} {s.version ? `· ${s.version}` : ''}
             </button>
-          </div>
-          <div className="space-y-2">
-            {participants.map((p) => (
-              <div
-                key={p.id}
-                onClick={() => handleParticipantClick(p)}
-                className={`flex items-center gap-2 p-2 rounded-lg bg-glass-hover ${isHost && p.participant_id !== currentRoom.host_id
-                  ? 'cursor-pointer hover:bg-glass-hover/80'
-                  : ''
-                  }`}
-              >
-                <div className="h-8 w-8 rounded-full bg-primary/20 flex items-center justify-center text-sm font-medium">
-                  {p.participant_name.charAt(0).toUpperCase()}
-                </div>
-                <span className="flex-1 truncate text-sm">{p.participant_name}</span>
-                {getRoleBadge(p)}
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* P2P Transfer Overlay */}
-      {transferState.isTransferring && (
-        <div className="absolute inset-0 z-[100000] flex flex-col items-center justify-center bg-black/90 backdrop-blur-md">
-          <div className="w-full max-w-md p-6 space-y-4 text-center">
-            <div className="flex items-center justify-center mb-4">
-              {transferState.role === 'host' ? (
-                <div className="h-16 w-16 bg-primary/20 rounded-full flex items-center justify-center animate-pulse">
-                  <Upload className="h-8 w-8 text-primary" />
-                </div>
-              ) : (
-                <div className="h-16 w-16 bg-blue-500/20 rounded-full flex items-center justify-center animate-bounce">
-                  <Download className="h-8 w-8 text-blue-400" />
-                </div>
-              )}
-            </div>
-
-            <h3 className="text-2xl font-bold text-white">
-              {transferState.role === 'host' ? 'Diffusion du film...' : 'Réception du film...'}
-            </h3>
-            <p className="text-white/60 text-sm truncate max-w-xs mx-auto">
-              {transferState.fileName}
-            </p>
-
-            <div className="relative h-4 w-full bg-white/10 rounded-full overflow-hidden">
-              <div
-                className="absolute top-0 left-0 h-full bg-gradient-to-r from-primary to-blue-500 transition-all duration-300"
-                style={{ width: `${transferState.progress}%` }}
-              />
-            </div>
-            <div className="text-right text-sm font-mono text-primary">
-              {transferState.progress}%
-            </div>
-
-            <p className="text-xs text-white/40 mt-4">
-              Ne quittez pas cette page. Le transfert se fait directement entre vous.
-            </p>
-          </div>
+          ))}
         </div>
       )}
 
-      {/* Video area */}
-      <div className="flex-1 relative z-0 video-overlay">
-        {normalizedUrl ? (
-          isDirectVideoSource(normalizedUrl) ? (
-            <ControlledVideo
-              src={normalizedUrl}
-              videoRef={videoRef}
-              muted={false}
-              className="absolute inset-0 w-full h-full object-contain bg-black"
+      <div className="relative flex min-h-0 flex-1">
+        <main className="relative min-w-0 flex-1 bg-black">
+          {playerSrc ? (
+            <iframe
+              ref={frameRef}
+              src={playerSrc}
+              title="Netfly Player"
+              className="h-full w-full border-0"
+              allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+              allowFullScreen
             />
           ) : (
-            <iframe
-              src={normalizedUrl}
-              className="absolute inset-0 w-full h-full border-0"
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
-              allowFullScreen
-              sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-presentation"
-            />
-          )
-        ) : (
-          <div className="absolute inset-0 flex flex-col items-center justify-center text-muted-foreground gap-4">
-            <Film className="h-12 w-12 text-muted-foreground/30" />
-            <div className="text-center">
-              <p className="text-lg font-medium text-white/50">En attente de contenu...</p>
-              {inferredIsHost && <p className="text-sm text-white/30">Sélectionnez un média pour commencer</p>}
-            </div>
-          </div>
-        )}
-
-        {/* Protection overlay - only show for viewers when protection is active */}
-        {!inferredIsHost && isProtectionActive && (
-          <div className="absolute inset-0 z-[15] flex items-center justify-center">
-            <button
-              onClick={() => setIsProtectionActive(false)}
-              className="flex flex-col items-center gap-3 px-6 py-4 rounded-2xl transition-all hover:scale-105 active:scale-95"
-              style={{
-                background: 'rgba(0,0,0,0.7)',
-                backdropFilter: 'blur(10px)',
-                border: '1px solid rgba(255,255,255,0.15)',
-              }}
-            >
-              <div
-                className="p-4 rounded-full"
-                style={{
-                  background:
-                    'linear-gradient(135deg, hsl(var(--primary)) 0%, hsl(var(--primary) / 0.7) 100%)',
-                }}
-              >
-                <Play className="h-8 w-8 text-primary-foreground fill-current" />
+            <div className="flex h-full flex-col items-center justify-center gap-4 px-6 text-center">
+              <span className="glass-icon !h-16 !w-16">
+                <Film className="h-7 w-7 text-[var(--gold-bright)]" strokeWidth={1.6} />
+              </span>
+              <div>
+                <p className="text-[var(--fs-body)] font-semibold">Aucun contenu dans cette salle</p>
+                <p className="mt-1 text-[var(--fs-meta)] text-white/55">
+                  {canChangeMedia ? 'Choisissez un film, une série ou une chaîne en direct.' : "L’hôte va choisir un contenu."}
+                </p>
               </div>
-              <span className="text-sm font-medium text-white/90">Activer le lecteur</span>
-              <span className="text-xs text-white/50">Protection anti-pub activée</span>
-            </button>
-          </div>
-        )}
+              {canChangeMedia && (
+                <button onClick={() => setShowSelector(true)} className="glass-button-primary" style={{ padding: '11px 24px' }}>
+                  <Film className="h-4 w-4" /> Choisir un contenu
+                </button>
+              )}
+            </div>
+          )}
 
-        {/* Viewer "vitre de protection" – block any native video interactions ONLY for direct video sources */}
-        {!inferredIsHost && isDirectVideoSource(normalizedUrl) && (
-          <div
-            className="absolute inset-0 z-[14] pointer-events-auto"
-            style={{ background: 'transparent' }}
-          />
-        )}
+          {!canControl && playerSrc && (
+            <p className="wp-locked-hint glass">
+              <Shield className="h-3.5 w-3.5" /> Seul l’hôte contrôle la lecture
+            </p>
+          )}
+        </main>
 
-        {/* --- CUSTOM CONTROLS OVERLAY (For Host/Direct Sources) --- */}
-        {/* Only show if it's a direct video source (not an iframe) and we have controls permission */}
-        {isDirectVideoSource(normalizedUrl) && (
-          <div
-            className={`absolute inset-0 z-[99999] flex flex-col justify-end transition-opacity duration-300 pointer-events-none ${showControls ? 'opacity-100' : 'opacity-0'}`}
-            style={{ paddingBottom: '90px' }} // Space for bottom bar
-          >
-            {/* Central Play/Pause Button (Big) */}
-            {!playbackState.is_playing && (
-              <div className="absolute inset-0 flex items-center justify-center pointer-events-auto">
-                <button
-                  onClick={(e) => { e.stopPropagation(); handlePlayPause(); }}
-                  className="p-6 rounded-full bg-black/50 backdrop-blur-sm border border-white/10 hover:bg-primary/20 hover:scale-110 transition-all group"
-                >
-                  <Play className="h-12 w-12 text-white group-hover:text-primary fill-current" />
+        {showChat && (
+          <aside className="wp-side">
+            <div className="flex h-full flex-col">
+              <div className="flex items-center justify-between px-3 py-2">
+                <span className="flex items-center gap-2 text-[13px] font-semibold">
+                  <Users className="h-4 w-4 text-[var(--gold-bright)]" /> {participants.length}
+                </span>
+                <button onClick={() => setShowChat(false)} className="wp-tool !h-8 !w-8" aria-label="Fermer la discussion">
+                  <X className="h-4 w-4" />
                 </button>
               </div>
-            )}
-
-            {/* Progress Bar & Controls */}
-            <div className="px-4 pointer-events-auto bg-gradient-to-t from-black/80 to-transparent pb-4 pt-12">
-              {/* Progress */}
-              <div
-                className="relative h-1.5 w-full bg-white/20 rounded-full cursor-pointer group mb-4"
-                onClick={(e) => {
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const percent = (e.clientX - rect.left) / rect.width;
-                  const player = videoRef.current;
-                  if (player && player.duration) {
-                    const newTime = percent * player.duration;
-                    handleSeek(newTime - player.currentTime);
-                  }
-                }}
-              >
-                <div
-                  className="absolute top-0 left-0 h-full bg-primary rounded-full"
-                  style={{ width: `${(playbackState.playback_time / (videoRef.current?.duration || 1)) * 100}%` }}
-                />
-                {/* Scrubber handle */}
-                <div
-                  className="absolute top-1/2 -translate-y-1/2 h-3 w-3 bg-white rounded-full shadow-lg opacity-0 group-hover:opacity-100 transition-opacity"
-                  style={{ left: `${(playbackState.playback_time / (videoRef.current?.duration || 1)) * 100}%` }}
-                />
-              </div>
-
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-4">
-                  <button onClick={(e) => { e.stopPropagation(); handlePlayPause(); }} className="hover:text-primary transition-colors">
-                    {playbackState.is_playing ? <Pause className="h-6 w-6" /> : <Play className="h-6 w-6" />}
-                  </button>
-
-                  <div className="flex items-center gap-2">
-                    <button onClick={(e) => { e.stopPropagation(); handleSeek(-10); }} className="hover:text-white/80 transition-colors">
-                      <SkipBack className="h-5 w-5" />
-                    </button>
-                    <button onClick={(e) => { e.stopPropagation(); handleSeek(10); }} className="hover:text-white/80 transition-colors">
-                      <SkipForward className="h-5 w-5" />
-                    </button>
-                  </div>
-
-                  <span className="text-xs font-medium font-mono text-white/80">
-                    {new Date(playbackState.playback_time * 1000).toISOString().substr(11, 8)} /
-                    {videoRef.current?.duration ? new Date(videoRef.current.duration * 1000).toISOString().substr(11, 8) : "--:--:--"}
-                  </span>
-                </div>
+              <div className="min-h-0 flex-1">
+                <ChatPanel roomId={currentRoom.id} />
               </div>
             </div>
-          </div>
+          </aside>
         )}
       </div>
 
-      {/* Bottom controls - HIDE when chat/participants open */}
-      <div
-        className={`absolute bottom-0 left-0 right-0 z-[99999] transition-all duration-300 pointer-events-auto ${showControls && !isPanelOpen ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-full pointer-events-none'
-          }`}
-        style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="p-4 bg-gradient-to-t from-black/90 to-transparent">
-          <div className="mb-3 flex items-center justify-center gap-3">
-            {/* Role Badge Display */}
-            {currentParticipant && (
-              <div className="flex items-center gap-2 text-sm">
-                {getRoleBadge(currentParticipant)}
-                <span className="text-primary">
-                  {currentParticipant.role === 'host' ? 'Host' : currentParticipant.role === 'admin' ? 'Admin' : 'Viewer'}
-                </span>
-              </div>
-            )}
-          </div>
+      <ContentSelectorModal
+        isOpen={showSelector}
+        onClose={() => setShowSelector(false)}
+        onSelectContent={async (content) => {
+          setShowSelector(false);
+          readyRef.current = false;
+          setSourceIndex(0);
+          await updateRoomMedia(currentRoom.id, content.title, content.mediaUrl, content.mediaType, content.coverUrl);
+          setCurrentRoom((r) => ({
+            ...r,
+            title: content.title,
+            media_url: content.mediaUrl,
+            media_type: content.mediaType,
+            cover_url: content.coverUrl || null,
+            playback_time: 0,
+            is_playing: false,
+          }));
+        }}
+      />
 
-          <div className="flex items-center justify-center gap-4">
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                handleFullscreen();
-              }}
-              className="glass-button !p-3"
-              title="Plein écran"
-            >
-              <Maximize className="h-5 w-5" />
-            </button>
-
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                handleLeave();
-              }}
-              className="glass-button !p-3 text-red-400"
-              title="Quitter"
-            >
-              <LogOut className="h-5 w-5" />
-            </button>
-          </div>
-
-          {/* Instructions */}
-          <div className="mt-3 text-center text-xs text-muted-foreground">
-            {canControl ? (
-              <span>Contrôlez la lecture — tous les participants seront synchronisés automatiquement</span>
-            ) : (
-              <span>Lecture synchronisée avec le Host (MP4/HLS). Si la lecture ne démarre pas, cliquez d'abord sur "Activer le lecteur".</span>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {selectedParticipant && (
+      {permTarget && (
         <PermissionsModal
-          isOpen={!!selectedParticipant}
-          onClose={() => setSelectedParticipant(null)}
-          participant={selectedParticipant}
+          isOpen
+          onClose={() => setPermTarget(null)}
+          participant={permTarget}
           roomId={currentRoom.id}
-          isCurrentUserHost={isHost}
+          isCurrentUserHost={amHost}
         />
       )}
 
-      <ContentSelectorModal
-        isOpen={showContentSelector}
-        onClose={() => setShowContentSelector(false)}
-        onSelectContent={(content) => {
-          handleContentSelect(content);
-          // If it's a P2P local file transfer
-          if (content.rawFile && inferredIsHost) {
-            handleLocalFileTransfer(content.rawFile);
-          }
-        }}
-      />
-
-      <EpisodeSelectorModal
-        isOpen={showEpisodeSelector}
-        onClose={() => setShowEpisodeSelector(false)}
-        seriesTitle={currentRoom.title}
-        isHost={inferredIsHost}
-        onSelectEpisode={async (episode) => {
-          // Only host can actually change the episode for everyone
-          if (!inferredIsHost) {
-            toast.error('Seul le host peut changer d\'épisode');
-            return;
-          }
-
-          const success = await updateRoomMedia(
-            currentRoom.id,
-            episode.title,
-            episode.mediaUrl,
-            'series',
-            episode.coverUrl
-          );
-
-          if (success) {
-            setCurrentStreamUrl(episode.mediaUrl);
-            setStreamingOptions(episode.streamingOptions);
-            setSelectedSourceIndex(0);
-            // Update display immediately for the host
-            setDisplayTitle(episode.title);
-            setDisplayMediaType('series');
-            toast.success(`Épisode changé: ${episode.title}`);
-          } else {
-            toast.error("Erreur lors du changement d'épisode");
-          }
-        }}
-      />
-
-      {/* Work in Progress Banner */}
-      <div className="fixed bottom-6 right-6 z-[1000000] pointer-events-none">
-        <div className="glass-panel flex items-center gap-3 px-5 py-2.5 rounded-2xl border-primary/30 shadow-glow animate-fade-in-up">
-          <div className="relative">
-            <Construction className="h-4 w-4 text-primary" />
-            <span className="absolute -top-1 -right-1 flex h-2 w-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-primary"></span>
-            </span>
-          </div>
-          <div className="flex flex-col">
-            <span className="text-[10px] font-bold tracking-[0.2em] uppercase text-primary leading-none">Development</span>
-            <span className="text-[8px] font-medium text-muted-foreground uppercase leading-none mt-1">Beta Feature</span>
-          </div>
-        </div>
-      </div>
+      {me && !amHost && (
+        <button onClick={quit} className="wp-quit glass-icon" aria-label="Quitter">
+          <LogOut className="h-4 w-4" />
+        </button>
+      )}
     </div>
   );
 }

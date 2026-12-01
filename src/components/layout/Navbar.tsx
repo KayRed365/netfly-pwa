@@ -1,12 +1,20 @@
 import { useState, useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Search, Home, Clapperboard, Radio, Heart, Users } from 'lucide-react';
+import { Search, Home, Clapperboard, Radio, Heart, Users, Download } from 'lucide-react';
 import logoImage from '@/assets/logo.png';
 import PWAInstallButton from '@/components/pwa/PWAInstallButton';
+import '@/styles/download.css';
+
+/** Vrai dans l'APK / l'EXE natifs : la pastille "Application" n'y a pas de sens. */
+function isNativeShell() {
+  const ua = navigator.userAgent || '';
+  return /NetflyApp|Capacitor|Tauri/i.test(ua) || document.referrer.startsWith('android-app://');
+}
 
 export default function Navbar() {
   const location = useLocation();
   const [scrolled, setScrolled] = useState(false);
+  const native = isNativeShell();
 
   useEffect(() => {
     // Hystérésis : on passe en "scrolled" à 28px et on revient à 8px, pour que
@@ -65,6 +73,17 @@ export default function Navbar() {
 
           <div className="flex shrink-0 items-center gap-2">
             <PWAInstallButton />
+            {!native && (
+              <Link
+                to="/download"
+                className={`nav-app-pill ${isActive('/download') ? 'active' : ''}`}
+                aria-label="Télécharger l'application"
+                title="Télécharger l'application"
+              >
+                <Download className="h-3.5 w-3.5" strokeWidth={2} />
+                <span className="hidden sm:inline">Application</span>
+              </Link>
+            )}
             <Link to="/search" className="glass-icon !h-10 !w-10" aria-label="Rechercher">
               <Search className="h-[18px] w-[18px]" strokeWidth={1.75} />
             </Link>
