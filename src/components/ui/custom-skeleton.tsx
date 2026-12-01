@@ -8,15 +8,32 @@ export function Skeleton({ className }: SkeletonProps) {
   return <div className={cn('skeleton', className)} />;
 }
 
+/**
+ * Les squelettes reprennent exactement les dimensions des cartes réelles :
+ * sans ça, la mise en page saute quand les images arrivent.
+ */
 export function MediaCardSkeleton() {
   return (
-    <div className="glass-card">
-      <div className="aspect-[2/3] rounded-t-2xl">
-        <Skeleton className="h-full w-full rounded-t-2xl" />
+    <div className="media-card">
+      <div className="media-card-image-wrapper">
+        <Skeleton className="absolute inset-0 !rounded-none" />
       </div>
-      <div className="p-4">
-        <Skeleton className="mb-2 h-4 w-3/4" />
-        <Skeleton className="h-3 w-1/2" />
+      <div className="media-card-info">
+        <Skeleton className="h-3.5 w-3/4 rounded-full" />
+      </div>
+    </div>
+  );
+}
+
+export function WideCardSkeleton() {
+  return (
+    <div className="media-card">
+      <div className="media-card-image-wrapper wide">
+        <Skeleton className="absolute inset-0 !rounded-none" />
+      </div>
+      <div className="media-card-info">
+        <Skeleton className="mb-1.5 h-3.5 w-2/3 rounded-full" />
+        <Skeleton className="h-3 w-1/3 rounded-full" />
       </div>
     </div>
   );
@@ -24,27 +41,29 @@ export function MediaCardSkeleton() {
 
 export function ChannelCardSkeleton() {
   return (
-    <div className="glass-card flex flex-col items-center p-6">
-      <Skeleton className="mb-4 h-20 w-20 rounded-2xl" />
-      <Skeleton className="mb-3 h-6 w-16 rounded-lg" />
-      <Skeleton className="mb-2 h-4 w-24" />
-      <Skeleton className="h-3 w-16" />
+    <div>
+      <div className="channel-card !p-0">
+        <Skeleton className="absolute inset-0" />
+      </div>
+      <div className="media-card-info">
+        <Skeleton className="h-3.5 w-2/3 rounded-full" />
+      </div>
     </div>
   );
 }
 
 export function HeroSkeleton() {
   return (
-    <section className="hero-section">
-      <Skeleton className="absolute inset-0" />
-      <div className="hero-gradient" />
-      <div className="hero-content min-h-[60vh]">
-        <Skeleton className="mb-4 h-8 w-20 rounded-lg" />
-        <Skeleton className="mb-4 h-16 w-96 rounded-xl" />
-        <Skeleton className="mb-6 h-24 w-full max-w-xl rounded-xl" />
-        <div className="flex gap-4">
-          <Skeleton className="h-14 w-36 rounded-xl" />
-          <Skeleton className="h-14 w-36 rounded-xl" />
+    <section className="hero">
+      <Skeleton className="absolute inset-0 !rounded-none" />
+      <div className="hero-scrim" />
+      <div className="hero-body gap-4">
+        <Skeleton className="h-12 w-80 max-w-full rounded-xl" />
+        <Skeleton className="h-4 w-48 rounded-full" />
+        <Skeleton className="h-10 w-full max-w-md rounded-xl" />
+        <div className="flex gap-3">
+          <Skeleton className="h-11 w-32 rounded-full" />
+          <Skeleton className="h-11 w-32 rounded-full" />
         </div>
       </div>
     </section>

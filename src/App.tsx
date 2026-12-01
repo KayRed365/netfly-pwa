@@ -33,13 +33,6 @@ const App = () => {
         <Toaster />
         <Sonner />
         <BrowserRouter>
-          <div className="fixed top-20 right-4 z-[100] pointer-events-none hidden md:block">
-            <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-primary/10 border border-primary/20 backdrop-blur-md">
-              <div className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse" />
-              <span className="text-[9px] font-bold tracking-widest uppercase text-primary/80">Beta Mode</span>
-            </div>
-          </div>
-
           <Routes>
             <Route path="/" element={<Index />} />
             <Route path="/browse" element={<Browse />} />
