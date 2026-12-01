@@ -15,36 +15,37 @@ interface Props {
   onWatchParty?: () => void;
 }
 
+type LooseChannel = Channel & {
+  player_url?: string;
+  url?: string;
+  stream_url?: string;
+  logo?: string;
+  category?: string;
+  country_code?: string;
+  backup_urls?: string[];
+};
+
+export function channelSources(channel: Channel): PlayerSource[] {
+  const c = channel as LooseChannel;
+  const main = c.player_url || c.stream_url || c.url || '';
+  const list: PlayerSource[] = [];
+  if (main) list.push({ url: main, label: c.name || 'Direct', kind: 'auto' });
+  for (const alt of c.backup_urls || []) {
+    if (alt && alt !== main) list.push({ url: alt, label: `${c.name || 'Direct'} · secours`, kind: 'auto' });
+  }
+  return list;
+}
+
 export default function LivePlayer({ channel, onClose, onWatchParty }: Props) {
-  const c = channel as Channel & {
-    url?: string;
-    stream_url?: string;
-    streamUrl?: string;
-    logo?: string;
-    category?: string;
-    group?: string;
-    country_code?: string;
-    country?: string;
-    backup_urls?: string[];
-  };
-
-  const sources = useMemo<PlayerSource[]>(() => {
-    const main = c.url || c.stream_url || c.streamUrl || '';
-    const list: PlayerSource[] = [];
-    if (main) list.push({ url: main, label: c.name || 'Direct', kind: 'auto' });
-    for (const alt of c.backup_urls || []) {
-      if (alt && alt !== main) list.push({ url: alt, label: `${c.name || 'Direct'} · secours`, kind: 'auto' });
-    }
-    return list;
-  }, [c.url, c.stream_url, c.streamUrl, c.name, c.backup_urls]);
-
-  const code = (c.country_code || c.country || '').toString().slice(0, 2).toUpperCase();
+  const c = channel as LooseChannel;
+  const sources = useMemo(() => channelSources(channel), [channel]);
+  const code = (c.country_code || '').toString().slice(0, 2).toUpperCase();
 
   return (
     <NetflyPlayer
       live
       title={c.name || 'Chaîne'}
-      subtitle={c.category || c.group}
+      subtitle={c.category}
       logo={c.logo}
       badge={code ? <CountryFlag code={code} size="sm" /> : undefined}
       sources={sources}
