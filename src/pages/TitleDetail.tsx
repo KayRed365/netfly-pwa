@@ -8,7 +8,9 @@ import PlayerModal from '@/components/ui/player-modal';
 import Lightbox, { type LightboxSource } from '@/components/ui/lightbox';
 import EpisodeRow from '@/components/ui/episode-row';
 import type { EpisodeView } from '@/components/ui/episode-sheet';
+import { TitleHonors, TitleTagline, TitleExtrasSections } from '@/components/ui/title-extras';
 import { isFavorite, toggleFavorite } from '@/lib/api';
+import { getTitleExtra, type TitleExtra } from '@/lib/catalog-extra';
 import {
   getSeason,
   getSources,
@@ -81,6 +83,7 @@ export default function TitleDetail() {
   const state = (location.state || {}) as { preview?: TitleCard; autoplay?: boolean };
 
   const [details, setDetails] = useState<TitleDetails | null>(null);
+  const [extra, setExtra] = useState<TitleExtra | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [season, setSeason] = useState<number | null>(null);
   const [episodes, setEpisodes] = useState<Episode[]>([]);
@@ -100,12 +103,14 @@ export default function TitleDetail() {
   useEffect(() => {
     let cancelled = false;
     setDetails(null);
+    setExtra(null);
     setError(null);
     setSeason(null);
     setEpisodes([]);
     setSources([]);
     setSourcesState('idle');
     setSynopsisOpen(false);
+    setIsFav(isFavorite(`/t/${token}`));
     window.scrollTo({ top: 0 });
     getTitle(token)
       .then((data) => {
@@ -114,6 +119,10 @@ export default function TitleDetail() {
         if (data.kind === 'series' && data.seasons?.length) setSeason(data.seasons[0]);
       })
       .catch(() => !cancelled && setError('Cette fiche est introuvable ou momentanément indisponible.'));
+    // Détails enrichis chargés à part : ils ne retardent jamais la fiche.
+    getTitleExtra(token)
+      .then((data) => !cancelled && setExtra(data))
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
@@ -292,6 +301,7 @@ export default function TitleDetail() {
               {view.original_title && view.original_title !== view.title && (
                 <p className="mt-1 text-[var(--fs-meta)] text-muted-foreground">{view.original_title}</p>
               )}
+              <TitleTagline extra={extra} />
 
               <div className="mt-3 flex flex-wrap items-center gap-1.5 animate-fade-in-up stagger-1">
                 {typeof view.rating === 'number' && view.rating > 0 && (
@@ -320,6 +330,8 @@ export default function TitleDetail() {
                   <span key={genre} className="glass-badge !text-white/70">{genre}</span>
                 ))}
               </div>
+
+              <TitleHonors extra={extra} />
 
               {view.synopsis && (
                 <button
@@ -494,6 +506,8 @@ export default function TitleDetail() {
             </div>
           </section>
         )}
+
+        <TitleExtrasSections extra={extra} />
       </div>
 
       {lightbox && (
