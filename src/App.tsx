@@ -7,6 +7,7 @@ import { useRegisterSW } from 'virtual:pwa-register/react';
 import Index from "./pages/Index";
 import Browse from "./pages/Browse";
 import Search from "./pages/Search";
+import TitleDetail from "./pages/TitleDetail";
 import MovieDetail from "./pages/MovieDetail";
 import SeriesDetail from "./pages/SeriesDetail";
 import LiveTV from "./pages/LiveTV";
@@ -18,7 +19,7 @@ const queryClient = new QueryClient();
 
 const App = () => {
   useRegisterSW({
-    onRegistered(r) {
+    onRegistered() {
       console.log('SW Registered');
     },
     onRegisterError(error) {
@@ -32,7 +33,6 @@ const App = () => {
         <Toaster />
         <Sonner />
         <BrowserRouter>
-          {/* Global Work in Progress / Beta Badge */}
           <div className="fixed top-20 right-4 z-[100] pointer-events-none hidden md:block">
             <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-primary/10 border border-primary/20 backdrop-blur-md">
               <div className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse" />
@@ -44,6 +44,10 @@ const App = () => {
             <Route path="/" element={<Index />} />
             <Route path="/browse" element={<Browse />} />
             <Route path="/search" element={<Search />} />
+            {/* Fiche canonique : jeton Netfly opaque, aucune source externe visible */}
+            <Route path="/t/:token" element={<TitleDetail />} />
+            {/* Anciennes routes : conservées le temps que les liens enregistrés
+                côté utilisateur (favoris, reprise de lecture) disparaissent. */}
             <Route path="/movie" element={<MovieDetail />} />
             <Route path="/series" element={<SeriesDetail />} />
             <Route path="/live" element={<LiveTV />} />
