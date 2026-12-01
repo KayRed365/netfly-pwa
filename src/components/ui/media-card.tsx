@@ -16,6 +16,12 @@ interface MediaCardProps {
   className?: string;
 }
 
+/** Lien de fiche : les favoris récents stockent déjà une route Netfly (/t/nf_…). */
+function buildDetailUrl(type: 'movie' | 'series', url: string, title: string) {
+  if (url.startsWith('/t/')) return url;
+  return type === 'movie' ? `/movie?url=${encodeURIComponent(url)}` : `/series?name=${encodeURIComponent(title)}`;
+}
+
 export default function MediaCard({
   type,
   title,
@@ -32,6 +38,7 @@ export default function MediaCard({
   const [imageError, setImageError] = useState(false);
 
   const normalizedRating = normalizeRating(rating);
+  const isCanonical = url.startsWith('/t/');
 
   const handleFavorite = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -40,43 +47,42 @@ export default function MediaCard({
     setIsFav(newState);
   };
 
-  const detailUrl =
-    type === 'movie' ? `/movie?url=${encodeURIComponent(url)}` : `/series?name=${encodeURIComponent(title)}`;
+  const detailUrl = buildDetailUrl(type, url, title);
 
   return (
     <Link
       to={detailUrl}
-      state={{
-        initialData: {
-          title,
-          url,
-          cover,
-          rating,
-          quality,
-          year,
-          episodes, // For series
-          description: '', // Fallback
-          vote_count: 0,
-          likes: 0
-        }
-      }}
+      state={
+        isCanonical
+          ? { preview: { title, poster: cover, kind: type } }
+          : {
+              initialData: {
+                title,
+                url,
+                cover,
+                rating,
+                quality,
+                year,
+                episodes,
+                description: '',
+              },
+            }
+      }
       className={`media-card group ${className}`}
     >
       <div className="media-card-image-wrapper">
-        {/* Skeleton */}
         {!imageLoaded && !imageError && <div className="skeleton absolute inset-0" />}
 
-        {/* Image */}
         <img
           src={imageError ? '/placeholder.svg' : cover}
           alt={title}
           className={`media-card-image ${imageLoaded ? 'opacity-100' : 'opacity-0'}`}
           loading="lazy"
+          decoding="async"
           onLoad={() => setImageLoaded(true)}
           onError={() => setImageError(true)}
         />
 
-        {/* Badges */}
         <div className="media-card-badges">
           {quality && <span className="glass-badge text-[10px]">{quality}</span>}
           {normalizedRating && (
@@ -87,7 +93,6 @@ export default function MediaCard({
           )}
         </div>
 
-        {/* Hover Overlay */}
         <div className="media-card-overlay">
           <button className="glass-button-primary !rounded-full !p-4">
             <Play className="h-6 w-6 fill-current" />
@@ -106,7 +111,6 @@ export default function MediaCard({
         </div>
       </div>
 
-      {/* Info */}
       <div className="media-card-info">
         <h3 className="line-clamp-2 text-sm font-semibold">{title}</h3>
         <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
