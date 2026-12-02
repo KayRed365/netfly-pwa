@@ -22,19 +22,18 @@ import '@/styles/watch-party-room-v2.css';
  * iframe avec `embed=player&room=1`. Le Player dessine lui-même ses contrôles :
  * la PWA ne pose plus aucun calque par-dessus.
  *
- * Direct : comme la page Live TV, on construit une liste de candidats
- * (flux direct puis relais Onyx) et on bascule au premier échec.
+ * Relais (bug corrigé ici) : le Player passe DÉJÀ les flux par Onyx
+ * (`/player/stream?url=…`) quand c'est nécessaire. La salle ajoutait en repli
+ * un second candidat « déjà relayé » et le renvoyait au Player comme s'il
+ * s'agissait d'un flux d'origine. Le Player le relayait alors une seconde fois :
+ *   /player/stream?url=…%2Fplayer%2Fstream%3Furl%3D…
+ * Cet appel imbriqué ne peut pas aboutir côté serveur, d'où le message
+ * « le flux direct et le relais ont échoué » alors que le relais simple
+ * fonctionnait (c'est exactement ce que fait la page Live TV).
+ * On transmet donc toujours l'URL d'origine, et le relais reste du ressort
+ * du Player. `stripRelay()` retire au passage un emballage déjà présent.
  *
- * Pourquoi le relais n'était jamais réellement essayé (bug corrigé ici) :
- * à chaque basculement, l'iframe est recréée (`key={playerSrc}`). L'ANCIENNE
- * iframe continue d'émettre des `error` pendant son démontage — le Player
- * observe la classe de son bloc d'erreur, qui change encore au déchargement.
- * Ces événements tardifs étaient comptés comme un échec du NOUVEAU candidat :
- * le compteur dépassait le dernier candidat et la salle affichait aussitôt
- * « le flux direct et le relais ont échoué », alors que le relais n'avait même
- * pas commencé à charger.
- *
- * Trois garde-fous :
+ * Garde-fous conservés après un changement de source :
  *   1. on n'écoute que l'iframe courante (`event.source`) ;
  *   2. fenêtre de garde de 2 s après un basculement ;
  *   3. une seule avancée par candidat (`attemptRef`).
@@ -45,26 +44,25 @@ import '@/styles/watch-party-room-v2.css';
  *   - `lock=1` empêche un invité sans droit de contrôler la lecture.
  */
 
-const RELAY_BASE = ((import.meta.env.VITE_STREAM_RELAY as string | undefined) || 'https://onyx-tv-api-production.up.railway.app').replace(/\/+$/, '');
-
 /** Temps laissé à une source pour émettre `ready` avant d'essayer la suivante. */
 const START_TIMEOUT = 18000;
 /** Les erreurs qui arrivent juste après un basculement viennent de la source précédente. */
 const SWITCH_GRACE = 2000;
 
-function relayed(url: string) {
-  return `${RELAY_BASE}/player/stream?url=${encodeURIComponent(url)}`;
-}
-
-/** Même logique que PlayerBridge.expand() : direct d'abord, relais en repli. */
-function liveCandidates(url: string): string[] {
-  if (!url) return [];
-  const isHttp = /^http:\/\//i.test(url);
-  const isStream = /\.m3u8|\.ts(\?|$)|\/live\/|mpegurl/i.test(url);
-  const alreadyRelayed = /\/player\/stream\?/i.test(url);
-  if (alreadyRelayed) return [url];
-  if (isHttp) return [relayed(url)];
-  return isStream ? [url, relayed(url)] : [url, relayed(url)];
+/** Retire un éventuel emballage `/player/stream?url=…` : on garde l'URL d'origine. */
+function stripRelay(url: string): string {
+  let out = url;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const u = new URL(out, window.location.href);
+      const inner = u.searchParams.get('url');
+      if (/\/player\/stream\/?$/i.test(u.pathname) && inner) out = inner;
+      else break;
+    } catch {
+      break;
+    }
+  }
+  return out;
 }
 
 interface StreamOption {
@@ -135,13 +133,13 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
     () => streamingOptions.filter((o) => !!o.url && !o.player.toLowerCase().includes('premium')),
     [streamingOptions]
   );
-  const activeUrl = sources[sourceIndex]?.url || streamUrl || currentRoom.media_url || '';
+  const activeUrl = stripRelay(sources[sourceIndex]?.url || streamUrl || currentRoom.media_url || '');
 
-  /** Candidats de lecture : direct puis relais pour le direct, URL seule sinon. */
-  const candidates = useMemo(
-    () => (isLive ? liveCandidates(activeUrl) : activeUrl ? [activeUrl] : []),
-    [isLive, activeUrl]
-  );
+  /**
+   * Un seul candidat : l'URL d'origine. Le Player se charge lui-même de passer
+   * par le relais Onyx si le flux l'exige (http, Referer, CORS).
+   */
+  const candidates = useMemo(() => (activeUrl ? [activeUrl] : []), [activeUrl]);
   const safeIndex = Math.min(tryIndex, Math.max(0, candidates.length - 1));
   const tryUrl = candidates[safeIndex] || '';
 
@@ -173,9 +171,9 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
   }, [tryUrl, isLive, currentRoom.title, canControl]);
 
   /**
-   * Flux qui ne répond pas : candidat suivant (relais), sinon message clair.
-   * Un seul passage par candidat, et on ignore ce qui arrive juste après un
-   * basculement (c'est l'iframe précédente qui finit de mourir).
+   * Flux qui ne répond pas : candidat suivant si la liste en a un, sinon
+   * message clair. Un seul passage par candidat, et on ignore ce qui arrive
+   * juste après un basculement (c'est l'iframe précédente qui finit de mourir).
    */
   const failover = useCallback((reason: string) => {
     if (Date.now() - switchedAtRef.current < SWITCH_GRACE) return;
@@ -253,8 +251,11 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
           }
           break;
         case 'error':
+          failover(`error${data.detail ? ' · ' + data.detail : ''}`);
+          break;
         case 'needs-relay':
-          failover(`${data.netfly}${data.detail ? ' · ' + data.detail : ''}`);
+          // Le Player gère lui-même le relais : on le laisse faire, sans
+          // reconstruire une URL relayée côté PWA (appel imbriqué).
           break;
         default:
           break;
@@ -308,7 +309,6 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
   }
 
   const kindLabel = isLive ? 'En direct' : currentRoom.media_type === 'series' ? 'Série' : 'Film';
-  const viaRelay = safeIndex > 0;
 
   const membersPanel = showMembers && (
     <div className="wp-members glass" role="dialog" aria-label="Participants">
@@ -363,7 +363,6 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
             {isLive ? <Radio className="h-3 w-3" /> : <Film className="h-3 w-3" />}
             {kindLabel}
             {!isLive && <span className={`wp-sync ${synced ? 'ok' : 'off'}`}>{synced ? 'Synchronisé' : 'Resynchronisation…'}</span>}
-            {viaRelay && <span className="wp-sync off">Relais</span>}
           </p>
         </div>
 
@@ -441,10 +440,7 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
               <div>
                 <p className="text-[var(--fs-body)] font-semibold">Cette source ne répond pas</p>
                 <p className="mt-1 text-[var(--fs-meta)] text-white/55">
-                  {candidates.length > 1
-                    ? 'Le flux direct et le relais ont été essayés sans succès.'
-                    : 'Le flux ne répond pas.'}{' '}
-                  Essayez une autre chaîne ou réessayez.
+                  Le flux ne répond pas pour l’instant. Essayez une autre chaîne ou réessayez.
                 </p>
               </div>
               <div className="flex gap-2">
