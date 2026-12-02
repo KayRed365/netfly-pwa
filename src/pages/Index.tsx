@@ -9,8 +9,10 @@ import ChannelCard from '@/components/ui/channel-card';
 import ContinueWatchingCard from '@/components/ui/continue-watching-card';
 import { MediaCardSkeleton, WideCardSkeleton, ChannelCardSkeleton } from '@/components/ui/custom-skeleton';
 import PlayerModal, { filterPremiumPlayers } from '@/components/ui/player-modal';
+import { forYou } from '@/lib/taste';
 import {
   getTrending,
+  getChart,
   getTitle,
   getSources,
   resolvePlayUrl,
@@ -28,6 +30,7 @@ import {
 export default function Index() {
   const [movies, setMovies] = useState<Card[]>([]);
   const [series, setSeries] = useState<Card[]>([]);
+  const [personal, setPersonal] = useState<{ genres: string[]; items: Card[] }>({ genres: [], items: [] });
   const [channels, setChannels] = useState<Channel[]>([]);
   const [hero, setHero] = useState<TitleDetails | null>(null);
   const [continueWatching, setContinueWatching] = useState<WatchingItem[]>([]);
@@ -63,6 +66,23 @@ export default function Index() {
 
       setContinueWatching(getContinueWatching());
       setIsLoading(false);
+
+      // « Pour toi » : calculé dans le navigateur à partir des genres regardés (profil local).
+      // Pool élargi aux classements (mis en cache 1 h) pour avoir assez de titres par genre.
+      const first = forYou([...topMovies, ...topSeries]);
+      if (!cancelled) setPersonal(first);
+      if (first.genres.length) {
+        Promise.allSettled([
+          getChart('popular_movies', 60),
+          getChart('popular_series', 60),
+          getChart('top_movies', 60),
+          getChart('top_series', 60),
+        ]).then((charts) => {
+          if (cancelled) return;
+          const extra = charts.flatMap((c) => (c.status === 'fulfilled' ? c.value.items : []));
+          setPersonal(forYou([...topMovies, ...topSeries, ...extra]));
+        });
+      }
 
       // Hero : un des titres les plus populaires, fiche complète pour obtenir
       // un vrai backdrop haute résolution plutôt qu'une affiche étirée.
@@ -126,6 +146,10 @@ export default function Index() {
     .sort((a, b) => (b.rating || 0) - (a.rating || 0))
     .slice(0, 18);
 
+  const forYouTitle = personal.genres.length
+    ? `Pour toi · ${personal.genres.slice(0, 2).join(' & ')}`
+    : 'Pour toi';
+
   return (
     <div className="min-h-screen bg-background">
       <Navbar />
@@ -147,6 +171,13 @@ export default function Index() {
             {continueWatching.map((item) => (
               <ContinueWatchingCard key={item.url} item={item} onPlay={handleResumePlay} />
             ))}
+          </Carousel>
+        )}
+
+        {/* N'apparaît qu'une fois que l'utilisateur a regardé ou ouvert quelques titres. */}
+        {personal.items.length >= 4 && (
+          <Carousel title={forYouTitle}>
+            {personal.items.map((item) => <TitleCard key={`fy-${item.id}`} item={item} />)}
           </Carousel>
         )}
 
@@ -201,8 +232,10 @@ export default function Index() {
       {selectedChannel && (
         <PlayerModal
           isOpen
+          live
           onClose={() => setSelectedChannel(null)}
           title={selectedChannel.name}
+          sub="En direct"
           streamingOptions={[
             {
               url: selectedChannel.player_url,
