@@ -17,6 +17,7 @@ import {
   TitleMoreFacts,
 } from '@/components/ui/title-parity';
 import { isFavorite, toggleFavorite } from '@/lib/api';
+import { recordTaste } from '@/lib/taste';
 import { getTitleExtra, type TitleExtra } from '@/lib/catalog-extra';
 import { getEpisodeSources, getSeasonAvailable } from '@/lib/catalog-episodes';
 import {
@@ -102,6 +103,13 @@ interface LightboxState {
   origin: DOMRect | null;
 }
 
+interface PlayerState {
+  title: string;
+  options: PlayOption[];
+  sub?: string;
+  description?: string;
+}
+
 export default function TitleDetail() {
   const { token = '' } = useParams();
   const navigate = useNavigate();
@@ -119,7 +127,7 @@ export default function TitleDetail() {
   const [playingEpisode, setPlayingEpisode] = useState<number | null>(null);
   const [sources, setSources] = useState<SourceLink[]>([]);
   const [sourcesState, setSourcesState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
-  const [player, setPlayer] = useState<{ title: string; options: PlayOption[] } | null>(null);
+  const [player, setPlayer] = useState<PlayerState | null>(null);
   const [playError, setPlayError] = useState<string | null>(null);
   const [showTrailer, setShowTrailer] = useState(false);
   const [synopsisOpen, setSynopsisOpen] = useState(false);
@@ -145,6 +153,8 @@ export default function TitleDetail() {
       .then((data) => {
         if (cancelled) return;
         setDetails(data);
+        // « Pour toi » : ouvrir une fiche compte un peu, la regarder compte beaucoup plus.
+        recordTaste(data, false);
         if (data.kind === 'series' && data.seasons?.length) setSeason(data.seasons[0]);
       })
       .catch(() => !cancelled && setError('Cette fiche est introuvable ou momentanément indisponible.'));
@@ -220,7 +230,13 @@ export default function TitleDetail() {
         setPlayError('Aucune source ne répond pour le moment.');
         return;
       }
-      setPlayer({ title: view.title, options });
+      recordTaste({ id: token, genres: view.genres }, true);
+      setPlayer({
+        title: view.title,
+        options,
+        sub: [view.year, formatRuntime(view.runtime_minutes)].filter(Boolean).join(' · '),
+        description: view.synopsis,
+      });
     } catch {
       setPlayError('Lecture indisponible pour le moment.');
     }
@@ -242,7 +258,14 @@ export default function TitleDetail() {
         return;
       }
       const label = String(episode).padStart(2, '0');
-      setPlayer({ title: `${details.title} · S${season} É${label}`, options });
+      const ep = episodes.find((e) => e.episode === episode);
+      recordTaste({ id: token, genres: details.genres }, true);
+      setPlayer({
+        title: details.title,
+        options,
+        sub: `Saison ${season} · Épisode ${label}${ep?.title ? ` · ${ep.title}` : ''}`,
+        description: ep?.synopsis || details.synopsis,
+      });
     } catch {
       setPlayError('Lecture de cet épisode indisponible pour le moment.');
     } finally {
@@ -610,7 +633,14 @@ export default function TitleDetail() {
           isOpen
           onClose={() => setPlayer(null)}
           title={player.title}
+          sub={player.sub}
+          description={player.description}
+          poster={posterFor(view.poster, 'card')}
           streamingOptions={player.options}
+          onWatchParty={() => {
+            setPlayer(null);
+            navigate('/watch-party');
+          }}
         />
       )}
     </div>
