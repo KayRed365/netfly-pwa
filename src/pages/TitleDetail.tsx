@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import Hls from 'hls.js';
-import { ArrowLeft, Play, Film, Loader2, Plus, Check, X, CalendarClock } from 'lucide-react';
+import { ArrowLeft, Play, Film, Loader2, Plus, Check, X, CalendarClock, SearchX } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import ImdbIcon from '@/components/ui/imdb-icon';
 import PlayerModal from '@/components/ui/player-modal';
@@ -109,6 +109,8 @@ interface PlayerState {
   options: PlayOption[];
   sub?: string;
   description?: string;
+  /** Image paysage gardée pour « Continuer à regarder ». */
+  backdrop?: string;
 }
 
 export default function TitleDetail() {
@@ -125,6 +127,7 @@ export default function TitleDetail() {
   const [episodesLoading, setEpisodesLoading] = useState(false);
   const [seasonAnnounced, setSeasonAnnounced] = useState(false);
   const [playableEpisodes, setPlayableEpisodes] = useState<number[]>([]);
+  const [episodesProbed, setEpisodesProbed] = useState(false);
   const [playingEpisode, setPlayingEpisode] = useState<number | null>(null);
   const [sources, setSources] = useState<SourceLink[]>([]);
   const [sourcesState, setSourcesState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
@@ -146,6 +149,7 @@ export default function TitleDetail() {
     setSeason(null);
     setEpisodes([]);
     setPlayableEpisodes([]);
+    setEpisodesProbed(false);
     setSources([]);
     setSourcesState('idle');
     setSynopsisOpen(false);
@@ -190,6 +194,7 @@ export default function TitleDetail() {
     setEpisodesLoading(true);
     setSeasonAnnounced(false);
     setPlayableEpisodes([]);
+    setEpisodesProbed(false);
     getSeason(token, season)
       .then((data: any) => {
         if (cancelled) return;
@@ -208,7 +213,10 @@ export default function TitleDetail() {
         title: details.title,
         original_title: details.original_title,
         year: details.year,
-      }).then((list) => !cancelled && setPlayableEpisodes(list));
+      })
+        .then((list) => !cancelled && setPlayableEpisodes(list))
+        .catch(() => undefined)
+        .finally(() => !cancelled && setEpisodesProbed(true));
     }
     return () => {
       cancelled = true;
@@ -237,6 +245,7 @@ export default function TitleDetail() {
         options,
         sub: [view.year, formatRuntime(view.runtime_minutes)].filter(Boolean).join(' · '),
         description: view.synopsis,
+        backdrop: view.backdrops?.[0],
       });
     } catch {
       setPlayError('Lecture momentanément indisponible. Réessaie dans un moment.');
@@ -263,13 +272,14 @@ export default function TitleDetail() {
         return;
       }
       const label = String(episode).padStart(2, '0');
-      const ep = episodes.find((e) => e.episode === episode);
+      const ep = episodes.find((e) => e.episode === episode) as EpisodeView | undefined;
       recordTaste({ id: token, genres: details.genres }, true);
       setPlayer({
         title: details.title,
         options,
         sub: `Saison ${season} · Épisode ${label}${ep?.title ? ` · ${ep.title}` : ''}`,
         description: ep?.synopsis || details.synopsis,
+        backdrop: ep?.still || details.backdrops?.[0],
       });
     } catch {
       setPlayError('Lecture de cet épisode momentanément indisponible.');
@@ -351,6 +361,17 @@ export default function TitleDetail() {
   const seasonHasLinks = season !== null && (seasonsWithLinks.has(season) || playableEpisodes.length > 0);
   const upcomingCount = (episodes as EpisodeView[]).filter((e) => e.status === 'upcoming' || e.status === 'announced').length;
   const firstPlayable = !isMovie && playableEpisodes.length > 0 ? Math.min(...playableEpisodes) : null;
+
+  // Recherche terminée et vraiment aucune source : on le dit clairement au lieu
+  // de laisser un bouton « Bientôt » sans explication (ou une page muette).
+  const searchDone = isMovie
+    ? sourcesState === 'done' || sourcesState === 'error'
+    : (sourcesState === 'done' || sourcesState === 'error') && episodesProbed && !episodesLoading;
+  const allUpcoming = !isMovie && episodes.length > 0 && upcomingCount === episodes.length;
+  const unavailable =
+    searchDone &&
+    playableSources.length === 0 &&
+    (isMovie || (seasonsWithLinks.size === 0 && playableEpisodes.length === 0 && !seasonAnnounced && !allUpcoming));
 
   return (
     <div className="min-h-screen bg-background">
@@ -448,7 +469,7 @@ export default function TitleDetail() {
                     ) : playableSources.length > 0 ? (
                       <Play className="h-4 w-4 fill-current" />
                     ) : (
-                      <CalendarClock className="h-4 w-4" strokeWidth={1.75} />
+                      <SearchX className="h-4 w-4" strokeWidth={1.75} />
                     )}
                     {sourcesState === 'loading'
                       ? 'Recherche des sources…'
@@ -456,7 +477,7 @@ export default function TitleDetail() {
                         ? 'Préparation…'
                         : playableSources.length > 0
                           ? 'Regarder'
-                          : 'Bientôt sur Netfly'}
+                          : 'Indisponible'}
                   </button>
                 )}
                 {firstPlayable !== null && season !== null && (
@@ -498,6 +519,33 @@ export default function TitleDetail() {
                   </button>
                 </div>
               )}
+
+              {unavailable && !playError && (
+                <div className="unavailable-notice glass animate-fade-in" role="status">
+                  <SearchX className="h-5 w-5 shrink-0 text-[var(--gold-bright)]" strokeWidth={1.6} />
+                  <div className="min-w-0">
+                    <p className="text-[var(--fs-body)] font-semibold">Aucune source pour ce titre</p>
+                    <p className="mt-0.5 text-[12px] leading-relaxed text-white/60">
+                      {isMovie
+                        ? 'Nos sources ne proposent pas encore ce film. Ajoute-le à ta liste : il apparaîtra ici dès qu’une source sera disponible.'
+                        : 'Nos sources ne proposent pas encore cette saison. Essaie une autre saison, ou ajoute la série à ta liste.'}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {!unavailable && sourcesState === 'error' && (
+                <div className="unavailable-notice glass animate-fade-in" role="status">
+                  <SearchX className="h-5 w-5 shrink-0 text-[var(--gold-bright)]" strokeWidth={1.6} />
+                  <div className="min-w-0">
+                    <p className="text-[var(--fs-body)] font-semibold">Recherche de sources impossible</p>
+                    <p className="mt-0.5 text-[12px] leading-relaxed text-white/60">
+                      Le service de sources ne répond pas pour l’instant. Réessaie dans quelques minutes.
+                    </p>
+                  </div>
+                </div>
+              )}
+
               {isMovie && sourcesState === 'done' && playableSources.length > 0 && (
                 <p className="mt-2.5 text-[11px] text-muted-foreground">
                   {playableSources.length} source{playableSources.length > 1 ? 's' : ''} disponible{playableSources.length > 1 ? 's' : ''}
@@ -651,6 +699,7 @@ export default function TitleDetail() {
           sub={player.sub}
           description={player.description}
           poster={posterFor(view.poster, 'card')}
+          backdrop={player.backdrop}
           streamingOptions={player.options}
           onWatchParty={() => {
             setPlayer(null);
