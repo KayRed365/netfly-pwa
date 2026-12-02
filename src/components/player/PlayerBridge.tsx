@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { X, Maximize2, Minimize2, CalendarClock } from 'lucide-react';
+import { X, Maximize2, Minimize2, CalendarClock, ListVideo, Check } from 'lucide-react';
 import { buildPlayerUrl, isPlayerMessage, postToPlayer, type BridgeKind, type BridgeSource } from '@/lib/player-bridge';
 import '@/styles/player-bridge.css';
 
@@ -7,16 +7,26 @@ import '@/styles/player-bridge.css';
  * Pont unique vers le Netfly Player (service séparé). Utilisé partout :
  * films, épisodes, bande-annonce, Live TV, Watch Party (via frameRef).
  *
- * - Fenêtre flottante par défaut (titre, épisode, synopsis sous le lecteur), mode cinéma à un clic.
- * - La PWA envoie au Player la liste COMPLÈTE des sources ; le Player dessine le menu.
- * - Changer de source n'recharge PAS l'iframe : la PWA envoie { netfly:'load' } au Player.
- * - Erreur automatique -> source suivante ; source choisie à la main -> pas de bascule silencieuse.
- * - Live : flux direct d'abord, puis repli via le relais.
+ * Deux modes de lecture :
+ *  - flux direct (.m3u8 / .mp4 / relais) -> Netfly Player en iframe, piloté par postMessage ;
+ *  - page d'hébergeur (Uqload, Vidzy, Dood, Voe, Filemoon… sans flux extrait) -> iframe de
+ *    l'hébergeur lui-même. Le Netfly Player ne sait pas lire une page web : c'est ce qui
+ *    laissait ces sources muettes, sans erreur ni repli.
+ *
+ * Règle : une source ne reste jamais bloquée.
+ *  - flux direct qui ne démarre pas en 15 s, erreur, ou `needs-relay` -> source suivante ;
+ *  - toutes les sources épuisées -> écran « Aucune source ne répond » avec Réessayer.
  */
 const RELAY_BASE = ((import.meta.env.VITE_STREAM_RELAY as string | undefined) || 'https://onyx-tv-api-production.up.railway.app').replace(/\/+$/, '');
+const START_TIMEOUT = 15000;
 
 function relayed(url: string) {
   return `${RELAY_BASE}/player/stream?url=${encodeURIComponent(url)}`;
+}
+
+/** Vrai si le Netfly Player peut lire l'URL lui-même. */
+export function isDirectStream(url: string) {
+  return /\.m3u8|\.mp4(\?|#|$)|mpegurl|\/player\/stream\?|\.ts(\?|$)/i.test(url);
 }
 
 function expand(list: BridgeSource[], kind: BridgeKind): BridgeSource[] {
@@ -35,8 +45,16 @@ function describe(list: BridgeSource[]) {
     label: s.label,
     lang: s.lang,
     quality: (s as { quality?: string }).quality,
-    type: /\.m3u8/i.test(s.url) ? 'hls' : /\.mp4/i.test(s.url) ? 'mp4' : 'embed',
+    type: /\.m3u8|mpegurl|\/player\/stream\?/i.test(s.url) ? 'hls' : /\.mp4/i.test(s.url) ? 'mp4' : 'embed',
   }));
+}
+
+function hosterName(url: string) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '').split('.').slice(-2, -1)[0] || 'hébergeur';
+  } catch {
+    return 'hébergeur';
+  }
 }
 
 interface Props {
@@ -56,36 +74,58 @@ interface Props {
   inline?: boolean;
 }
 
+type View = 'player' | 'embed';
+
 export default function PlayerBridge({ sources, title, sub, kind = 'movie', startAt = 0, description, poster, onClose, onProgress, onEnded, onWatchParty, frameRef, onMessage, inline }: Props) {
   const ownRef = useRef<HTMLIFrameElement | null>(null);
   const ref = frameRef ?? ownRef;
   const list = useMemo(() => expand(sources.filter((s) => s && /^https?:\/\//i.test(s.url)), kind), [sources, kind]);
+
   const [idx, setIdx] = useState(0);
   const idxRef = useRef(0);
+  const [view, setView] = useState<View>('player');
+  const viewRef = useRef<View>('player');
+  const [playerIdx, setPlayerIdx] = useState(0);
+  const playerAlive = useRef(false);
   const [failed, setFailed] = useState(false);
   const [cinema, setCinema] = useState(false);
+  const [menu, setMenu] = useState(false);
   const [nonce, setNonce] = useState(0);
   const lastT = useRef(startAt);
-  const manual = useRef(false);
+  const watchdog = useRef<number | null>(null);
   const playerKind = kind === 'trailer' ? 'movie' : kind;
 
-  // L'URL de l'iframe est fixée à l'ouverture (et au "Réessayer") : les changements de source passent par message.
-  const frameSrc = useMemo(() => {
-    const first = list[0];
-    return first ? buildPlayerUrl({ src: first.url, title, sub: sub || first.label, t: startAt, kind }) : '';
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [list, nonce]);
+  const setViewBoth = (v: View) => {
+    viewRef.current = v;
+    setView(v);
+  };
 
-  useEffect(() => {
-    idxRef.current = 0;
-    setIdx(0);
-    setFailed(false);
-    manual.current = false;
-  }, [list]);
+  const clearWatchdog = () => {
+    if (watchdog.current) window.clearTimeout(watchdog.current);
+    watchdog.current = null;
+  };
+
+  // Iframe du Player : fixée à l'ouverture, au « Réessayer » ou au retour depuis le mode hébergeur.
+  const frameSrc = useMemo(() => {
+    const s = list[playerIdx];
+    return s && isDirectStream(s.url) ? buildPlayerUrl({ src: s.url, title, sub: sub || s.label, t: lastT.current, kind }) : '';
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [list, playerIdx, nonce]);
 
   const pushSources = useCallback(() => {
     postToPlayer(ref.current, { netfly: 'sources', current: idxRef.current, list: describe(list) });
   }, [list, ref]);
+
+  const nextRef = useRef<() => void>(() => {});
+
+  const armWatchdog = useCallback(() => {
+    clearWatchdog();
+    if (kind === 'live') {
+      watchdog.current = window.setTimeout(() => nextRef.current(), START_TIMEOUT + 5000);
+      return;
+    }
+    watchdog.current = window.setTimeout(() => nextRef.current(), START_TIMEOUT);
+  }, [kind]);
 
   const go = useCallback(
     (i: number) => {
@@ -94,17 +134,58 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
       idxRef.current = i;
       setIdx(i);
       setFailed(false);
-      postToPlayer(ref.current, { netfly: 'load', src: s.url, title, sub: sub || s.label || '', kind: playerKind, t: lastT.current });
-      postToPlayer(ref.current, { netfly: 'sources', current: i, list: describe(list) });
+      setMenu(false);
+
+      if (!isDirectStream(s.url)) {
+        // Page d'hébergeur : son propre lecteur, dans sa propre iframe.
+        clearWatchdog();
+        setViewBoth('embed');
+        return;
+      }
+
+      if (viewRef.current === 'player' && playerAlive.current) {
+        postToPlayer(ref.current, { netfly: 'load', src: s.url, title, sub: sub || s.label || '', kind: playerKind, t: lastT.current });
+        postToPlayer(ref.current, { netfly: 'sources', current: i, list: describe(list) });
+      } else {
+        playerAlive.current = false;
+        setPlayerIdx(i);
+        setNonce((n) => n + 1);
+        setViewBoth('player');
+      }
+      armWatchdog();
     },
-    [list, ref, title, sub, playerKind]
+    [list, ref, title, sub, playerKind, armWatchdog]
   );
 
   const next = useCallback(() => {
+    clearWatchdog();
     const i = idxRef.current + 1;
     if (i < list.length) go(i);
     else setFailed(true);
   }, [go, list.length]);
+
+  useEffect(() => {
+    nextRef.current = next;
+  }, [next]);
+
+  // Nouvelle liste : on repart de la première source, dans le bon mode.
+  useEffect(() => {
+    clearWatchdog();
+    idxRef.current = 0;
+    setIdx(0);
+    setFailed(false);
+    playerAlive.current = false;
+    const first = list[0];
+    if (first && !isDirectStream(first.url)) {
+      setViewBoth('embed');
+    } else {
+      setPlayerIdx(0);
+      setViewBoth('player');
+      if (first) armWatchdog();
+    }
+    return clearWatchdog;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [list]);
 
   useEffect(() => {
     const onMsg = (e: MessageEvent) => {
@@ -114,15 +195,18 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
       switch (m.netfly) {
         case 'mounted':
         case 'ui-ready':
-        case 'ready':
+          playerAlive.current = true;
           pushSources();
+          break;
+        case 'ready':
+        case 'playing':
+          playerAlive.current = true;
+          clearWatchdog();
+          if (m.netfly === 'ready') pushSources();
           break;
         case 'pick': {
           const i = Number(m.i);
-          if (Number.isFinite(i) && i >= 0 && i < list.length) {
-            manual.current = true;
-            go(i);
-          }
+          if (Number.isFinite(i) && i >= 0 && i < list.length) go(i);
           break;
         }
         case 'watchparty':
@@ -136,7 +220,9 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
           onEnded?.();
           break;
         case 'error':
-          if (!manual.current) next();
+        case 'needs-relay':
+          // Jamais d'écran figé : on passe toujours à la suivante.
+          if (viewRef.current === 'player') next();
           break;
         case 'close':
           onClose();
@@ -150,7 +236,10 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
   useEffect(() => {
     if (inline) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !document.fullscreenElement) onClose();
+      if (e.key === 'Escape' && !document.fullscreenElement) {
+        if (menu) setMenu(false);
+        else onClose();
+      }
     };
     window.addEventListener('keydown', onKey);
     const prev = document.body.style.overflow;
@@ -159,22 +248,31 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
       window.removeEventListener('keydown', onKey);
       document.body.style.overflow = prev;
     };
-  }, [inline, onClose]);
+  }, [inline, onClose, menu]);
 
   const cur = list[idx];
   const windowed = !inline && !cinema;
+  const hosterMode = view === 'embed' && !!cur && !failed;
 
   const retry = () => {
-    manual.current = false;
+    clearWatchdog();
     idxRef.current = 0;
     setIdx(0);
     setFailed(false);
-    setNonce((n) => n + 1);
+    playerAlive.current = false;
+    const first = list[0];
+    if (first && !isDirectStream(first.url)) setViewBoth('embed');
+    else {
+      setPlayerIdx(0);
+      setNonce((n) => n + 1);
+      setViewBoth('player');
+      armWatchdog();
+    }
   };
 
   const frame = (
     <>
-      {frameSrc && !failed && (
+      {view === 'player' && frameSrc && !failed && (
         <iframe
           key={`${frameSrc}#${nonce}`}
           ref={ref}
@@ -186,18 +284,29 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
           referrerPolicy="origin"
         />
       )}
-      {(!frameSrc || failed) && (
+      {hosterMode && (
+        <iframe
+          key={`embed#${idx}`}
+          src={cur.url}
+          title={`${title} · ${cur.label || 'lecteur'}`}
+          className="pb-frame"
+          allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+          allowFullScreen
+          referrerPolicy="no-referrer"
+        />
+      )}
+      {(failed || !cur) && (
         <div className="pb-fail">
           <div className="pb-fail-card glass">
             <CalendarClock className="pb-fail-ico" strokeWidth={1.6} />
-            <h3>{frameSrc ? 'Aucune source ne répond' : 'Bientôt disponible sur Netfly'}</h3>
+            <h3>{cur ? 'Aucune source ne répond' : 'Bientôt disponible sur Netfly'}</h3>
             <p>
-              {frameSrc
+              {cur
                 ? `Les ${list.length} sources de ce titre ne répondent pas pour l'instant. Réessaie dans un moment.`
                 : 'Ce titre n’a pas encore de source sur Netfly.'}
             </p>
             <div className="pb-fail-actions">
-              {frameSrc && (
+              {cur && (
                 <button className="glass-button glass-gold" onClick={retry}>
                   Réessayer
                 </button>
@@ -210,6 +319,23 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
         </div>
       )}
     </>
+  );
+
+  const sourceMenu = menu && list.length > 1 && (
+    <div className="pb-srcmenu glass" role="menu">
+      <h4>
+        Sources <small>{list.length}</small>
+      </h4>
+      {list.map((s, i) => (
+        <button key={`${s.url}-${i}`} role="menuitem" className={i === idx ? 'on' : ''} onClick={() => go(i)}>
+          <span>
+            {s.label || `Source ${i + 1}`}
+            <small>{isDirectStream(s.url) ? 'Flux direct' : `Lecteur ${hosterName(s.url)}`}</small>
+          </span>
+          {i === idx && <Check className="h-4 w-4" strokeWidth={2.2} />}
+        </button>
+      ))}
+    </div>
   );
 
   if (inline) {
@@ -232,6 +358,12 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
         <div className="pb-stage">
           {frame}
           <div className="pb-winbar">
+            {hosterMode && list.length > 1 && (
+              <button className="glass-button pb-srcbtn" aria-label="Changer de source" aria-expanded={menu} onClick={() => setMenu((v) => !v)}>
+                <ListVideo className="h-4 w-4" strokeWidth={1.75} />
+                <span>Sources</span>
+              </button>
+            )}
             <button className="glass-button glass-round" aria-label={cinema ? 'Réduire' : 'Mode cinéma'} onClick={() => setCinema((v) => !v)}>
               {cinema ? <Minimize2 className="h-4 w-4" strokeWidth={1.75} /> : <Maximize2 className="h-4 w-4" strokeWidth={1.75} />}
             </button>
@@ -239,6 +371,7 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
               <X className="h-4 w-4" strokeWidth={1.75} />
             </button>
           </div>
+          {sourceMenu}
         </div>
 
         {windowed && (
@@ -251,7 +384,7 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
               {list.length > 0 && (
                 <p className="pb-meta-src">
                   {list.length} source{list.length > 1 ? 's' : ''} · {cur?.label || 'Source'}
-                  {list.length > 1 ? ' · change depuis le menu Sources du lecteur' : ''}
+                  {hosterMode ? ` · lecteur ${hosterName(cur.url)}` : ' · flux direct'}
                 </p>
               )}
             </div>

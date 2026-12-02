@@ -24,7 +24,22 @@
 /* Les boutons fenêtre sont HORS de la vidéo (au-dessus à droite) : rien ne se superpose aux contrôles du Player. */
 .pb-winbar{position:absolute;top:-52px;right:0;display:flex;gap:8px}
 .pb-windowed .pb-window{margin-top:48px}
-.pb-winbar .glass-button{width:40px;height:40px;padding:0;border-radius:50%;display:grid;place-items:center}
+.pb-winbar .glass-round{width:40px;height:40px;padding:0;border-radius:50%;display:grid;place-items:center}
+.pb-srcbtn{height:40px;padding:0 14px;border-radius:999px;display:inline-flex;align-items:center;gap:7px;font-size:13px;font-weight:600}
+
+/* Menu des sources (mode lecteur hébergeur) : même matériau que .sheet du Player, sous la barre. */
+.pb-srcmenu{position:absolute;top:-4px;right:0;z-index:6;width:min(320px,calc(100vw - 32px));max-height:min(60vh,420px);overflow-y:auto;
+  padding:10px;border-radius:18px;transform:translateY(-100%);animation:pbWin .24s cubic-bezier(.2,.8,.2,1)}
+.pb-srcmenu h4{display:flex;align-items:center;gap:6px;padding:4px 8px 8px;font-size:13px;font-weight:600;color:#fff}
+.pb-srcmenu h4 small{color:#9a9a9a;font-weight:500}
+.pb-srcmenu button{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;padding:9px 10px;border-radius:12px;text-align:left;
+  font-size:13.5px;color:#e9e9e9;transition:background-color .2s ease,color .2s ease}
+.pb-srcmenu button:hover{background:rgba(255,255,255,.06)}
+.pb-srcmenu button.on{color:#f0d28f;background:rgba(210,174,109,.12)}
+.pb-srcmenu button span{display:flex;flex-direction:column;min-width:0}
+.pb-srcmenu button small{margin-top:1px;font-size:11.5px;color:#9a9a9a}
+.pb-srcmenu button.on small{color:rgba(240,210,143,.7)}
+
 .pb-meta{display:flex;gap:16px;align-items:flex-start;padding:16px;border-radius:20px;background:rgba(18,18,18,.72);
   -webkit-backdrop-filter:blur(18px) saturate(160%);backdrop-filter:blur(18px) saturate(160%);border:1px solid rgba(255,255,255,.10)}
 .pb-meta-poster{width:64px;aspect-ratio:2/3;object-fit:cover;border-radius:10px;flex:none}
@@ -42,13 +57,16 @@
 .pb-cinema .pb-winbar{top:12px;right:12px;z-index:3;opacity:.55;transition:opacity .25s}
 .pb-cinema .pb-winbar:hover{opacity:1}
 .pb-cinema .pb-winbar .glass-button[aria-label="Fermer"]{display:none}
+.pb-cinema .pb-srcmenu{top:60px;right:12px;transform:none}
 
 @media (max-width:640px){
   .pb-windowed{place-items:start center;padding-top:max(12px,env(safe-area-inset-top))}
   .pb-stage{border-radius:16px;max-height:none}
   .pb-meta{padding:12px;gap:12px}.pb-meta-poster{width:52px}
+  .pb-srcbtn span{display:none}
+  .pb-srcbtn{width:40px;padding:0;justify-content:center}
 }
-@media (prefers-reduced-motion:reduce){.pb-backdrop,.pb-window{animation:none}}
+@media (prefers-reduced-motion:reduce){.pb-backdrop,.pb-window,.pb-srcmenu{animation:none}}
 
 /* Notice de lecture sur la fiche (remplace l'ancien texte rouge) */
 .play-notice{display:inline-flex;align-items:center;gap:10px;max-width:62ch;margin-top:12px;padding:10px 12px 10px 14px;border-radius:16px;
