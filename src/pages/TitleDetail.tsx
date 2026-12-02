@@ -31,6 +31,7 @@ import {
   type TitleCard,
   type TitleDetails,
 } from '@/lib/catalog';
+import '@/styles/player-bridge.css';
 
 type PlayOption = { url: string; player: string; version: string };
 
@@ -129,6 +130,7 @@ export default function TitleDetail() {
   const [sourcesState, setSourcesState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
   const [player, setPlayer] = useState<PlayerState | null>(null);
   const [playError, setPlayError] = useState<string | null>(null);
+  const [moviePending, setMoviePending] = useState(false);
   const [showTrailer, setShowTrailer] = useState(false);
   const [synopsisOpen, setSynopsisOpen] = useState(false);
   const [isFav, setIsFav] = useState(() => isFavorite(`/t/${token}`));
@@ -147,18 +149,17 @@ export default function TitleDetail() {
     setSources([]);
     setSourcesState('idle');
     setSynopsisOpen(false);
+    setPlayError(null);
     setIsFav(isFavorite(`/t/${token}`));
     window.scrollTo({ top: 0 });
     getTitle(token)
       .then((data) => {
         if (cancelled) return;
         setDetails(data);
-        // « Pour toi » : ouvrir une fiche compte un peu, la regarder compte beaucoup plus.
         recordTaste(data, false);
         if (data.kind === 'series' && data.seasons?.length) setSeason(data.seasons[0]);
       })
       .catch(() => !cancelled && setError('Cette fiche est introuvable ou momentanément indisponible.'));
-    // Détails enrichis chargés à part : ils ne retardent jamais la fiche.
     getTitleExtra(token)
       .then((data) => !cancelled && setExtra(data))
       .catch(() => undefined);
@@ -202,7 +203,6 @@ export default function TitleDetail() {
       })
       .finally(() => !cancelled && setEpisodesLoading(false));
 
-    // Épisodes réellement jouables chez nos sources pour cette saison.
     if (details) {
       getSeasonAvailable(token, season, {
         title: details.title,
@@ -222,12 +222,13 @@ export default function TitleDetail() {
   );
 
   async function playMovie() {
-    if (!view || playableSources.length === 0) return;
+    if (!view || playableSources.length === 0 || moviePending) return;
     setPlayError(null);
+    setMoviePending(true);
     try {
       const options = await resolveOptions(playableSources);
       if (options.length === 0) {
-        setPlayError('Aucune source ne répond pour le moment.');
+        setPlayError('Les sources de ce titre ne répondent pas pour l’instant. Réessaie dans un moment.');
         return;
       }
       recordTaste({ id: token, genres: view.genres }, true);
@@ -238,7 +239,9 @@ export default function TitleDetail() {
         description: view.synopsis,
       });
     } catch {
-      setPlayError('Lecture indisponible pour le moment.');
+      setPlayError('Lecture momentanément indisponible. Réessaie dans un moment.');
+    } finally {
+      setMoviePending(false);
     }
   }
 
@@ -254,7 +257,9 @@ export default function TitleDetail() {
       });
       const options = await resolveOptions(list);
       if (options.length === 0) {
-        setPlayError(`Aucune source ne répond pour l'épisode ${episode}.`);
+        // L'épisode repasse en « Bientôt » au lieu d'afficher une erreur.
+        setPlayableEpisodes((current) => current.filter((n) => n !== episode));
+        setPlayError(`L’épisode ${episode} n’a pas encore de source qui répond. Il repasse en « Bientôt sur Netfly ».`);
         return;
       }
       const label = String(episode).padStart(2, '0');
@@ -267,7 +272,7 @@ export default function TitleDetail() {
         description: ep?.synopsis || details.synopsis,
       });
     } catch {
-      setPlayError('Lecture de cet épisode indisponible pour le moment.');
+      setPlayError('Lecture de cet épisode momentanément indisponible.');
     } finally {
       setPlayingEpisode(null);
     }
@@ -434,20 +439,24 @@ export default function TitleDetail() {
                 {isMovie && (
                   <button
                     onClick={playMovie}
-                    disabled={sourcesState !== 'done' || playableSources.length === 0}
+                    disabled={sourcesState !== 'done' || playableSources.length === 0 || moviePending}
                     className="glass-button-primary disabled:opacity-50"
                     style={{ padding: '11px 24px' }}
                   >
-                    {sourcesState === 'loading' ? (
+                    {sourcesState === 'loading' || moviePending ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
+                    ) : playableSources.length > 0 ? (
                       <Play className="h-4 w-4 fill-current" />
+                    ) : (
+                      <CalendarClock className="h-4 w-4" strokeWidth={1.75} />
                     )}
                     {sourcesState === 'loading'
                       ? 'Recherche des sources…'
-                      : playableSources.length > 0
-                        ? 'Regarder'
-                        : 'Bientôt disponible'}
+                      : moviePending
+                        ? 'Préparation…'
+                        : playableSources.length > 0
+                          ? 'Regarder'
+                          : 'Bientôt sur Netfly'}
                   </button>
                 )}
                 {firstPlayable !== null && season !== null && (
@@ -480,7 +489,15 @@ export default function TitleDetail() {
                 </button>
               </div>
 
-              {playError && <p className="mt-3 text-sm text-red-400">{playError}</p>}
+              {playError && (
+                <div className="play-notice glass" role="status">
+                  <CalendarClock className="h-4 w-4" strokeWidth={1.75} />
+                  <span>{playError}</span>
+                  <button type="button" onClick={() => setPlayError(null)} aria-label="Masquer">
+                    <X className="h-3.5 w-3.5" strokeWidth={2} />
+                  </button>
+                </div>
+              )}
               {isMovie && sourcesState === 'done' && playableSources.length > 0 && (
                 <p className="mt-2.5 text-[11px] text-muted-foreground">
                   {playableSources.length} source{playableSources.length > 1 ? 's' : ''} disponible{playableSources.length > 1 ? 's' : ''}
@@ -550,10 +567,8 @@ export default function TitleDetail() {
           </section>
         )}
 
-        {/* Bloc "coup d'oeil" : meme position pour un film et une serie. */}
         {isMovie ? <MovieGlancePanel extra={extra} /> : <SeriesPanel series={extra?.series} />}
 
-        {/* Chiffres : box-office pour un film, succes & audience pour une serie. */}
         <TitleNumbers extra={extra} kind={kind} />
 
         <TitleCritics extra={extra} kind={kind} />
