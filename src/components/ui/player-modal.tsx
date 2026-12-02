@@ -7,9 +7,9 @@ import { getContinueWatching, saveProgress } from '@/lib/api';
  * pas casser les appels existants. Toute lecture passe désormais par le
  * Netfly Player séparé (PlayerBridge, iframe embed=player).
  *
- * Elle enregistre aussi la reprise « Continuer à regarder » : avant, seule
- * l'ancienne page /movie appelait saveProgress, donc rien lancé depuis la
- * nouvelle fiche /t/<jeton> n'apparaissait dans la rangée.
+ * Elle enregistre aussi la reprise « Continuer à regarder ». L'image gardée
+ * est en paysage (grande image du titre, ou image de l'épisode) : la carte
+ * « Continuer à regarder » est en 16:9, une affiche verticale y était rognée.
  */
 interface StreamOption {
   url: string;
@@ -31,6 +31,8 @@ interface PlayerModalProps {
   /** Affichés à côté du lecteur en mode fenêtre. */
   description?: string;
   poster?: string;
+  /** Image paysage (16:9) pour « Continuer à regarder ». */
+  backdrop?: string;
   sub?: string;
   live?: boolean;
 }
@@ -49,13 +51,14 @@ export function filterPremiumPlayers(options: StreamOption[]): StreamOption[] {
 /** « S1 · É3 » si le titre ou le sous-titre désigne un épisode. */
 function episodeLabel(...texts: Array<string | undefined>): string | undefined {
   for (const t of texts) {
-    const m = (t || '').match(/S\s*(\d+)\s*[·.\-\s]*[EÉ]\s*(\d+)/i);
+    const m = (t || '').match(/S\s*(\d+)\s*[·.\-\s]*[EÉ]\s*(\d+)/i)
+      || (t || '').match(/Saison\s*(\d+)\s*[·.\-\s]*[EÉ]pisode\s*(\d+)/i);
     if (m) return `S${Number(m[1])} · É${Number(m[2])}`;
   }
   return undefined;
 }
 
-export default function PlayerModal({ isOpen, onClose, title, streamingOptions, initialPlayer = 0, trailerUrl, trackingKey, initialTimeSeconds, onWatchParty, description, poster, sub, live }: PlayerModalProps) {
+export default function PlayerModal({ isOpen, onClose, title, streamingOptions, initialPlayer = 0, trailerUrl, trackingKey, initialTimeSeconds, onWatchParty, description, poster, backdrop, sub, live }: PlayerModalProps) {
   const sources = useMemo(() => {
     const list = streamingOptions
       .map((o) => ({ url: normalize(o.url), label: [o.player, o.version].filter(Boolean).join(' · '), lang: o.version }))
@@ -84,7 +87,8 @@ export default function PlayerModal({ isOpen, onClose, title, streamingOptions, 
       type: ep ? 'series' : 'movie',
       url: key,
       title: prev?.title && ep ? prev.title : title.replace(/\s*[·\-]\s*S\d+\s*[EÉ]\d+.*$/i, ''),
-      cover: poster || prev?.cover || '',
+      // Paysage d'abord : la carte « Continuer à regarder » est en 16:9.
+      cover: backdrop || prev?.cover || poster || '',
       progress: 0,
       currentTime: t,
       duration: d,
