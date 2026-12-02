@@ -3,19 +3,14 @@ import { PLAYER_URL } from './player-bridge';
 /**
  * Sources extraites par le Netfly Player (via Onyx) : flux directement lisibles.
  *
- * 1. recherche du titre chez le Player (/api/catalog/search) ;
- * 2. choix de l'entrée dont l'année correspond (±1) ;
+ * 1. recherche du titre chez le Player (/api/catalog/search), groupe vod puis anime ;
+ * 2. choix STRICT de l'entrée : titre proche (normalisé) ET année compatible.
+ *    Aucune entrée par défaut : avant, « Soul Eater » prenait « Le Mangeur
+ *    d'âmes » (2024) et n'essayait jamais AnimeSama ;
  * 3. extraction des flux (/api/catalog/sources) ;
- * 4. on écarte les leurres (Voe renvoie parfois une vidéo de test) et on garde
- *    uniquement HLS et MP4, HLS en premier.
+ * 4. leurres écartés (Voe : vidéo de test), HLS puis MP4.
  *
- * Groupes Onyx : les providers sont séparés en `vod` (Frembed, French-Stream)
- * et `anime` (AnimeSama). Sans `group=anime`, AnimeSama n'est jamais interrogé
- * — c'est la raison pour laquelle aucune source anime ne remontait. On tente
- * donc `vod`, puis `anime` en repli.
- *
- * La clé d'API reste côté serveur du Player : le navigateur n'en a pas besoin.
- * En cas d'échec (réseau, CORS, délai), la fonction renvoie [] sans lever d'erreur.
+ * La clé d'API reste côté serveur du Player. En cas d'échec, renvoie [].
  */
 
 export interface ExtractedSource {
@@ -28,6 +23,8 @@ export interface ExtractedSource {
 
 export interface ExtractQuery {
   title: string;
+  /** Titre original (IMDb) : souvent celui qu'utilisent les sites anime. */
+  originalTitle?: string;
   year?: number;
   kind: 'movie' | 'series';
   season?: number;
@@ -52,20 +49,62 @@ async function getJson(url: string, ms: number): Promise<any> {
   }
 }
 
-/** Un groupe de providers Onyx : vod (films/séries) ou anime (AnimeSama). */
+export function normTitle(s: string): string {
+  return String(s || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[\u2018\u2019'`]/g, '')
+    .replace(/\b(vf|vostfr|vfq|multi|french|truefrench|hd|4k|uhd)\b/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/^(le|la|les|l|un|une|des|the|a|an)\s+/, '')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+/** Correspondance de titre : égalité, ou l'un contient l'autre (mots entiers). */
+function titleMatches(entryTitle: string, wanted: string[]): boolean {
+  const e = normTitle(entryTitle);
+  if (!e) return false;
+  return wanted.some((w) => {
+    if (!w) return false;
+    if (e === w) return true;
+    const pad = (x: string) => ` ${x} `;
+    return pad(e).includes(pad(w)) || pad(w).includes(pad(e));
+  });
+}
+
+function pickEntry(entries: any[], p: ExtractQuery, group?: 'anime'): any | null {
+  const wanted = [p.title, p.originalTitle].filter(Boolean).map((t) => normTitle(t as string));
+  const byTitle = entries.filter((e) => titleMatches(e?.title || e?.name || '', wanted));
+  if (!byTitle.length) return null;
+
+  // Film / série : AnimeSama ne distingue pas toujours, on ne filtre pas en anime.
+  const byKind = group === 'anime'
+    ? byTitle
+    : byTitle.filter((e) => (p.kind === 'movie' ? e?.kind === 'movie' : e?.kind !== 'movie'));
+  if (!byKind.length) return null;
+
+  if (!p.year) return byKind[0];
+  // Année : rejet si les deux sont connues et ne collent pas (±1 an).
+  const ok = byKind.filter((e) => !e?.year || Math.abs(Number(e.year) - p.year!) <= 1);
+  if (!ok.length) return null;
+  // Préférer l'égalité exacte du titre normalisé.
+  const exact = ok.find((e) => wanted.includes(normTitle(e?.title || e?.name || '')));
+  return exact || ok[0];
+}
+
 async function sourcesForGroup(p: ExtractQuery, group?: 'anime'): Promise<ExtractedSource[]> {
-  const sq = new URLSearchParams({ q: p.title });
-  if (group) sq.set('group', group);
-
-  const s = await getJson(`${PLAYER_URL}/api/catalog/search?${sq.toString()}`, 12000);
-  const entries: any[] = Array.isArray(s?.entries) ? s.entries : [];
-  if (!entries.length) return [];
-
-  // Le groupe anime ne distingue pas toujours film et série : on ne filtre
-  // par `kind` que lorsque c'est exploitable.
-  const sameKind = entries.filter((e) => (p.kind === 'movie' ? e?.kind === 'movie' : e?.kind !== 'movie'));
-  const pool = group === 'anime' ? entries : (sameKind.length ? sameKind : entries);
-  const pick = pool.find((e) => !p.year || !e?.year || Math.abs(Number(e.year) - p.year) <= 1) || pool[0];
+  const queries = Array.from(new Set([p.title, p.originalTitle].filter(Boolean))) as string[];
+  let pick: any = null;
+  for (const q of queries) {
+    const sq = new URLSearchParams({ q });
+    if (group) sq.set('group', group);
+    const s = await getJson(`${PLAYER_URL}/api/catalog/search?${sq.toString()}`, 15000);
+    const entries: any[] = Array.isArray(s?.entries) ? s.entries : [];
+    pick = pickEntry(entries, p, group);
+    if (pick) break;
+  }
   if (!pick?.refs?.length) return [];
 
   const q = new URLSearchParams({
@@ -73,7 +112,7 @@ async function sourcesForGroup(p: ExtractQuery, group?: 'anime'): Promise<Extrac
     sa: String(p.season || 1),
     epi: String(p.episode || 1),
   });
-  const r = await getJson(`${PLAYER_URL}/api/catalog/sources?${q.toString()}`, 25000);
+  const r = await getJson(`${PLAYER_URL}/api/catalog/sources?${q.toString()}`, 30000);
   const list: any[] = Array.isArray(r?.sources) ? r.sources : [];
 
   return list
@@ -97,7 +136,6 @@ export async function extractedSources(p: ExtractQuery): Promise<ExtractedSource
 
   try {
     let data = await sourcesForGroup(p);
-    // Aucune source côté vod : l'œuvre est peut-être un anime (AnimeSama).
     if (!data.length) data = await sourcesForGroup(p, 'anime');
     CACHE.set(key, { at: Date.now(), data });
     return data;
