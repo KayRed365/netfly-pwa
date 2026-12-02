@@ -20,6 +20,10 @@ import '@/styles/player-bridge.css';
  * Règle : une source ne reste jamais bloquée.
  *  - flux direct qui ne démarre pas en 15 s, ou erreur -> source suivante ;
  *  - toutes les sources épuisées -> écran « Aucune source ne répond » avec Réessayer.
+ *
+ * Menu Sources en mode hébergeur : un voile (.pb-veil) est posé entre l'iframe
+ * de l'hébergeur et le menu. Sans lui, l'iframe captait le focus et le clic
+ * (le menu se repliait tout seul au bout d'une seconde ou le clic était perdu).
  */
 const START_TIMEOUT = 15000;
 
@@ -291,6 +295,12 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
   const windowed = !inline && !cinema;
   const hosterMode = view === 'embed' && !!cur && !failed;
 
+  // Le menu n'a de sens qu'en mode hébergeur : on le referme si on bascule
+  // sur un flux direct (le Player a alors son propre menu) ou en cas d'échec.
+  useEffect(() => {
+    if (!hosterMode) setMenu(false);
+  }, [hosterMode]);
+
   const retry = () => {
     clearWatchdog();
     idxRef.current = 0;
@@ -358,21 +368,47 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
     </>
   );
 
-  const sourceMenu = menu && list.length > 1 && (
-    <div className="pb-srcmenu glass" role="menu">
-      <h4>
-        Sources <small>{list.length}</small>
-      </h4>
-      {list.map((s, i) => (
-        <button key={`${s.url}-${i}`} role="menuitem" className={i === idx ? 'on' : ''} onClick={() => go(i)}>
-          <span>
-            {s.label || `Source ${i + 1}`}
-            <small>{playable(s.url) ? 'Flux direct' : `Lecteur ${hosterName(s.url)}`}</small>
-          </span>
-          {i === idx && <Check className="h-4 w-4" strokeWidth={2.2} />}
-        </button>
-      ))}
-    </div>
+  const menuOpen = menu && hosterMode && list.length > 1;
+
+  const sourceMenu = menuOpen && (
+    <>
+      {/* Voile : neutralise l'iframe de l'hébergeur et ferme le menu au clic à côté. */}
+      <div
+        className="pb-veil"
+        aria-hidden="true"
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          setMenu(false);
+        }}
+      />
+      <div
+        className="pb-srcmenu glass"
+        role="menu"
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h4>
+          Sources <small>{list.length}</small>
+        </h4>
+        {list.map((s, i) => (
+          <button
+            key={`${s.url}-${i}`}
+            type="button"
+            role="menuitem"
+            className={i === idx ? 'on' : ''}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => go(i)}
+          >
+            <span>
+              {s.label || `Source ${i + 1}`}
+              <small>{playable(s.url) ? 'Flux direct' : `Lecteur ${hosterName(s.url)}`}</small>
+            </span>
+            {i === idx && <Check className="h-4 w-4" strokeWidth={2.2} />}
+          </button>
+        ))}
+      </div>
+    </>
   );
 
   if (inline) {
@@ -394,21 +430,32 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
       <div className="pb-window">
         <div className="pb-stage">
           {frame}
+          {sourceMenu}
           <div className="pb-winbar">
             {hosterMode && list.length > 1 && (
-              <button className="glass-button pb-srcbtn" aria-label="Changer de source" aria-expanded={menu} onClick={() => setMenu((v) => !v)}>
+              <button
+                type="button"
+                className="glass-button pb-srcbtn"
+                aria-label="Changer de source"
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMenu((v) => !v);
+                }}
+              >
                 <ListVideo className="h-4 w-4" strokeWidth={1.75} />
                 <span>Sources</span>
               </button>
             )}
-            <button className="glass-button glass-round" aria-label={cinema ? 'Réduire' : 'Mode cinéma'} onClick={() => setCinema((v) => !v)}>
+            <button type="button" className="glass-button glass-round" aria-label={cinema ? 'Réduire' : 'Mode cinéma'} onClick={() => setCinema((v) => !v)}>
               {cinema ? <Minimize2 className="h-4 w-4" strokeWidth={1.75} /> : <Maximize2 className="h-4 w-4" strokeWidth={1.75} />}
             </button>
-            <button className="glass-button glass-round" aria-label="Fermer" onClick={onClose}>
+            <button type="button" className="glass-button glass-round" aria-label="Fermer" onClick={onClose}>
               <X className="h-4 w-4" strokeWidth={1.75} />
             </button>
           </div>
-          {sourceMenu}
         </div>
 
         {windowed && (
