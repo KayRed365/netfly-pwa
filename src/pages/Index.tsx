@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
@@ -10,6 +10,7 @@ import ContinueWatchingCard from '@/components/ui/continue-watching-card';
 import { MediaCardSkeleton, WideCardSkeleton, ChannelCardSkeleton } from '@/components/ui/custom-skeleton';
 import PlayerModal, { filterPremiumPlayers } from '@/components/ui/player-modal';
 import { forYou } from '@/lib/taste';
+import { removeFromHistory, clearHistory } from '@/lib/history';
 import {
   getTrending,
   getChart,
@@ -47,6 +48,9 @@ export default function Index() {
   const [catalogError, setCatalogError] = useState(false);
   const [selectedChannel, setSelectedChannel] = useState<Channel | null>(null);
   const [resumePlayer, setResumePlayer] = useState<ResumeState | null>(null);
+  // « Tout effacer » : premier clic arme le bouton, second clic (dans les 4 s) confirme.
+  const [clearArmed, setClearArmed] = useState(false);
+  const clearTimer = useRef<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -106,6 +110,7 @@ export default function Index() {
     load();
     return () => {
       cancelled = true;
+      if (clearTimer.current) window.clearTimeout(clearTimer.current);
     };
   }, []);
 
@@ -163,6 +168,23 @@ export default function Index() {
     }
   }, []);
 
+  const handleRemove = useCallback((item: WatchingItem) => {
+    setContinueWatching(removeFromHistory(item.url));
+  }, []);
+
+  const handleClearAll = useCallback(() => {
+    if (!clearArmed) {
+      setClearArmed(true);
+      if (clearTimer.current) window.clearTimeout(clearTimer.current);
+      clearTimer.current = window.setTimeout(() => setClearArmed(false), 4000);
+      return;
+    }
+    if (clearTimer.current) window.clearTimeout(clearTimer.current);
+    clearHistory();
+    setContinueWatching([]);
+    setClearArmed(false);
+  }, [clearArmed]);
+
   const closeResume = useCallback(() => {
     setResumePlayer(null);
     // La barre de progression reflète le nouveau temps dès la fermeture.
@@ -177,6 +199,17 @@ export default function Index() {
   const forYouTitle = personal.genres.length
     ? `Pour toi · ${personal.genres.slice(0, 2).join(' & ')}`
     : 'Pour toi';
+
+  const clearAction = (
+    <button
+      type="button"
+      className={`cw-clear${clearArmed ? ' armed' : ''}`}
+      onClick={handleClearAll}
+      aria-label={clearArmed ? "Confirmer : vider l'historique" : "Vider l'historique"}
+    >
+      {clearArmed ? 'Confirmer' : 'Tout effacer'}
+    </button>
+  );
 
   return (
     <div className="min-h-screen bg-background">
@@ -199,9 +232,9 @@ export default function Index() {
             {Array.from({ length: 4 }).map((_, i) => <WideCardSkeleton key={i} />)}
           </Carousel>
         ) : continueWatching.length > 0 ? (
-          <Carousel title="Continuer à regarder" wide>
+          <Carousel title="Continuer à regarder" wide action={clearAction}>
             {continueWatching.map((item) => (
-              <ContinueWatchingCard key={item.url} item={item} onPlay={handleResumePlay} />
+              <ContinueWatchingCard key={item.url} item={item} onPlay={handleResumePlay} onRemove={handleRemove} />
             ))}
           </Carousel>
         ) : null}
