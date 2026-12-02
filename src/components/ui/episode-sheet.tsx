@@ -20,14 +20,16 @@ export function formatAirDate(date?: string | null) {
   return d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
 }
 
+/** Fond plein du panneau : le dégradé de l'image finit exactement sur cette couleur. */
+const SHEET_BG = '#101010';
+
 /**
  * Panneau de détail d'un épisode : texte complet, image en grand, date de
  * diffusion et lecture directe quand une source existe.
  *
- * Mise en page : toujours centré, au-dessus de la barre d'onglets mobile
- * (z-index supérieur + marges qui tiennent compte des zones sûres et de la
- * hauteur de la barre). La hauteur est plafonnée à l'écran visible : l'image
- * reste fixe en haut et seul le texte défile, rien n'est jamais rogné.
+ * Transition image → texte sans ligne : le panneau a un fond plein (plus de
+ * verre translucide derrière l'image), le dégradé finit sur la même couleur
+ * et l'image chevauche d'un pixel la zone de texte (pas d'arrondi sous-pixel).
  */
 export default function EpisodeSheet({
   episode,
@@ -70,8 +72,9 @@ export default function EpisodeSheet({
       onClick={onClose}
     >
       <div
-        className="glass relative flex w-full max-w-2xl flex-col overflow-hidden rounded-[22px] animate-scale-in"
+        className="relative flex w-full max-w-2xl flex-col overflow-hidden rounded-[22px] border border-white/10 shadow-[0_24px_60px_rgba(0,0,0,.6)] animate-scale-in"
         style={{
+          background: SHEET_BG,
           animationDuration: '320ms',
           maxHeight: 'calc(100dvh - max(32px, env(safe-area-inset-top) + env(safe-area-inset-bottom) + 24px))',
         }}
@@ -84,22 +87,28 @@ export default function EpisodeSheet({
           <X className="h-5 w-5" strokeWidth={1.75} />
         </button>
 
-        <div className="relative w-full shrink-0 bg-[#121212]" style={{ aspectRatio: '16 / 9', maxHeight: '38dvh' }}>
+        <div
+          className="relative -mb-px w-full shrink-0 overflow-hidden"
+          style={{ aspectRatio: '16 / 9', maxHeight: '38dvh', background: SHEET_BG }}
+        >
           {episode.still ? (
             <img
               src={episode.still}
               alt=""
-              className={`h-full w-full object-cover transition-[filter] duration-500 ${available && !upcoming ? '' : 'grayscale-[.7]'}`}
+              className={`block h-full w-full object-cover transition-[filter] duration-500 ${available && !upcoming ? '' : 'grayscale-[.7]'}`}
             />
           ) : (
             <div className="coming-soon h-full">
               <Clock className="h-6 w-6" strokeWidth={1.5} />
             </div>
           )}
-          <div className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-[#070707] to-transparent" />
+          <div
+            className="pointer-events-none absolute inset-x-0 -bottom-px h-[55%]"
+            style={{ background: `linear-gradient(to top, ${SHEET_BG} 0%, ${SHEET_BG}cc 30%, transparent 100%)` }}
+          />
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-6 pt-1 sm:px-6">
+        <div className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-6 pt-1 sm:px-6" style={{ background: SHEET_BG }}>
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="glass-badge">
               S{episode.season} · É{episode.episode}
