@@ -24,6 +24,11 @@ interface PlayerModalProps {
   initialTimeSeconds?: number;
   durationSeconds?: number;
   onWatchParty?: () => void;
+  /** Affichés à côté du lecteur en mode fenêtre. */
+  description?: string;
+  poster?: string;
+  sub?: string;
+  live?: boolean;
 }
 
 function normalize(url?: string): string {
@@ -37,10 +42,10 @@ export function filterPremiumPlayers(options: StreamOption[]): StreamOption[] {
   return options.filter((o) => !o.player.toLowerCase().includes('premium') && !!normalize(o.url));
 }
 
-export default function PlayerModal({ isOpen, onClose, title, streamingOptions, initialPlayer = 0, trailerUrl, trackingKey, initialTimeSeconds, onWatchParty }: PlayerModalProps) {
+export default function PlayerModal({ isOpen, onClose, title, streamingOptions, initialPlayer = 0, trailerUrl, trackingKey, initialTimeSeconds, onWatchParty, description, poster, sub, live }: PlayerModalProps) {
   const sources = useMemo(() => {
     const list = streamingOptions
-      .map((o) => ({ url: normalize(o.url), label: o.player, lang: o.version }))
+      .map((o) => ({ url: normalize(o.url), label: [o.player, o.version].filter(Boolean).join(' · '), lang: o.version }))
       .filter((s) => !!s.url);
     // La source choisie par l'utilisateur passe en premier, les autres servent de repli.
     if (initialPlayer > 0 && initialPlayer < list.length) list.unshift(...list.splice(initialPlayer, 1));
@@ -53,7 +58,10 @@ export default function PlayerModal({ isOpen, onClose, title, streamingOptions, 
     <PlayerBridge
       sources={sources}
       title={title}
-      kind={sources.length && sources[0].label === 'Bande-annonce' ? 'trailer' : 'movie'}
+      sub={sub}
+      description={description}
+      poster={poster}
+      kind={live ? 'live' : sources.length && sources[0].label === 'Bande-annonce' ? 'trailer' : 'movie'}
       startAt={Number(initialTimeSeconds) || 0}
       onClose={onClose}
       onWatchParty={onWatchParty}
