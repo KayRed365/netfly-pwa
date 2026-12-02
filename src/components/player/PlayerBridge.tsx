@@ -8,20 +8,35 @@ import '@/styles/player-bridge.css';
  * films, épisodes, bande-annonce, Live TV, Watch Party (via frameRef).
  *
  * Deux modes de lecture :
- *  - flux direct (.m3u8 / .mp4 / relais) -> Netfly Player en iframe, piloté par postMessage ;
+ *  - flux direct (.m3u8 / .mp4) -> Netfly Player en iframe, piloté par postMessage ;
  *  - page d'hébergeur (Uqload, Vidzy, Dood, Voe, Filemoon… sans flux extrait) -> iframe de
- *    l'hébergeur lui-même. Le Netfly Player ne sait pas lire une page web : c'est ce qui
- *    laissait ces sources muettes, sans erreur ni repli.
+ *    l'hébergeur lui-même.
+ *
+ * Relais : le Player passe LUI-MÊME par Onyx (/player/stream?url=) quand le flux
+ * l'exige. La PWA ne doit donc jamais lui envoyer une URL déjà relayée, sinon il
+ * la relaie une seconde fois (/player/stream?url=…/player/stream?url=…), ce que
+ * le serveur ne sait pas lire. On transmet toujours l'URL d'origine.
  *
  * Règle : une source ne reste jamais bloquée.
- *  - flux direct qui ne démarre pas en 15 s, erreur, ou `needs-relay` -> source suivante ;
+ *  - flux direct qui ne démarre pas en 15 s, ou erreur -> source suivante ;
  *  - toutes les sources épuisées -> écran « Aucune source ne répond » avec Réessayer.
  */
-const RELAY_BASE = ((import.meta.env.VITE_STREAM_RELAY as string | undefined) || 'https://onyx-tv-api-production.up.railway.app').replace(/\/+$/, '');
 const START_TIMEOUT = 15000;
 
-function relayed(url: string) {
-  return `${RELAY_BASE}/player/stream?url=${encodeURIComponent(url)}`;
+/** Retire un éventuel emballage `/player/stream?url=…` : on garde l'URL d'origine. */
+function stripRelay(url: string): string {
+  let out = url;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const u = new URL(out, window.location.href);
+      const inner = u.searchParams.get('url');
+      if (/\/player\/stream\/?$/i.test(u.pathname) && inner) out = inner;
+      else break;
+    } catch {
+      break;
+    }
+  }
+  return out;
 }
 
 /** Vrai si le Netfly Player peut lire l'URL lui-même. */
@@ -29,13 +44,14 @@ export function isDirectStream(url: string) {
   return /\.m3u8|\.mp4(\?|#|$)|mpegurl|\/player\/stream\?|\.ts(\?|$)/i.test(url);
 }
 
-function expand(list: BridgeSource[], kind: BridgeKind): BridgeSource[] {
+function expand(list: BridgeSource[]): BridgeSource[] {
+  const seen = new Set<string>();
   const out: BridgeSource[] = [];
   for (const s of list) {
-    const isHttp = /^http:\/\//i.test(s.url);
-    const isStream = /\.m3u8|\.ts(\?|$)|\/live\/|mpegurl/i.test(s.url);
-    if (!isHttp) out.push(s);
-    if (kind === 'live' && (isHttp || isStream)) out.push({ ...s, url: relayed(s.url), label: (s.label || 'Flux') + ' · relais' });
+    const url = stripRelay(s.url);
+    if (seen.has(url)) continue;
+    seen.add(url);
+    out.push({ ...s, url });
   }
   return out;
 }
@@ -45,7 +61,7 @@ function describe(list: BridgeSource[]) {
     label: s.label,
     lang: s.lang,
     quality: (s as { quality?: string }).quality,
-    type: /\.m3u8|mpegurl|\/player\/stream\?/i.test(s.url) ? 'hls' : /\.mp4/i.test(s.url) ? 'mp4' : 'embed',
+    type: /\.m3u8|mpegurl/i.test(s.url) ? 'hls' : /\.mp4/i.test(s.url) ? 'mp4' : 'embed',
   }));
 }
 
@@ -79,7 +95,7 @@ type View = 'player' | 'embed';
 export default function PlayerBridge({ sources, title, sub, kind = 'movie', startAt = 0, description, poster, onClose, onProgress, onEnded, onWatchParty, frameRef, onMessage, inline }: Props) {
   const ownRef = useRef<HTMLIFrameElement | null>(null);
   const ref = frameRef ?? ownRef;
-  const list = useMemo(() => expand(sources.filter((s) => s && /^https?:\/\//i.test(s.url)), kind), [sources, kind]);
+  const list = useMemo(() => expand(sources.filter((s) => s && /^https?:\/\//i.test(s.url))), [sources]);
 
   const [idx, setIdx] = useState(0);
   const idxRef = useRef(0);
@@ -120,11 +136,9 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
 
   const armWatchdog = useCallback(() => {
     clearWatchdog();
-    if (kind === 'live') {
-      watchdog.current = window.setTimeout(() => nextRef.current(), START_TIMEOUT + 5000);
-      return;
-    }
-    watchdog.current = window.setTimeout(() => nextRef.current(), START_TIMEOUT);
+    // Le direct laisse au Player le temps de tenter seul le relais.
+    const delay = kind === 'live' ? START_TIMEOUT + 10000 : START_TIMEOUT;
+    watchdog.current = window.setTimeout(() => nextRef.current(), delay);
   }, [kind]);
 
   const go = useCallback(
@@ -137,7 +151,6 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
       setMenu(false);
 
       if (!isDirectStream(s.url)) {
-        // Page d'hébergeur : son propre lecteur, dans sa propre iframe.
         clearWatchdog();
         setViewBoth('embed');
         return;
@@ -168,7 +181,6 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
     nextRef.current = next;
   }, [next]);
 
-  // Nouvelle liste : on repart de la première source, dans le bon mode.
   useEffect(() => {
     clearWatchdog();
     idxRef.current = 0;
@@ -220,9 +232,10 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
           onEnded?.();
           break;
         case 'error':
-        case 'needs-relay':
-          // Jamais d'écran figé : on passe toujours à la suivante.
           if (viewRef.current === 'player') next();
+          break;
+        case 'needs-relay':
+          // Le Player tente seul le relais ; le chien de garde prendra le relais s'il échoue.
           break;
         case 'close':
           onClose();
