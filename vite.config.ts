@@ -17,17 +17,6 @@ export default defineConfig(({ mode }) => ({
         navigateFallbackDenylist: [/^\/api\//, /vidzy/, /uqload/, /fsvid/, /kakaflix/, /multiup/, /voe\.sx/, /bysewihe/],
         runtimeCaching: [
           {
-            urlPattern: /^https:\/\/netfly-api\.onrender\.com\/.*/i,
-            handler: 'NetworkFirst',
-            options: {
-              cacheName: 'api-cache',
-              expiration: {
-                maxEntries: 50,
-                maxAgeSeconds: 300,
-              },
-            },
-          },
-          {
             // Affiches et images IMDb : elles ne changent jamais pour une
             // même URL, on les garde 30 jours pour éviter de les retélécharger.
             urlPattern: /^https:\/\/m\.media-amazon\.com\/images\/.*/i,

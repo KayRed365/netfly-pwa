@@ -1,19 +1,8 @@
+# Hébergement actuel : Railway (server.mjs). Ce fichier ne sert qu'aux aperçus Netlify encore reliés au dépôt.
+# L'edge function og-tags (aperçus de liens via netfly-api.onrender.com, avec l'ancienne clé en dur) est supprimée.
 [build]
   command = "npm run build"
   publish = "dist"
-
-[[edge_functions]]
-  path = "/movie"
-  function = "og-tags"
-
-[[edge_functions]]
-  path = "/series"
-  function = "og-tags"
-
-[[redirects]]
-  from = "/api/*"
-  to = "/.netlify/functions/:splat"
-  status = 200
 
 [[redirects]]
   from = "/*"
