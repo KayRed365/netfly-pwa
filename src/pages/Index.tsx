@@ -27,6 +27,15 @@ import {
   type WatchingItem,
 } from '@/lib/api';
 
+type ResumeState = {
+  title: string;
+  streamingOptions: Array<{ url: string; player: string; version: string }>;
+  trackingKey: string;
+  startAt?: number;
+  poster?: string;
+  sub?: string;
+};
+
 export default function Index() {
   const [movies, setMovies] = useState<Card[]>([]);
   const [series, setSeries] = useState<Card[]>([]);
@@ -37,10 +46,7 @@ export default function Index() {
   const [isLoading, setIsLoading] = useState(true);
   const [catalogError, setCatalogError] = useState(false);
   const [selectedChannel, setSelectedChannel] = useState<Channel | null>(null);
-  const [resumePlayer, setResumePlayer] = useState<{
-    title: string;
-    streamingOptions: Array<{ url: string; player: string; version: string }>;
-  } | null>(null);
+  const [resumePlayer, setResumePlayer] = useState<ResumeState | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -68,7 +74,6 @@ export default function Index() {
       setIsLoading(false);
 
       // « Pour toi » : calculé dans le navigateur à partir des genres regardés (profil local).
-      // Pool élargi aux classements (mis en cache 1 h) pour avoir assez de titres par genre.
       const first = forYou([...topMovies, ...topSeries]);
       if (!cancelled) setPersonal(first);
       if (first.genres.length) {
@@ -105,6 +110,8 @@ export default function Index() {
   }, []);
 
   const handleResumePlay = useCallback(async (item: WatchingItem) => {
+    // Reprise au temps enregistré (on recule de 5 s pour retrouver le fil).
+    const startAt = item.currentTime && item.currentTime > 10 ? Math.max(0, item.currentTime - 5) : 0;
     try {
       // Nouveau format : /t/<jeton>. Les sources sont résolues au clic.
       if (item.url.startsWith('/t/')) {
@@ -124,7 +131,16 @@ export default function Index() {
           )
           .filter((option): option is { url: string; player: string; version: string } => !!option);
         const filtered = filterPremiumPlayers(options);
-        if (filtered.length > 0) setResumePlayer({ title: item.title, streamingOptions: filtered });
+        if (filtered.length > 0) {
+          setResumePlayer({
+            title: item.title,
+            streamingOptions: filtered,
+            trackingKey: item.url,
+            startAt,
+            poster: item.cover,
+            sub: item.episodeInfo,
+          });
+        }
         return;
       }
 
@@ -133,12 +149,24 @@ export default function Index() {
         const details = await getMovieDetails(item.url);
         const filtered = filterPremiumPlayers(details?.streaming || []);
         if (filtered.length > 0) {
-          setResumePlayer({ title: details.title, streamingOptions: filtered });
+          setResumePlayer({
+            title: details.title,
+            streamingOptions: filtered,
+            trackingKey: item.url,
+            startAt,
+            poster: item.cover,
+          });
         }
       }
     } catch (error) {
       console.error('Reprise de lecture impossible', error);
     }
+  }, []);
+
+  const closeResume = useCallback(() => {
+    setResumePlayer(null);
+    // La barre de progression reflète le nouveau temps dès la fermeture.
+    setContinueWatching(getContinueWatching());
   }, []);
 
   const topRated = [...movies, ...series]
@@ -166,13 +194,17 @@ export default function Index() {
           </div>
         )}
 
-        {continueWatching.length > 0 && (
+        {isLoading ? (
+          <Carousel title="Continuer à regarder" wide>
+            {Array.from({ length: 4 }).map((_, i) => <WideCardSkeleton key={i} />)}
+          </Carousel>
+        ) : continueWatching.length > 0 ? (
           <Carousel title="Continuer à regarder" wide>
             {continueWatching.map((item) => (
               <ContinueWatchingCard key={item.url} item={item} onPlay={handleResumePlay} />
             ))}
           </Carousel>
-        )}
+        ) : null}
 
         {/* N'apparaît qu'une fois que l'utilisateur a regardé ou ouvert quelques titres. */}
         {personal.items.length >= 4 && (
@@ -249,8 +281,12 @@ export default function Index() {
       {resumePlayer && (
         <PlayerModal
           isOpen
-          onClose={() => setResumePlayer(null)}
+          onClose={closeResume}
           title={resumePlayer.title}
+          sub={resumePlayer.sub}
+          poster={resumePlayer.poster}
+          trackingKey={resumePlayer.trackingKey}
+          initialTimeSeconds={resumePlayer.startAt}
           streamingOptions={resumePlayer.streamingOptions}
         />
       )}

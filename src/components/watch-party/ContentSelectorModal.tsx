@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { X, Search, Film, Tv, Radio, Upload, Loader2, ChevronLeft, Globe } from 'lucide-react';
+import { X, Search, Film, Tv, Radio, Upload, Loader2, ChevronLeft, ChevronDown, Globe } from 'lucide-react';
 import { toast } from 'sonner';
 import ImdbIcon from '@/components/ui/imdb-icon';
-import { CountryFlag } from '@/components/ui/channel-card';
+import ChannelCard, { CountryFlag } from '@/components/ui/channel-card';
 import { type Channel } from '@/lib/api';
 import { loadChannels, flattenChannels, countryOf } from '@/lib/channels';
 import { extractedSources, type ExtractedSource } from '@/lib/extractors';
@@ -18,6 +18,7 @@ import {
 } from '@/lib/catalog';
 import { getEpisodeSources, getSeasonAvailable } from '@/lib/catalog-episodes';
 import CustomMediaTab from './CustomMediaTab';
+import '@/styles/live.css';
 
 interface SelectedContent {
   title: string;
@@ -43,12 +44,16 @@ const TABS: { id: Tab; label: string; icon: typeof Film }[] = [
   { id: 'custom', label: 'Mon fichier', icon: Upload },
 ];
 
+const PAGE = 60;
+
 /**
  * Sélecteur de contenu de la Watch Party.
  *
  * Catalogue IMDb (aucun résultat French-Stream), chaînes live servies par le
- * cache navigateur partagé avec la page Live (5 h), et flux extraits mis en
- * premier : un flux direct est le seul que la salle sache synchroniser.
+ * cache navigateur partagé avec la page Live (5 h) et affichées avec EXACTEMENT
+ * les mêmes composants que la page Live TV (ChannelCard, pastilles pays,
+ * puces de catégories). Flux extraits mis en premier : un flux direct est le
+ * seul que la salle sache synchroniser.
  */
 export default function ContentSelectorModal({ isOpen, onClose, onSelectContent }: ContentSelectorModalProps) {
   const [tab, setTab] = useState<Tab>('movie');
@@ -67,9 +72,11 @@ export default function ContentSelectorModal({ isOpen, onClose, onSelectContent 
   const [channels, setChannels] = useState<Channel[]>([]);
   const [loadingLive, setLoadingLive] = useState(false);
   const [liveLoaded, setLiveLoaded] = useState(false);
-  const [country, setCountry] = useState<string | null>(null);
+  const [country, setCountry] = useState<string>('all');
+  const [category, setCategory] = useState<string>('all');
+  const [flagsOpen, setFlagsOpen] = useState(false);
   const [liveQuery, setLiveQuery] = useState('');
-  const [liveLimit, setLiveLimit] = useState(60);
+  const [liveLimit, setLiveLimit] = useState(PAGE);
 
   const liveStarted = useRef(false);
 
@@ -130,25 +137,37 @@ export default function ContentSelectorModal({ isOpen, onClose, onSelectContent 
     };
   }, [isOpen, tab]);
 
+  const categories = useMemo(() => {
+    const counts = new Map<string, number>();
+    channels.forEach((c) => {
+      const key = (c.category || 'Autres').trim();
+      counts.set(key, (counts.get(key) || 0) + 1);
+    });
+    return ['all', ...Array.from(counts.keys()).sort((a, b) => a.localeCompare(b, 'fr'))];
+  }, [channels]);
+
+  // Pays présents, triés par nombre de chaînes (même logique que la page Live)
   const countries = useMemo(() => {
     const map = new Map<string, number>();
     channels.forEach((c) => {
+      if (category !== 'all' && (c.category || 'Autres').trim() !== category) return;
       const code = countryOf(c);
       if (code) map.set(code, (map.get(code) || 0) + 1);
     });
     return [...map.entries()].sort((a, b) => b[1] - a[1]);
-  }, [channels]);
+  }, [channels, category]);
 
   const visibleChannels = useMemo(() => {
     const q = liveQuery.trim().toLowerCase();
     return channels.filter((c) => {
-      if (country && countryOf(c) !== country) return false;
+      if (category !== 'all' && (c.category || 'Autres').trim() !== category) return false;
+      if (country !== 'all' && countryOf(c) !== country) return false;
       if (q && !(c.name || '').toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [channels, country, liveQuery]);
+  }, [channels, country, category, liveQuery]);
 
-  useEffect(() => setLiveLimit(60), [country, liveQuery]);
+  useEffect(() => setLiveLimit(PAGE), [country, category, liveQuery]);
 
   /* ---------------- Sélection ---------------- */
 
@@ -236,12 +255,18 @@ export default function ContentSelectorModal({ isOpen, onClose, onSelectContent 
     if (!series) return;
     setResolving(`ep-${n}`);
     try {
+      const options: Array<{ url: string; player: string; version: string }> = [];
+      try {
+        const ext = await extractedSources({ title: series.title, year: series.year, kind: 'series', season, episode: n });
+        ext.forEach((s) => options.push({ url: s.url, player: s.hoster, version: s.lang || '' }));
+      } catch {
+        /* pas de flux extrait */
+      }
       const sources = await getEpisodeSources(series.id, season, n, {
         title: series.title,
         original_title: series.original_title,
         year: series.year,
       });
-      const options: Array<{ url: string; player: string; version: string }> = [];
       for (const s of sources.slice(0, 6)) {
         try {
           const play = await resolvePlayUrl(s.id);
@@ -283,8 +308,6 @@ export default function ContentSelectorModal({ isOpen, onClose, onSelectContent 
 
   if (!isOpen) return null;
 
-  const catalogTab = tab === 'movie' || tab === 'series';
-
   return (
     <div className="wp-modal" role="dialog" aria-modal="true" onClick={(e) => e.target === e.currentTarget && onClose()}>
       <div className="wp-sheet wp-sheet-lg glass" onClick={(e) => e.stopPropagation()}>
@@ -324,25 +347,6 @@ export default function ContentSelectorModal({ isOpen, onClose, onSelectContent 
                     aria-label="Rechercher"
                   />
                 </label>
-              )}
-
-              {tab === 'live' && countries.length > 0 && (
-                <div className="flag-bar">
-                  <button className={`flag-chip ${country === null ? 'on' : ''}`} onClick={() => setCountry(null)}>
-                    <Globe className="h-3.5 w-3.5" /> Tous
-                  </button>
-                  {countries.slice(0, 40).map(([code, n]) => (
-                    <button
-                      key={code}
-                      className={`flag-chip ${country === code ? 'on' : ''}`}
-                      onClick={() => setCountry(country === code ? null : code)}
-                      title={`${code} · ${n} chaînes`}
-                    >
-                      <CountryFlag code={code} size="sm" />
-                      <span>{n}</span>
-                    </button>
-                  ))}
-                </div>
               )}
             </>
           )}
@@ -385,26 +389,79 @@ export default function ContentSelectorModal({ isOpen, onClose, onSelectContent 
             <CustomMediaTab onSelect={(c) => onSelectContent(c as SelectedContent)} />
           ) : tab === 'live' ? (
             <>
+              {/* Même barre de pays que la page Live TV */}
+              {countries.length > 0 && (
+                <section className="glass mb-3 rounded-[18px] p-2.5">
+                  <div className="mb-1.5 flex items-center justify-between px-1.5">
+                    <span className="flex items-center gap-1.5 text-[var(--fs-meta)] text-muted-foreground">
+                      <Globe className="h-3.5 w-3.5" strokeWidth={1.8} />
+                      Trier par pays
+                    </span>
+                    {countries.length > 8 && (
+                      <button
+                        onClick={() => setFlagsOpen((v) => !v)}
+                        className="flex items-center gap-1 rounded-full border border-white/10 bg-white/[.04] px-2.5 py-1 text-[11px] text-white/70 transition-colors hover:text-white"
+                      >
+                        {flagsOpen ? 'Réduire' : `Tout afficher (${countries.length})`}
+                        <ChevronDown className={`h-3 w-3 transition-transform duration-300 ${flagsOpen ? 'rotate-180' : ''}`} />
+                      </button>
+                    )}
+                  </div>
+                  <div className={`flag-bar ${flagsOpen ? 'open' : ''}`}>
+                    <button
+                      onClick={() => setCountry('all')}
+                      className={`flag-pill ${country === 'all' ? 'on' : ''}`}
+                      aria-pressed={country === 'all'}
+                    >
+                      <span className="flag-pill-globe"><Globe className="h-4 w-4" strokeWidth={1.8} /></span>
+                      <span className="flag-pill-label">Tous</span>
+                    </button>
+                    {countries.map(([code, n]) => (
+                      <button
+                        key={code}
+                        onClick={() => setCountry((c) => (c === code ? 'all' : code))}
+                        className={`flag-pill ${country === code ? 'on' : ''}`}
+                        aria-pressed={country === code}
+                        title={`${code} · ${n} chaînes`}
+                      >
+                        <CountryFlag code={code} size="md" />
+                        <span className="flag-pill-label">{code} · {n}</span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* Mêmes puces de catégories */}
+              {categories.length > 1 && (
+                <div className="mb-4 flex gap-2 overflow-x-auto pb-1" style={{ scrollbarWidth: 'none' }}>
+                  {categories.map((c) => (
+                    <button
+                      key={c}
+                      onClick={() => setCategory(c)}
+                      className={`filter-button !flex-none ${category === c ? 'active' : ''}`}
+                    >
+                      {c === 'all' ? 'Toutes' : c}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {visibleChannels.length > 0 ? (
                 <>
-                  <div className="wp-ch-grid">
-                    {visibleChannels.slice(0, liveLimit).map((c, i) => {
-                      const code = countryOf(c);
-                      return (
-                        <button key={`${c.name}-${i}`} className="wp-ch" onClick={() => pickChannel(c)}>
-                          <span className="wp-ch-logo">
-                            {c.logo ? <img src={c.logo} alt="" loading="lazy" decoding="async" /> : <Radio className="h-5 w-5 text-white/35" />}
-                            {code && <CountryFlag code={code} size="sm" className="wp-ch-flag" />}
-                          </span>
-                          <span className="wp-ch-name">{c.name}</span>
-                        </button>
-                      );
-                    })}
+                  <div className="grid-channels">
+                    {visibleChannels.slice(0, liveLimit).map((c, i) => (
+                      <ChannelCard
+                        key={c.newsid || `${c.name}-${c.player_url}-${i}`}
+                        channel={c}
+                        onClick={pickChannel}
+                      />
+                    ))}
                   </div>
 
                   {visibleChannels.length > liveLimit && (
                     <div className="wp-more">
-                      <button className="glass-button" onClick={() => setLiveLimit((v) => v + 60)}>
+                      <button className="glass-button" onClick={() => setLiveLimit((v) => v + PAGE)}>
                         Afficher plus ({visibleChannels.length - liveLimit})
                       </button>
                       <button className="glass-button" onClick={() => setLiveLimit(visibleChannels.length)}>
@@ -412,9 +469,9 @@ export default function ContentSelectorModal({ isOpen, onClose, onSelectContent 
                       </button>
                     </div>
                   )}
-                  {liveLimit > 60 && (
+                  {liveLimit > PAGE && (
                     <div className="wp-more">
-                      <button className="glass-button" onClick={() => setLiveLimit(60)}>Réduire</button>
+                      <button className="glass-button" onClick={() => setLiveLimit(PAGE)}>Réduire</button>
                     </div>
                   )}
                 </>
