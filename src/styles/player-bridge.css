@@ -75,6 +75,10 @@
 .play-notice button{flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;color:rgba(255,255,255,.6)}
 .play-notice button:hover{color:#fff;background:rgba(255,255,255,.08)}
 
+/* Aucune source après la recherche complète : message clair au lieu d'un bouton muet */
+.unavailable-notice{display:flex;align-items:flex-start;gap:12px;max-width:62ch;margin-top:12px;padding:12px 14px;border-radius:16px;
+  border-color:rgba(210,174,109,.28)!important}
+
 /* Popup app native */
 .ap-backdrop{position:fixed;inset:0;z-index:9500;display:grid;place-items:center;padding:16px;background:rgba(0,0,0,.55);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);animation:pbIn .3s cubic-bezier(.2,.8,.2,1)}
 .ap-card{position:relative;width:min(440px,100%);border-radius:24px;padding:24px;color:#fff}
