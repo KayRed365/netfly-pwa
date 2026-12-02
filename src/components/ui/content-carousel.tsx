@@ -8,6 +8,8 @@ interface CarouselProps {
   viewAllLink?: string;
   /** Rangée 16:9 (Continuer à regarder, épisodes) : moins de cartes, plus larges. */
   wide?: boolean;
+  /** Action secondaire à droite du titre (ex. « Tout effacer »). */
+  action?: React.ReactNode;
   className?: string;
 }
 
@@ -16,7 +18,7 @@ interface CarouselProps {
  * palier d'écran (voir .row dans index.css), la dernière est coupée par le bord.
  * Les chevrons n'apparaissent qu'avec une souris ; au doigt on fait glisser.
  */
-export default function Carousel({ title, children, viewAllLink, wide, className = '' }: CarouselProps) {
+export default function Carousel({ title, children, viewAllLink, wide, action, className = '' }: CarouselProps) {
   const ref = useRef<HTMLDivElement>(null);
 
   const scroll = (dir: -1 | 1) => {
@@ -30,6 +32,7 @@ export default function Carousel({ title, children, viewAllLink, wide, className
       <div className="row-head">
         <h2 className="row-title">{title}</h2>
         <div className="flex items-center gap-2">
+          {action}
           {viewAllLink && (
             <Link
               to={viewAllLink}
