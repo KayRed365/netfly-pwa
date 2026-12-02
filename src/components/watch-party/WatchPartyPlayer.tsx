@@ -20,14 +20,24 @@ import '@/styles/watch-party-room-v2.css';
  *
  * La lecture est assurée par le Netfly Player (service séparé), chargé en
  * iframe avec `embed=player&room=1`. Le Player dessine lui-même ses contrôles :
- * la PWA ne pose plus aucun calque par-dessus (c'est ce qui bloquait le clic
- * sur Play et donnait deux interfaces superposées).
+ * la PWA ne pose plus aucun calque par-dessus.
  *
- * Direct : la page Live TV passe par PlayerBridge, qui ajoute un repli « relais »
- * (Onyx) pour toute chaîne en http:// ou en HLS. La salle, elle, envoyait l'URL
- * brute : les chaînes qui ont besoin du relais échouaient donc toujours ici
- * (« Erreur réseau HLS ») alors qu'elles marchent sur Live TV. On reconstruit
- * la même liste de candidats et on bascule sur le relais au premier échec.
+ * Direct : comme la page Live TV, on construit une liste de candidats
+ * (flux direct puis relais Onyx) et on bascule au premier échec.
+ *
+ * Pourquoi le relais n'était jamais réellement essayé (bug corrigé ici) :
+ * à chaque basculement, l'iframe est recréée (`key={playerSrc}`). L'ANCIENNE
+ * iframe continue d'émettre des `error` pendant son démontage — le Player
+ * observe la classe de son bloc d'erreur, qui change encore au déchargement.
+ * Ces événements tardifs étaient comptés comme un échec du NOUVEAU candidat :
+ * le compteur dépassait le dernier candidat et la salle affichait aussitôt
+ * « le flux direct et le relais ont échoué », alors que le relais n'avait même
+ * pas commencé à charger.
+ *
+ * Trois garde-fous :
+ *   1. on n'écoute que l'iframe courante (`event.source`) ;
+ *   2. fenêtre de garde de 2 s après un basculement ;
+ *   3. une seule avancée par candidat (`attemptRef`).
  *
  * Synchronisation :
  *   - l'hôte agit dans le Player -> message `user: true` -> diffusé à la salle ;
@@ -36,6 +46,11 @@ import '@/styles/watch-party-room-v2.css';
  */
 
 const RELAY_BASE = ((import.meta.env.VITE_STREAM_RELAY as string | undefined) || 'https://onyx-tv-api-production.up.railway.app').replace(/\/+$/, '');
+
+/** Temps laissé à une source pour émettre `ready` avant d'essayer la suivante. */
+const START_TIMEOUT = 18000;
+/** Les erreurs qui arrivent juste après un basculement viennent de la source précédente. */
+const SWITCH_GRACE = 2000;
 
 function relayed(url: string) {
   return `${RELAY_BASE}/player/stream?url=${encodeURIComponent(url)}`;
@@ -49,7 +64,7 @@ function liveCandidates(url: string): string[] {
   const alreadyRelayed = /\/player\/stream\?/i.test(url);
   if (alreadyRelayed) return [url];
   if (isHttp) return [relayed(url)];
-  return isStream ? [url, relayed(url)] : [url];
+  return isStream ? [url, relayed(url)] : [url, relayed(url)];
 }
 
 interface StreamOption {
@@ -72,6 +87,10 @@ function initials(name: string) {
 export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOptions = [] }: WatchPartyPlayerProps) {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const readyRef = useRef(false);
+  /** Index du candidat pour lequel un échec a déjà été compté. */
+  const attemptRef = useRef(-1);
+  /** Date du dernier basculement : sert à ignorer les erreurs en retard. */
+  const switchedAtRef = useRef(0);
   const [currentRoom, setCurrentRoom] = useState<WatchRoom>(room);
   const [showChat, setShowChat] = useState(true);
   const [showSelector, setShowSelector] = useState(false);
@@ -123,10 +142,17 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
     () => (isLive ? liveCandidates(activeUrl) : activeUrl ? [activeUrl] : []),
     [isLive, activeUrl]
   );
-  const tryUrl = candidates[Math.min(tryIndex, Math.max(0, candidates.length - 1))] || '';
+  const safeIndex = Math.min(tryIndex, Math.max(0, candidates.length - 1));
+  const tryUrl = candidates[safeIndex] || '';
 
   // Nouvelle source : on repart du premier candidat.
-  useEffect(() => { setTryIndex(0); setDead(false); readyRef.current = false; }, [activeUrl]);
+  useEffect(() => {
+    setTryIndex(0);
+    setDead(false);
+    readyRef.current = false;
+    attemptRef.current = -1;
+    switchedAtRef.current = Date.now();
+  }, [activeUrl]);
 
   const playerSrc = useMemo(() => {
     if (!tryUrl) return '';
@@ -146,23 +172,44 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tryUrl, isLive, currentRoom.title, canControl]);
 
-  /** Flux qui ne répond pas : candidat suivant (relais), sinon message clair. */
-  const failover = useCallback(() => {
+  /**
+   * Flux qui ne répond pas : candidat suivant (relais), sinon message clair.
+   * Un seul passage par candidat, et on ignore ce qui arrive juste après un
+   * basculement (c'est l'iframe précédente qui finit de mourir).
+   */
+  const failover = useCallback((reason: string) => {
+    if (Date.now() - switchedAtRef.current < SWITCH_GRACE) return;
     setTryIndex((i) => {
+      if (attemptRef.current >= i) return i;        // échec déjà compté pour ce candidat
+      attemptRef.current = i;
       if (i + 1 < candidates.length) {
         readyRef.current = false;
+        switchedAtRef.current = Date.now();
         return i + 1;
       }
       setDead(true);
       return i;
     });
+    if (import.meta.env.DEV) console.warn('[watch-party] bascule de source :', reason);
   }, [candidates.length]);
+
+  // Une source qui ne dit rien ne doit pas bloquer la salle.
+  useEffect(() => {
+    if (!playerSrc || dead) return;
+    const id = window.setTimeout(() => {
+      if (!readyRef.current) failover('délai de démarrage dépassé');
+    }, START_TIMEOUT);
+    return () => window.clearTimeout(id);
+  }, [playerSrc, dead, failover]);
 
   // Messages venant du Player.
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (!isPlayerMessage(event)) return;
-      const data = event.data as unknown as { netfly: string; t?: number; user?: boolean; paused?: boolean };
+      // Seule l'iframe actuellement montée a le droit de nous parler : une
+      // iframe en cours de démontage émet encore des erreurs.
+      if (event.source && frameRef.current && event.source !== frameRef.current.contentWindow) return;
+      const data = event.data as unknown as { netfly: string; t?: number; user?: boolean; paused?: boolean; detail?: string };
 
       switch (data.netfly) {
         case 'mounted':
@@ -170,6 +217,7 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
           break;
         case 'ready':
           readyRef.current = true;
+          setDead(false);
           // Un invité qui arrive en retard se cale tout de suite sur l'hôte.
           if (!canControl && !isLive && Number(playbackState.playback_time) > 5) {
             post({ netfly: 'seek', t: Number(playbackState.playback_time) });
@@ -177,6 +225,7 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
           }
           break;
         case 'playing':
+          readyRef.current = true;
           setDead(false);
           if (data.user && canControl) {
             broadcastAction('play', Number(data.t) || 0);
@@ -196,6 +245,7 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
           }
           break;
         case 'progress':
+          readyRef.current = true;
           if (canControl) void syncPlayback({ playback_time: Number(data.t) || 0 });
           else {
             const drift = Math.abs((Number(data.t) || 0) - (Number(playbackState.playback_time) || 0));
@@ -204,7 +254,7 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
           break;
         case 'error':
         case 'needs-relay':
-          failover();
+          failover(`${data.netfly}${data.detail ? ' · ' + data.detail : ''}`);
           break;
         default:
           break;
@@ -253,10 +303,12 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
     setDead(false);
     setTryIndex(0);
     readyRef.current = false;
+    attemptRef.current = -1;
+    switchedAtRef.current = Date.now();
   }
 
   const kindLabel = isLive ? 'En direct' : currentRoom.media_type === 'series' ? 'Série' : 'Film';
-  const viaRelay = tryIndex > 0;
+  const viaRelay = safeIndex > 0;
 
   const membersPanel = showMembers && (
     <div className="wp-members glass" role="dialog" aria-label="Participants">
@@ -389,7 +441,10 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
               <div>
                 <p className="text-[var(--fs-body)] font-semibold">Cette source ne répond pas</p>
                 <p className="mt-1 text-[var(--fs-meta)] text-white/55">
-                  Le flux direct et le relais ont échoué. Essayez une autre chaîne ou réessayez.
+                  {candidates.length > 1
+                    ? 'Le flux direct et le relais ont été essayés sans succès.'
+                    : 'Le flux ne répond pas.'}{' '}
+                  Essayez une autre chaîne ou réessayez.
                 </p>
               </div>
               <div className="flex gap-2">
@@ -453,6 +508,8 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
         onSelectContent={async (content) => {
           setShowSelector(false);
           readyRef.current = false;
+          attemptRef.current = -1;
+          switchedAtRef.current = Date.now();
           setSourceIndex(0);
           setTryIndex(0);
           setDead(false);
