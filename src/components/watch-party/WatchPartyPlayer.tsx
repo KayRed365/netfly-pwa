@@ -23,11 +23,34 @@ import '@/styles/watch-party-room-v2.css';
  * la PWA ne pose plus aucun calque par-dessus (c'est ce qui bloquait le clic
  * sur Play et donnait deux interfaces superposées).
  *
+ * Direct : la page Live TV passe par PlayerBridge, qui ajoute un repli « relais »
+ * (Onyx) pour toute chaîne en http:// ou en HLS. La salle, elle, envoyait l'URL
+ * brute : les chaînes qui ont besoin du relais échouaient donc toujours ici
+ * (« Erreur réseau HLS ») alors qu'elles marchent sur Live TV. On reconstruit
+ * la même liste de candidats et on bascule sur le relais au premier échec.
+ *
  * Synchronisation :
  *   - l'hôte agit dans le Player -> message `user: true` -> diffusé à la salle ;
  *   - l'invité reçoit -> la PWA commande SON Player (play/pause/seek) ;
  *   - `lock=1` empêche un invité sans droit de contrôler la lecture.
  */
+
+const RELAY_BASE = ((import.meta.env.VITE_STREAM_RELAY as string | undefined) || 'https://onyx-tv-api-production.up.railway.app').replace(/\/+$/, '');
+
+function relayed(url: string) {
+  return `${RELAY_BASE}/player/stream?url=${encodeURIComponent(url)}`;
+}
+
+/** Même logique que PlayerBridge.expand() : direct d'abord, relais en repli. */
+function liveCandidates(url: string): string[] {
+  if (!url) return [];
+  const isHttp = /^http:\/\//i.test(url);
+  const isStream = /\.m3u8|\.ts(\?|$)|\/live\/|mpegurl/i.test(url);
+  const alreadyRelayed = /\/player\/stream\?/i.test(url);
+  if (alreadyRelayed) return [url];
+  if (isHttp) return [relayed(url)];
+  return isStream ? [url, relayed(url)] : [url];
+}
 
 interface StreamOption {
   url: string;
@@ -53,12 +76,16 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
   const [showChat, setShowChat] = useState(true);
   const [showSelector, setShowSelector] = useState(false);
   const [showSources, setShowSources] = useState(false);
+  const [showMembers, setShowMembers] = useState(false);
   const [sourceIndex, setSourceIndex] = useState(0);
+  const [tryIndex, setTryIndex] = useState(0);
   const [permTarget, setPermTarget] = useState<RoomParticipant | null>(null);
   const [copied, setCopied] = useState(false);
   const [synced, setSynced] = useState(true);
+  const [dead, setDead] = useState(false);
 
   const amHost = isRoomHost(currentRoom);
+  const isLive = currentRoom.media_type === 'live';
 
   const onRoomUpdate = useCallback((next: WatchRoom) => setCurrentRoom(next), []);
 
@@ -91,23 +118,45 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
   );
   const activeUrl = sources[sourceIndex]?.url || streamUrl || currentRoom.media_url || '';
 
+  /** Candidats de lecture : direct puis relais pour le direct, URL seule sinon. */
+  const candidates = useMemo(
+    () => (isLive ? liveCandidates(activeUrl) : activeUrl ? [activeUrl] : []),
+    [isLive, activeUrl]
+  );
+  const tryUrl = candidates[Math.min(tryIndex, Math.max(0, candidates.length - 1))] || '';
+
+  // Nouvelle source : on repart du premier candidat.
+  useEffect(() => { setTryIndex(0); setDead(false); readyRef.current = false; }, [activeUrl]);
+
   const playerSrc = useMemo(() => {
-    if (!activeUrl) return '';
+    if (!tryUrl) return '';
     const q = new URLSearchParams({
       embed: 'player',
-      src: activeUrl,
-      kind: currentRoom.media_type === 'live' ? 'live' : 'movie',
+      src: tryUrl,
+      kind: isLive ? 'live' : 'movie',
       title: currentRoom.title || 'Watch Party',
       room: '1',
     });
     if (!canControl) q.set('lock', '1');
     const t = Number(playbackState.playback_time) || 0;
-    if (t > 5) q.set('t', String(Math.floor(t)));
+    if (!isLive && t > 5) q.set('t', String(Math.floor(t)));
     return `${PLAYER_URL}/?${q.toString()}`;
     // La reconstruction de l'URL ne doit pas dépendre du temps courant : sinon
     // l'iframe se rechargerait à chaque mise à jour de la salle.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeUrl, currentRoom.media_type, currentRoom.title, canControl]);
+  }, [tryUrl, isLive, currentRoom.title, canControl]);
+
+  /** Flux qui ne répond pas : candidat suivant (relais), sinon message clair. */
+  const failover = useCallback(() => {
+    setTryIndex((i) => {
+      if (i + 1 < candidates.length) {
+        readyRef.current = false;
+        return i + 1;
+      }
+      setDead(true);
+      return i;
+    });
+  }, [candidates.length]);
 
   // Messages venant du Player.
   useEffect(() => {
@@ -122,12 +171,13 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
         case 'ready':
           readyRef.current = true;
           // Un invité qui arrive en retard se cale tout de suite sur l'hôte.
-          if (!canControl && Number(playbackState.playback_time) > 5) {
+          if (!canControl && !isLive && Number(playbackState.playback_time) > 5) {
             post({ netfly: 'seek', t: Number(playbackState.playback_time) });
             if (playbackState.is_playing) post({ netfly: 'play' });
           }
           break;
         case 'playing':
+          setDead(false);
           if (data.user && canControl) {
             broadcastAction('play', Number(data.t) || 0);
             void syncPlayback({ is_playing: true, playback_time: Number(data.t) || 0 });
@@ -153,7 +203,8 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
           }
           break;
         case 'error':
-          toast.error('Cette source ne répond pas. Essayez-en une autre.');
+        case 'needs-relay':
+          failover();
           break;
         default:
           break;
@@ -161,7 +212,7 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [canControl, broadcastAction, syncPlayback, playbackState.playback_time, playbackState.is_playing, post]);
+  }, [canControl, isLive, broadcastAction, syncPlayback, playbackState.playback_time, playbackState.is_playing, post, failover]);
 
   // Un invité qui perd le droit de contrôler voit son Player se verrouiller.
   useEffect(() => { post({ netfly: 'lock', on: !canControl }); }, [canControl, post]);
@@ -198,7 +249,44 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
     }).catch(() => toast.error('Copie impossible'));
   }
 
-  const kindLabel = currentRoom.media_type === 'live' ? 'En direct' : currentRoom.media_type === 'series' ? 'Série' : 'Film';
+  function retry() {
+    setDead(false);
+    setTryIndex(0);
+    readyRef.current = false;
+  }
+
+  const kindLabel = isLive ? 'En direct' : currentRoom.media_type === 'series' ? 'Série' : 'Film';
+  const viaRelay = tryIndex > 0;
+
+  const membersPanel = showMembers && (
+    <div className="wp-members glass" role="dialog" aria-label="Participants">
+      <h4>Participants <small>{participants.length}</small></h4>
+      <ul>
+        {participants.map((p) => {
+          const isMe = p.participant_id === participantId;
+          return (
+            <li key={p.id}>
+              <span className={`wp-avatar ${p.role === 'host' ? 'host' : ''}`}>
+                {p.role === 'host' ? <Crown className="h-3 w-3" /> : initials(p.participant_name)}
+              </span>
+              <span className="wp-member-name">
+                {p.participant_name}{isMe ? ' (vous)' : ''}
+                <small>{p.role === 'host' ? 'Hôte' : p.role === 'cohost' ? 'Co-hôte' : 'Spectateur'}</small>
+              </span>
+              {amHost && !isMe && (
+                <button
+                  className="glass-button !py-1 !text-[11px]"
+                  onClick={() => { setShowMembers(false); setPermTarget(p); }}
+                >
+                  <Shield className="h-3 w-3" /> Gérer
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
 
   return (
     <div className="fixed inset-0 z-[9000] flex flex-col bg-[#070707]">
@@ -208,7 +296,11 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
         </button>
 
         {currentRoom.cover_url && (
-          <img src={currentRoom.cover_url} alt="" className="wp-room-cover" />
+          <img
+            src={currentRoom.cover_url}
+            alt=""
+            className={`wp-room-cover ${isLive ? 'logo' : ''}`}
+          />
         )}
 
         <div className="min-w-0 flex-1">
@@ -216,9 +308,10 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
             {currentRoom.title || 'Aucun contenu'}
           </p>
           <p className="flex items-center gap-2 text-[11px] text-white/55">
-            {currentRoom.media_type === 'live' ? <Radio className="h-3 w-3" /> : <Film className="h-3 w-3" />}
+            {isLive ? <Radio className="h-3 w-3" /> : <Film className="h-3 w-3" />}
             {kindLabel}
-            <span className={`wp-sync ${synced ? 'ok' : 'off'}`}>{synced ? 'Synchronisé' : 'Resynchronisation…'}</span>
+            {!isLive && <span className={`wp-sync ${synced ? 'ok' : 'off'}`}>{synced ? 'Synchronisé' : 'Resynchronisation…'}</span>}
+            {viaRelay && <span className="wp-sync off">Relais</span>}
           </p>
         </div>
 
@@ -227,19 +320,23 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
           {currentRoom.code}
         </button>
 
-        <div className="wp-avatars">
+        <button
+          className="wp-avatars"
+          onClick={() => setShowMembers((v) => !v)}
+          aria-expanded={showMembers}
+          aria-label="Voir les participants"
+        >
           {participants.slice(0, 5).map((p) => (
-            <button
+            <span
               key={p.id}
               className={`wp-avatar ${p.role === 'host' ? 'host' : ''}`}
               title={p.participant_name}
-              onClick={() => amHost && p.participant_id !== participantId && setPermTarget(p)}
             >
               {p.role === 'host' ? <Crown className="h-3 w-3" /> : initials(p.participant_name)}
-            </button>
+            </span>
           ))}
           {participants.length > 5 && <span className="wp-avatar more">+{participants.length - 5}</span>}
-        </div>
+        </button>
 
         {sources.length > 1 && (
           <button onClick={() => setShowSources((v) => !v)} className="glass-icon" title="Changer de source">
@@ -255,6 +352,8 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
           <MessageCircle className="h-4 w-4" />
         </button>
       </header>
+
+      {membersPanel}
 
       {showSources && sources.length > 1 && (
         <div className="wp-sources">
@@ -272,8 +371,9 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
 
       <div className="relative flex min-h-0 flex-1">
         <main className="relative min-w-0 flex-1 bg-black">
-          {playerSrc ? (
+          {playerSrc && !dead ? (
             <iframe
+              key={playerSrc}
               ref={frameRef}
               src={playerSrc}
               title="Netfly Player"
@@ -281,6 +381,24 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
               allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
               allowFullScreen
             />
+          ) : dead ? (
+            <div className="flex h-full flex-col items-center justify-center gap-4 px-6 text-center">
+              <span className="glass-icon !h-16 !w-16">
+                <Radio className="h-7 w-7 text-[var(--gold-bright)]" strokeWidth={1.6} />
+              </span>
+              <div>
+                <p className="text-[var(--fs-body)] font-semibold">Cette source ne répond pas</p>
+                <p className="mt-1 text-[var(--fs-meta)] text-white/55">
+                  Le flux direct et le relais ont échoué. Essayez une autre chaîne ou réessayez.
+                </p>
+              </div>
+              <div className="flex gap-2">
+                <button onClick={retry} className="glass-button glass-gold">Réessayer</button>
+                {canChangeMedia && (
+                  <button onClick={() => setShowSelector(true)} className="glass-button">Autre contenu</button>
+                )}
+              </div>
+            </div>
           ) : (
             <div className="flex h-full flex-col items-center justify-center gap-4 px-6 text-center">
               <span className="glass-icon !h-16 !w-16">
@@ -300,7 +418,7 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
             </div>
           )}
 
-          {!canControl && playerSrc && (
+          {!canControl && playerSrc && !dead && (
             <p className="wp-locked-hint glass">
               <Shield className="h-3.5 w-3.5" /> Seul l’hôte contrôle la lecture
             </p>
@@ -311,9 +429,12 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
           <aside className="wp-side">
             <div className="flex h-full flex-col">
               <div className="flex items-center justify-between px-3 py-2">
-                <span className="flex items-center gap-2 text-[13px] font-semibold">
+                <button
+                  onClick={() => setShowMembers((v) => !v)}
+                  className="flex items-center gap-2 text-[13px] font-semibold"
+                >
                   <Users className="h-4 w-4 text-[var(--gold-bright)]" /> {participants.length}
-                </span>
+                </button>
                 <button onClick={() => setShowChat(false)} className="wp-tool !h-8 !w-8" aria-label="Fermer la discussion">
                   <X className="h-4 w-4" />
                 </button>
@@ -333,6 +454,8 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
           setShowSelector(false);
           readyRef.current = false;
           setSourceIndex(0);
+          setTryIndex(0);
+          setDead(false);
           await updateRoomMedia(currentRoom.id, content.title, content.mediaUrl, content.mediaType, content.coverUrl);
           setCurrentRoom((r) => ({
             ...r,
