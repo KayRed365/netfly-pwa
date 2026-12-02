@@ -21,8 +21,13 @@ export function formatAirDate(date?: string | null) {
 }
 
 /**
- * Panneau de detail d'un episode : texte complet, image en grand, date de
+ * Panneau de détail d'un épisode : texte complet, image en grand, date de
  * diffusion et lecture directe quand une source existe.
+ *
+ * Mise en page : toujours centré, au-dessus de la barre d'onglets mobile
+ * (z-index supérieur + marges qui tiennent compte des zones sûres et de la
+ * hauteur de la barre). La hauteur est plafonnée à l'écran visible : l'image
+ * reste fixe en haut et seul le texte défile, rien n'est jamais rogné.
  */
 export default function EpisodeSheet({
   episode,
@@ -55,21 +60,31 @@ export default function EpisodeSheet({
 
   return (
     <div
-      className="fixed inset-0 z-[80] flex items-end justify-center bg-black/70 p-0 backdrop-blur-md animate-fade-in sm:items-center sm:p-6"
+      className="fixed inset-0 z-[200] flex items-center justify-center bg-black/70 backdrop-blur-md animate-fade-in"
+      style={{
+        paddingTop: 'max(16px, calc(env(safe-area-inset-top) + 12px))',
+        paddingBottom: 'max(16px, calc(env(safe-area-inset-bottom) + 12px))',
+        paddingLeft: 'max(12px, env(safe-area-inset-left))',
+        paddingRight: 'max(12px, env(safe-area-inset-right))',
+      }}
       onClick={onClose}
     >
       <div
-        className="glass relative w-full max-w-2xl overflow-hidden rounded-t-[22px] sm:rounded-[22px] animate-scale-in"
-        style={{ animationDuration: '320ms' }}
+        className="glass relative flex w-full max-w-2xl flex-col overflow-hidden rounded-[22px] animate-scale-in"
+        style={{
+          animationDuration: '320ms',
+          maxHeight: 'calc(100dvh - max(32px, env(safe-area-inset-top) + env(safe-area-inset-bottom) + 24px))',
+        }}
         onClick={(e) => e.stopPropagation()}
         role="dialog"
-        aria-label={episode.title || `Episode ${episode.episode}`}
+        aria-modal="true"
+        aria-label={episode.title || `Épisode ${episode.episode}`}
       >
         <button onClick={onClose} className="glass-icon absolute right-3 top-3 z-10" aria-label="Fermer">
           <X className="h-5 w-5" strokeWidth={1.75} />
         </button>
 
-        <div className="relative aspect-video w-full bg-[#121212]">
+        <div className="relative w-full shrink-0 bg-[#121212]" style={{ aspectRatio: '16 / 9', maxHeight: '38dvh' }}>
           {episode.still ? (
             <img
               src={episode.still}
@@ -84,10 +99,10 @@ export default function EpisodeSheet({
           <div className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-[#070707] to-transparent" />
         </div>
 
-        <div className="max-h-[48vh] overflow-y-auto px-5 pb-6 pt-1 sm:px-6">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-6 pt-1 sm:px-6">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="glass-badge">
-              S{episode.season} · E{episode.episode}
+              S{episode.season} · É{episode.episode}
             </span>
             {typeof episode.rating === 'number' && episode.rating > 0 && (
               <span className="glass-badge !text-[var(--gold-bright)]">
@@ -101,15 +116,15 @@ export default function EpisodeSheet({
                 {upcoming ? `Sortie le ${date}` : date}
               </span>
             )}
-            {!upcoming && !playable && <span className="glass-badge !text-white/60">Bientot sur Netfly</span>}
+            {!upcoming && !playable && <span className="glass-badge !text-white/60">Bientôt sur Netfly</span>}
           </div>
 
           <h3 className="mt-3 text-[clamp(18px,1vw+12px,24px)] font-semibold leading-tight">
-            {episode.title || `Episode ${episode.episode}`}
+            {episode.title || `Épisode ${episode.episode}`}
           </h3>
 
-          <p className="mt-2 text-[var(--fs-body)] leading-relaxed text-white/75">
-            {episode.synopsis || 'Resume pas encore publie.'}
+          <p className="mt-2 whitespace-pre-line text-[var(--fs-body)] leading-relaxed text-white/75">
+            {episode.synopsis || 'Résumé pas encore publié.'}
           </p>
 
           {playable && onPlay && (
@@ -120,7 +135,7 @@ export default function EpisodeSheet({
               style={{ padding: '11px 24px' }}
             >
               {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4 fill-current" />}
-              {loading ? 'Recherche des sources...' : 'Regarder cet episode'}
+              {loading ? 'Préparation…' : 'Regarder cet épisode'}
             </button>
           )}
         </div>
