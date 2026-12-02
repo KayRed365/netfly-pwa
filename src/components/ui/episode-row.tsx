@@ -1,12 +1,14 @@
-import { useState } from 'react';
-import { Clock, CalendarClock, Play, Loader2, AlignLeft } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Clock, CalendarClock, Play, Loader2, AlignLeft, Search } from 'lucide-react';
 import ImdbIcon from '@/components/ui/imdb-icon';
 import EpisodeSheet, { formatAirDate, type EpisodeView } from '@/components/ui/episode-sheet';
 
 /**
  * Rangée d'épisodes.
+ *  - recherche de sources en cours : état NEUTRE (image nette, pastille discrète).
+ *    Règle stricte : jamais de « Bientôt » tant que la recherche n'est pas finie.
  *  - diffusé + source trouvée : bouton « Regarder » toujours visible sous la carte
- *  - diffusé sans source : image grisée + « Bientôt sur Netfly »
+ *  - diffusé sans source, recherche TERMINÉE : image grisée + « Bientôt sur Netfly »
  *  - à venir : image grisée + « À venir · 12 déc. »
  * « Lire la suite » ouvre le résumé complet. La miniature n'est plus le seul
  * point d'entrée (pratique au tactile et quand les flux média arriveront).
@@ -16,16 +18,33 @@ export default function EpisodeRow({
   seasonHasLinks,
   playableEpisodes,
   playingEpisode,
+  probing,
   onPlayEpisode,
 }: {
   episodes: EpisodeView[];
   seasonHasLinks: boolean;
   playableEpisodes?: number[];
   playingEpisode?: number | null;
+  /** true tant que la recherche de sources tourne. Si absent, repli temporisé. */
+  probing?: boolean;
   onPlayEpisode?: (episode: number) => void;
 }) {
   const [open, setOpen] = useState<EpisodeView | null>(null);
   const playable = new Set(playableEpisodes || []);
+  const key = `${episodes[0]?.season ?? 0}-${episodes.length}`;
+
+  // Repli : si la page ne fournit pas `probing`, on considère la recherche en
+  // cours pendant quelques secondes après l'arrivée des épisodes. Mieux vaut un
+  // état neutre un instant de trop qu'un « Bientôt » affiché à tort.
+  const [graceOver, setGraceOver] = useState(false);
+  useEffect(() => {
+    if (probing !== undefined) return;
+    setGraceOver(false);
+    const t = window.setTimeout(() => setGraceOver(true), 9000);
+    return () => window.clearTimeout(t);
+  }, [key, probing]);
+
+  const searching = probing !== undefined ? probing : !graceOver;
 
   return (
     <>
@@ -34,6 +53,9 @@ export default function EpisodeRow({
           const upcoming = ep.status === 'upcoming' || ep.status === 'announced';
           const canPlay = playable.has(ep.episode) && !upcoming;
           const available = (seasonHasLinks || canPlay) && !upcoming;
+          // Pendant la recherche, un épisode diffusé reste neutre : ni grisé, ni « Bientôt ».
+          const pending = searching && !available && !upcoming;
+          const dimmed = !available && !pending;
           const date = formatAirDate(ep.air_date);
           const label = upcoming ? (date ? `À venir · ${date}` : 'À venir') : 'Bientôt sur Netfly';
           const busy = playingEpisode === ep.episode;
@@ -53,7 +75,7 @@ export default function EpisodeRow({
                       loading="lazy"
                       decoding="async"
                       className={`media-card-image transition-[filter,opacity] duration-500 ${
-                        available ? '' : 'grayscale-[.85] opacity-60 group-hover:opacity-80'
+                        dimmed ? 'grayscale-[.85] opacity-60 group-hover:opacity-80' : ''
                       }`}
                     />
                   ) : (
@@ -72,7 +94,13 @@ export default function EpisodeRow({
                       {ep.rating.toFixed(1)}
                     </span>
                   )}
-                  {!available && (
+                  {pending && (
+                    <span className="ep-pending">
+                      <Search className="h-2.5 w-2.5" strokeWidth={2.2} />
+                      Recherche…
+                    </span>
+                  )}
+                  {dimmed && (
                     <span
                       className={`absolute bottom-2 left-2 rounded-full px-2 py-0.5 text-[9.5px] font-semibold uppercase tracking-[.12em] ${
                         upcoming ? 'bg-[rgba(210,174,109,.22)] text-[var(--gold-bright)]' : 'bg-black/60 text-white/60'
