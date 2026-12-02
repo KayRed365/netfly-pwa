@@ -1,0 +1,1 @@
+Relance du build-check pour la PR #30 (2026-12-02).
