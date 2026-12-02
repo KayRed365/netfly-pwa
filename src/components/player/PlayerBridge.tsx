@@ -39,9 +39,25 @@ function stripRelay(url: string): string {
   return out;
 }
 
+/**
+ * Services de redirection utilisés par les listes IPTV publiques (jmp2.uk et
+ * assimilés) : l'URL ne finit pas par .m3u8, le flux n'apparaît qu'après la
+ * redirection. Les traiter comme une page d'hébergeur ouvrait un lecteur tiers
+ * au lieu du Netfly Player — exactement le symptôme « Lecteur jmp2 ».
+ */
+const REDIRECTORS = /(^|\.)(jmp2\.uk|tinyurl\.com|bit\.ly|is\.gd|rb\.gy|cutt\.ly|shorturl\.at|t\.co)$/i;
+
+function isRedirector(url: string) {
+  try {
+    return REDIRECTORS.test(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
 /** Vrai si le Netfly Player peut lire l'URL lui-même. */
 export function isDirectStream(url: string) {
-  return /\.m3u8|\.mp4(\?|#|$)|mpegurl|\/player\/stream\?|\.ts(\?|$)/i.test(url);
+  return /\.m3u8|\.mp4(\?|#|$)|mpegurl|\/player\/stream\?|\.ts(\?|$)/i.test(url) || isRedirector(url);
 }
 
 function expand(list: BridgeSource[]): BridgeSource[] {
@@ -97,6 +113,14 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
   const ref = frameRef ?? ownRef;
   const list = useMemo(() => expand(sources.filter((s) => s && /^https?:\/\//i.test(s.url))), [sources]);
 
+  /**
+   * En direct, TOUTE source passe par le Netfly Player : une chaîne Live n'est
+   * jamais une page d'hébergeur, et beaucoup de flux IPTV n'ont pas d'extension
+   * (.m3u8 absent, redirection, chemin opaque). Le Player suit la redirection,
+   * applique la politique de Referer et bascule seul sur le relais Onyx.
+   */
+  const playable = useCallback((url: string) => kind === 'live' || isDirectStream(url), [kind]);
+
   const [idx, setIdx] = useState(0);
   const idxRef = useRef(0);
   const [view, setView] = useState<View>('player');
@@ -124,7 +148,7 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
   // Iframe du Player : fixée à l'ouverture, au « Réessayer » ou au retour depuis le mode hébergeur.
   const frameSrc = useMemo(() => {
     const s = list[playerIdx];
-    return s && isDirectStream(s.url) ? buildPlayerUrl({ src: s.url, title, sub: sub || s.label, t: lastT.current, kind }) : '';
+    return s && playable(s.url) ? buildPlayerUrl({ src: s.url, title, sub: sub || s.label, t: lastT.current, kind }) : '';
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [list, playerIdx, nonce]);
 
@@ -150,7 +174,7 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
       setFailed(false);
       setMenu(false);
 
-      if (!isDirectStream(s.url)) {
+      if (!playable(s.url)) {
         clearWatchdog();
         setViewBoth('embed');
         return;
@@ -167,7 +191,7 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
       }
       armWatchdog();
     },
-    [list, ref, title, sub, playerKind, armWatchdog]
+    [list, ref, title, sub, playerKind, armWatchdog, playable]
   );
 
   const next = useCallback(() => {
@@ -188,7 +212,7 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
     setFailed(false);
     playerAlive.current = false;
     const first = list[0];
-    if (first && !isDirectStream(first.url)) {
+    if (first && !playable(first.url)) {
       setViewBoth('embed');
     } else {
       setPlayerIdx(0);
@@ -274,7 +298,7 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
     setFailed(false);
     playerAlive.current = false;
     const first = list[0];
-    if (first && !isDirectStream(first.url)) setViewBoth('embed');
+    if (first && !playable(first.url)) setViewBoth('embed');
     else {
       setPlayerIdx(0);
       setNonce((n) => n + 1);
@@ -343,7 +367,7 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
         <button key={`${s.url}-${i}`} role="menuitem" className={i === idx ? 'on' : ''} onClick={() => go(i)}>
           <span>
             {s.label || `Source ${i + 1}`}
-            <small>{isDirectStream(s.url) ? 'Flux direct' : `Lecteur ${hosterName(s.url)}`}</small>
+            <small>{playable(s.url) ? 'Flux direct' : `Lecteur ${hosterName(s.url)}`}</small>
           </span>
           {i === idx && <Check className="h-4 w-4" strokeWidth={2.2} />}
         </button>
