@@ -20,6 +20,7 @@ import { isFavorite, toggleFavorite } from '@/lib/api';
 import { recordTaste } from '@/lib/taste';
 import { getTitleExtra, type TitleExtra } from '@/lib/catalog-extra';
 import { getEpisodeSources, getSeasonAvailable } from '@/lib/catalog-episodes';
+import { extractedSources, type ExtractedSource } from '@/lib/extractors';
 import {
   getSeason,
   getSources,
@@ -98,6 +99,21 @@ async function resolveOptions(
     .filter((option) => !option.player.toLowerCase().includes('premium'));
 }
 
+/** Flux extraits par le Player : passés en tête, marqués « Flux direct ». */
+function extractedToOptions(list: ExtractedSource[]): PlayOption[] {
+  return list.map((s) => ({
+    url: s.url,
+    player: `${s.hoster} · Flux direct${s.quality ? ` · ${s.quality}` : ''}`,
+    version: s.lang || 'VF',
+  }));
+}
+
+/** Fusion sans doublon d'URL, flux directs en premier. */
+function mergeOptions(direct: PlayOption[], hosted: PlayOption[]): PlayOption[] {
+  const seen = new Set<string>();
+  return [...direct, ...hosted].filter((o) => (seen.has(o.url) ? false : (seen.add(o.url), true)));
+}
+
 interface LightboxState {
   items: LightboxSource[];
   index: number;
@@ -128,9 +144,13 @@ export default function TitleDetail() {
   const [seasonAnnounced, setSeasonAnnounced] = useState(false);
   const [playableEpisodes, setPlayableEpisodes] = useState<number[]>([]);
   const [episodesProbed, setEpisodesProbed] = useState(false);
+  const [seasonExtractOk, setSeasonExtractOk] = useState(false);
+  const [seasonExtractProbed, setSeasonExtractProbed] = useState(false);
   const [playingEpisode, setPlayingEpisode] = useState<number | null>(null);
   const [sources, setSources] = useState<SourceLink[]>([]);
   const [sourcesState, setSourcesState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
+  const [extracted, setExtracted] = useState<ExtractedSource[]>([]);
+  const [extractState, setExtractState] = useState<'idle' | 'loading' | 'done'>('idle');
   const [player, setPlayer] = useState<PlayerState | null>(null);
   const [playError, setPlayError] = useState<string | null>(null);
   const [moviePending, setMoviePending] = useState(false);
@@ -150,8 +170,12 @@ export default function TitleDetail() {
     setEpisodes([]);
     setPlayableEpisodes([]);
     setEpisodesProbed(false);
+    setSeasonExtractOk(false);
+    setSeasonExtractProbed(false);
     setSources([]);
     setSourcesState('idle');
+    setExtracted([]);
+    setExtractState('idle');
     setSynopsisOpen(false);
     setPlayError(null);
     setIsFav(isFavorite(`/t/${token}`));
@@ -172,6 +196,7 @@ export default function TitleDetail() {
     };
   }, [token]);
 
+  // Sources French-Stream (API Python).
   useEffect(() => {
     if (!details) return;
     let cancelled = false;
@@ -188,6 +213,24 @@ export default function TitleDetail() {
     };
   }, [details, token]);
 
+  // Flux extraits par le Player (Frembed, AnimeSama, Uqload, Ansembed…) — films.
+  useEffect(() => {
+    if (!details || details.kind !== 'movie') return;
+    let cancelled = false;
+    setExtractState('loading');
+    extractedSources({
+      title: details.title,
+      originalTitle: details.original_title,
+      year: details.year,
+      kind: 'movie',
+    })
+      .then((list) => !cancelled && setExtracted(list))
+      .finally(() => !cancelled && setExtractState('done'));
+    return () => {
+      cancelled = true;
+    };
+  }, [details]);
+
   useEffect(() => {
     if (season === null) return;
     let cancelled = false;
@@ -195,6 +238,8 @@ export default function TitleDetail() {
     setSeasonAnnounced(false);
     setPlayableEpisodes([]);
     setEpisodesProbed(false);
+    setSeasonExtractOk(false);
+    setSeasonExtractProbed(false);
     getSeason(token, season)
       .then((data: any) => {
         if (cancelled) return;
@@ -214,27 +259,53 @@ export default function TitleDetail() {
         original_title: details.original_title,
         year: details.year,
       })
-        .then((list) => !cancelled && setPlayableEpisodes(list))
+        .then((list) => !cancelled && setPlayableEpisodes((cur) => Array.from(new Set([...cur, ...list]))))
         .catch(() => undefined)
         .finally(() => !cancelled && setEpisodesProbed(true));
+
+      // Sonde des extracteurs sur l'épisode 1 de la saison : si le Player
+      // trouve la série (ex. AnimeSama pour un anime), tous les épisodes déjà
+      // diffusés deviennent lançables ; un échec au clic les remet en « Bientôt ».
+      extractedSources({
+        title: details.title,
+        originalTitle: details.original_title,
+        year: details.year,
+        kind: 'series',
+        season,
+        episode: 1,
+      })
+        .then((list) => !cancelled && setSeasonExtractOk(list.length > 0))
+        .finally(() => !cancelled && setSeasonExtractProbed(true));
     }
     return () => {
       cancelled = true;
     };
   }, [season, token, details]);
 
+  // Épisodes diffusés rendus lançables quand l'extracteur connaît la saison.
+  useEffect(() => {
+    if (!seasonExtractOk || !episodes.length) return;
+    const aired = (episodes as EpisodeView[])
+      .filter((e) => e.status !== 'upcoming' && e.status !== 'announced')
+      .map((e) => e.episode);
+    setPlayableEpisodes((cur) => Array.from(new Set([...cur, ...aired])));
+  }, [seasonExtractOk, episodes]);
+
   const playableSources = useMemo(() => sources.filter((s) => !!s.id), [sources]);
   const seasonsWithLinks = useMemo(
     () => new Set(sources.filter((s) => typeof s.season === 'number').map((s) => s.season as number)),
     [sources]
   );
+  const movieSourceCount = playableSources.length + extracted.length;
+  const movieSearching = sourcesState === 'loading' || extractState === 'loading';
 
   async function playMovie() {
-    if (!view || playableSources.length === 0 || moviePending) return;
+    if (!view || movieSourceCount === 0 || moviePending) return;
     setPlayError(null);
     setMoviePending(true);
     try {
-      const options = await resolveOptions(playableSources);
+      const hosted = await resolveOptions(playableSources);
+      const options = mergeOptions(extractedToOptions(extracted), hosted);
       if (options.length === 0) {
         setPlayError('Les sources de ce titre ne répondent pas pour l’instant. Réessaie dans un moment.');
         return;
@@ -259,14 +330,24 @@ export default function TitleDetail() {
     setPlayError(null);
     setPlayingEpisode(episode);
     try {
-      const list = await getEpisodeSources(token, season, episode, {
-        title: details.title,
-        original_title: details.original_title,
-        year: details.year,
-      });
-      const options = await resolveOptions(list);
+      const [fsList, direct] = await Promise.all([
+        getEpisodeSources(token, season, episode, {
+          title: details.title,
+          original_title: details.original_title,
+          year: details.year,
+        }).catch(() => []),
+        extractedSources({
+          title: details.title,
+          originalTitle: details.original_title,
+          year: details.year,
+          kind: 'series',
+          season,
+          episode,
+        }),
+      ]);
+      const hosted = await resolveOptions(fsList);
+      const options = mergeOptions(extractedToOptions(direct), hosted);
       if (options.length === 0) {
-        // L'épisode repasse en « Bientôt » au lieu d'afficher une erreur.
         setPlayableEpisodes((current) => current.filter((n) => n !== episode));
         setPlayError(`L’épisode ${episode} n’a pas encore de source qui répond. Il repasse en « Bientôt sur Netfly ».`);
         return;
@@ -291,12 +372,12 @@ export default function TitleDetail() {
   const autoplayDone = useRef(false);
   useEffect(() => {
     if (!state.autoplay || autoplayDone.current) return;
-    if (view?.kind === 'movie' && sourcesState === 'done' && playableSources.length > 0) {
+    if (view?.kind === 'movie' && !movieSearching && extractState === 'done' && movieSourceCount > 0) {
       autoplayDone.current = true;
       void playMovie();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sourcesState, playableSources.length, view?.kind]);
+  }, [movieSearching, extractState, movieSourceCount, view?.kind]);
 
   function onToggleFavorite() {
     if (!view) return;
@@ -358,20 +439,28 @@ export default function TitleDetail() {
     .filter((p) => !!p.photo)
     .map((p) => ({ src: p.photo as string, caption: p.role ? `${p.name} · ${p.role}` : p.name }));
   const posterGallery: LightboxSource[] = [{ src: posterFor(view.poster, 'full'), caption: view.title }];
-  const seasonHasLinks = season !== null && (seasonsWithLinks.has(season) || playableEpisodes.length > 0);
+  const seasonHasLinks =
+    season !== null && (seasonsWithLinks.has(season) || playableEpisodes.length > 0 || seasonExtractOk);
   const upcomingCount = (episodes as EpisodeView[]).filter((e) => e.status === 'upcoming' || e.status === 'announced').length;
   const firstPlayable = !isMovie && playableEpisodes.length > 0 ? Math.min(...playableEpisodes) : null;
 
-  // Recherche terminée et vraiment aucune source : on le dit clairement au lieu
-  // de laisser un bouton « Bientôt » sans explication (ou une page muette).
+  // Recherche terminée (French-Stream ET extracteurs) et vraiment aucune source.
+  const fsDone = sourcesState === 'done' || sourcesState === 'error';
   const searchDone = isMovie
-    ? sourcesState === 'done' || sourcesState === 'error'
-    : (sourcesState === 'done' || sourcesState === 'error') && episodesProbed && !episodesLoading;
+    ? fsDone && extractState === 'done'
+    : fsDone && episodesProbed && seasonExtractProbed && !episodesLoading;
   const allUpcoming = !isMovie && episodes.length > 0 && upcomingCount === episodes.length;
   const unavailable =
     searchDone &&
-    playableSources.length === 0 &&
-    (isMovie || (seasonsWithLinks.size === 0 && playableEpisodes.length === 0 && !seasonAnnounced && !allUpcoming));
+    (isMovie
+      ? movieSourceCount === 0
+      : playableSources.length === 0 &&
+        seasonsWithLinks.size === 0 &&
+        playableEpisodes.length === 0 &&
+        !seasonExtractOk &&
+        !seasonAnnounced &&
+        !allUpcoming);
+  const fsErrorOnly = sourcesState === 'error' && (isMovie ? extracted.length === 0 : !seasonExtractOk);
 
   return (
     <div className="min-h-screen bg-background">
@@ -460,23 +549,23 @@ export default function TitleDetail() {
                 {isMovie && (
                   <button
                     onClick={playMovie}
-                    disabled={sourcesState !== 'done' || playableSources.length === 0 || moviePending}
+                    disabled={movieSourceCount === 0 || moviePending}
                     className="glass-button-primary disabled:opacity-50"
                     style={{ padding: '11px 24px' }}
                   >
-                    {sourcesState === 'loading' || moviePending ? (
+                    {(movieSearching && movieSourceCount === 0) || moviePending ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : playableSources.length > 0 ? (
+                    ) : movieSourceCount > 0 ? (
                       <Play className="h-4 w-4 fill-current" />
                     ) : (
                       <SearchX className="h-4 w-4" strokeWidth={1.75} />
                     )}
-                    {sourcesState === 'loading'
-                      ? 'Recherche des sources…'
-                      : moviePending
-                        ? 'Préparation…'
-                        : playableSources.length > 0
-                          ? 'Regarder'
+                    {moviePending
+                      ? 'Préparation…'
+                      : movieSourceCount > 0
+                        ? 'Regarder'
+                        : movieSearching
+                          ? 'Recherche des sources…'
                           : 'Indisponible'}
                   </button>
                 )}
@@ -534,7 +623,7 @@ export default function TitleDetail() {
                 </div>
               )}
 
-              {!unavailable && sourcesState === 'error' && (
+              {!unavailable && fsErrorOnly && searchDone && (
                 <div className="unavailable-notice glass animate-fade-in" role="status">
                   <SearchX className="h-5 w-5 shrink-0 text-[var(--gold-bright)]" strokeWidth={1.6} />
                   <div className="min-w-0">
@@ -546,9 +635,11 @@ export default function TitleDetail() {
                 </div>
               )}
 
-              {isMovie && sourcesState === 'done' && playableSources.length > 0 && (
+              {isMovie && movieSourceCount > 0 && (
                 <p className="mt-2.5 text-[11px] text-muted-foreground">
-                  {playableSources.length} source{playableSources.length > 1 ? 's' : ''} disponible{playableSources.length > 1 ? 's' : ''}
+                  {movieSourceCount} source{movieSourceCount > 1 ? 's' : ''} disponible{movieSourceCount > 1 ? 's' : ''}
+                  {extracted.length > 0 ? ` · ${extracted.length} en flux direct` : ''}
+                  {movieSearching ? ' · recherche en cours…' : ''}
                 </p>
               )}
             </div>
