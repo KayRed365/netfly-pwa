@@ -23,16 +23,22 @@
 }
 .hot-pill.ultra:hover{background:#221c12;border-color:rgba(240,210,143,.8);color:#f7e1aa}
 
-/* Actions sous chaque episode : toujours visibles, souris comme tactile. */
-.ep-actions{display:flex;align-items:center;gap:6px;margin-top:8px}
+/* Actions sous chaque episode : toujours visibles, souris comme tactile.
+   Sur une carte etroite, les deux boutons passent a la ligne au lieu de
+   deborder du cadre ; chaque bouton peut se compresser (libelle tronque). */
+.episode-card .media-card-info{min-width:0;overflow:hidden}
+.ep-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px;min-width:0;max-width:100%}
 .ep-action{
   display:inline-flex;align-items:center;gap:5px;
+  flex:0 1 auto;min-width:0;max-width:100%;
   height:30px;padding:0 11px;border-radius:999px;
-  font-size:12px;font-weight:600;white-space:nowrap;
+  font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
   color:#e6e6e6;background:rgba(255,255,255,.05);
   border:1px solid rgba(255,255,255,.1);
+  box-sizing:border-box;
   transition:border-color .25s ease,background-color .25s ease,color .25s ease;
 }
+.ep-action svg{flex:none}
 .ep-action:hover{background:rgba(255,255,255,.09);border-color:rgba(255,255,255,.2);color:#fff}
 .ep-action.play{color:#070707;border-color:transparent;
   background:linear-gradient(135deg,#8f6b2a,#f0d28f 45%,#b98c3e 70%,#e6c47e)}
