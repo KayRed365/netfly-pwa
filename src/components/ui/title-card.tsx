@@ -7,6 +7,8 @@ import { posterFor, titleHref, type TitleCard as Card } from '@/lib/catalog';
 interface TitleCardProps {
   item: Card;
   className?: string;
+  /** Appelé au clic, avant la navigation (ex. enregistrer la carte dans les recherches récentes). */
+  onSelect?: (item: Card) => void;
 }
 
 /**
@@ -14,7 +16,7 @@ interface TitleCardProps {
  * paraît morte). Au survol souris, la carte pivote et révèle le synopsis.
  * Sur écran tactile il n'y a pas de survol : un appui ouvre directement la fiche.
  */
-export default function TitleCard({ item, className = '' }: TitleCardProps) {
+export default function TitleCard({ item, className = '', onSelect }: TitleCardProps) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
 
@@ -26,7 +28,12 @@ export default function TitleCard({ item, className = '' }: TitleCardProps) {
   const meta = [item.year, item.kind === 'series' ? 'Série' : runtime].filter(Boolean).join(' · ');
 
   return (
-    <Link to={titleHref(item.id)} state={{ preview: item }} className={`media-card ${className}`}>
+    <Link
+      to={titleHref(item.id)}
+      state={{ preview: item }}
+      className={`media-card ${className}`}
+      onClick={() => onSelect?.(item)}
+    >
       <div className="media-card-image-wrapper flip">
         <div className="flip-inner">
           <div className="flip-face">
