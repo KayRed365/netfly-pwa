@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback, useMemo, Fragment } from 'react';
-import { Send, Smile, Sticker, ImagePlus, X, Loader2, Maximize2, Minimize2, ChevronDown, Download, RefreshCw } from 'lucide-react';
+import { Send, Smile, Sticker, ImagePlus, X, Loader2, Maximize2, Minimize2, ChevronDown, Download, RefreshCw, ChevronsUpDown } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
 import { getParticipantId, type LiveReaction } from '@/lib/watch-party';
@@ -10,10 +10,13 @@ import LiveEmojiOverlay from './LiveEmojiOverlay';
 import VoiceChat from './VoiceChat';
 import StickerImage from './StickerImage';
 import { STICKER_PACKS, stickerSrc, stickerUrl } from './stickers';
+import '@/styles/watch-party-tabs.css';
 
 interface ChatPanelProps {
   roomId: string;
   onReaction?: (reaction: LiveReaction) => void;
+  /** Mobile : fait tourner la hauteur du chat (normal → grand → court). */
+  onCycleMobileSize?: () => void;
 }
 
 interface Msg {
@@ -47,7 +50,7 @@ function dayLabel(iso: string) {
 const time = (iso: string) => new Date(iso).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
 const initial = (name: string) => (name.trim()[0] || '?').toUpperCase();
 
-export default function ChatPanel({ roomId, onReaction }: ChatPanelProps) {
+export default function ChatPanel({ roomId, onReaction, onCycleMobileSize }: ChatPanelProps) {
   const me = getParticipantId();
   const [myName, setMyName] = useState('Moi');
   const [messages, setMessages] = useState<Msg[]>([]);
@@ -228,7 +231,10 @@ export default function ChatPanel({ roomId, onReaction }: ChatPanelProps) {
   return <div ref={rootRef} className="wp-chat relative">
     <div className="wp-resize" onPointerDown={startResize} title="Glisser pour redimensionner" />
     <LiveEmojiOverlay reactions={liveReactions} /><VoiceChat roomId={roomId} myName={myName} />
-    <div className="wp-chat-head"><span>Discussion</span><button onClick={cycleWidth} className="wp-tool !h-8 !w-8 max-[720px]:hidden" title="Changer la taille du chat">{width >= WIDTHS[2] ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}</button></div>
+    <div className="wp-chat-head"><span>Discussion</span>
+      <button onClick={cycleWidth} className="wp-tool !h-8 !w-8 max-[720px]:hidden" title="Changer la taille du chat">{width >= WIDTHS[2] ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}</button>
+      {onCycleMobileSize && <button onClick={onCycleMobileSize} className="wp-tool wp-size-mobile !h-8 !w-8" title="Changer la hauteur du chat" aria-label="Changer la hauteur du chat"><ChevronsUpDown className="h-4 w-4" /></button>}
+    </div>
 
     <div className="wp-msgs" ref={listRef} onScroll={onScroll}>
       {messages.length === 0 && <div className="wp-empty"><img src={stickerUrl('1f37f')} alt="" width={56} height={56} decoding="async" /><p>Aucun message. Lance la discussion.</p></div>}
@@ -255,11 +261,11 @@ export default function ChatPanel({ roomId, onReaction }: ChatPanelProps) {
       </div>
       <div className="wp-tabs">
         {STICKER_PACKS.map((p) => <button key={p.id} onClick={() => setPack(p.id)} className={pack === p.id ? 'on' : ''}>{p.label}</button>)}
-        {telegramPacks.map((p) => { const pv = previews[p.id]; return <button key={p.id} onClick={() => openPack(p.id)} className={`wp-tab-pv ${pack === p.id ? 'on' : ''}`} title={p.label}>{pv ? <StickerImage src={pv.url} size={26} /> : <span className="wp-tab-label">{p.label}</span>}</button>; })}
+        {telegramPacks.map((p) => { const pv = previews[p.id]; return <button key={p.id} onClick={() => openPack(p.id)} className={`wp-tab-pv ${pack === p.id ? 'on' : ''}`} title={p.label} aria-label={p.label}>{pv ? <StickerImage src={pv.url} size={26} /> : <span className="wp-tab-label">{p.label}</span>}</button>; })}
       </div>
       {notoPack && <div className="wp-sticker-grid">{notoPack.codes.map((c) => <button key={c} onClick={() => void sendSticker(`noto:${c}`)}><StickerImage src={stickerUrl(c)} size={44} /></button>)}</div>}
       {isTgPack && (!tgState || tgState.status === 'loading') && <div className="wp-tray-state"><Loader2 className="h-4 w-4 animate-spin" /> Chargement du pack…</div>}
-      {isTgPack && tgState?.status === 'empty' && <div className="wp-tray-state flex-col gap-2"><span>Pack indisponible ou introuvable.</span><button className="glass-button !py-1.5" onClick={() => openPack(pack, true)}><RefreshCw className="h-3.5 w-3.5" /> Réessayer</button></div>}
+      {isTgPack && tgState?.status === 'empty' && <div className="wp-tray-state flex-col gap-2"><span>Pack introuvable sur Telegram.</span><button className="glass-button !py-1.5" onClick={() => openPack(pack, true)}><RefreshCw className="h-3.5 w-3.5" /> Réessayer</button></div>}
       {isTgPack && tgState?.status === 'ready' && <div className="wp-sticker-grid">{tgState.items.map((s) => <button key={s.url} onClick={() => void sendSticker(s.url)}><StickerImage src={s.url} size={52} /></button>)}</div>}
     </div>}
     {tray === 'emoji' && <EmojiReactionPicker onSelect={sendLiveReaction} onClose={() => setTray('none')} />}
