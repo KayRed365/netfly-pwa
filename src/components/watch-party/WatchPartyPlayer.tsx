@@ -19,37 +19,26 @@ import '@/styles/watch-party-room-v2.css';
  * Salle Watch Party.
  *
  * La lecture est assurée par le Netfly Player (service séparé), chargé en
- * iframe avec `embed=player&room=1`. Le Player dessine lui-même ses contrôles :
- * la PWA ne pose plus aucun calque par-dessus.
+ * iframe avec `embed=player&room=1`.
  *
- * Relais (bug corrigé ici) : le Player passe DÉJÀ les flux par Onyx
- * (`/player/stream?url=…`) quand c'est nécessaire. La salle ajoutait en repli
- * un second candidat « déjà relayé » et le renvoyait au Player comme s'il
- * s'agissait d'un flux d'origine. Le Player le relayait alors une seconde fois :
- *   /player/stream?url=…%2Fplayer%2Fstream%3Furl%3D…
- * Cet appel imbriqué ne peut pas aboutir côté serveur, d'où le message
- * « le flux direct et le relais ont échoué » alors que le relais simple
- * fonctionnait (c'est exactement ce que fait la page Live TV).
- * On transmet donc toujours l'URL d'origine, et le relais reste du ressort
- * du Player. `stripRelay()` retire au passage un emballage déjà présent.
+ * Changement de contenu en cours de salle (bug corrigé) :
+ *   le flux lu venait du prop `streamUrl`, figé à l'ouverture de la salle, qui
+ *   avait la priorité sur `currentRoom.media_url`. Changer de chaîne/film mettait
+ *   donc à jour le titre (media_url en base) mais PAS le flux réellement lu :
+ *   on voyait le nouveau titre en haut et l'ancienne vidéo.
+ *   Correctif : le flux suit `currentRoom.media_url` (mis à jour en direct et par
+ *   la synchro Supabase), et les sources du nouveau contenu sont gardées en state
+ *   (`liveSources`) au lieu du prop initial. Le prop ne sert plus qu'au tout
+ *   premier rendu.
  *
- * Garde-fous conservés après un changement de source :
- *   1. on n'écoute que l'iframe courante (`event.source`) ;
- *   2. fenêtre de garde de 2 s après un basculement ;
- *   3. une seule avancée par candidat (`attemptRef`).
- *
- * Synchronisation :
- *   - l'hôte agit dans le Player -> message `user: true` -> diffusé à la salle ;
- *   - l'invité reçoit -> la PWA commande SON Player (play/pause/seek) ;
- *   - `lock=1` empêche un invité sans droit de contrôler la lecture.
+ * Relais : le Player passe DÉJÀ les flux par Onyx quand c'est nécessaire. On lui
+ * transmet toujours l'URL d'origine ; `stripRelay()` retire un emballage déjà
+ * présent (sinon appel imbriqué /player/stream?url=…/player/stream?url=…).
  */
 
-/** Temps laissé à une source pour émettre `ready` avant d'essayer la suivante. */
 const START_TIMEOUT = 18000;
-/** Les erreurs qui arrivent juste après un basculement viennent de la source précédente. */
 const SWITCH_GRACE = 2000;
 
-/** Retire un éventuel emballage `/player/stream?url=…` : on garde l'URL d'origine. */
 function stripRelay(url: string): string {
   let out = url;
   for (let i = 0; i < 3; i++) {
@@ -85,11 +74,11 @@ function initials(name: string) {
 export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOptions = [] }: WatchPartyPlayerProps) {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const readyRef = useRef(false);
-  /** Index du candidat pour lequel un échec a déjà été compté. */
   const attemptRef = useRef(-1);
-  /** Date du dernier basculement : sert à ignorer les erreurs en retard. */
   const switchedAtRef = useRef(0);
   const [currentRoom, setCurrentRoom] = useState<WatchRoom>(room);
+  /** Sources du contenu courant : prop au 1er rendu, puis mises à jour à chaque changement. */
+  const [liveSources, setLiveSources] = useState<StreamOption[]>(streamingOptions);
   const [showChat, setShowChat] = useState(true);
   const [showSelector, setShowSelector] = useState(false);
   const [showSources, setShowSources] = useState(false);
@@ -104,16 +93,27 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
   const amHost = isRoomHost(currentRoom);
   const isLive = currentRoom.media_type === 'live';
 
-  const onRoomUpdate = useCallback((next: WatchRoom) => setCurrentRoom(next), []);
+  const onRoomUpdate = useCallback((next: WatchRoom) => {
+    setCurrentRoom((prev) => {
+      // Un invité reçoit le changement de contenu par la synchro : on repart proprement.
+      if (prev.media_url !== next.media_url) {
+        setSourceIndex(0);
+        setTryIndex(0);
+        setDead(false);
+        readyRef.current = false;
+        attemptRef.current = -1;
+        switchedAtRef.current = Date.now();
+      }
+      return next;
+    });
+  }, []);
 
-  /** Commande envoyée à NOTRE Player (jamais rediffusée ensuite : user=false). */
   const post = useCallback((msg: Record<string, unknown>) => {
     const win = frameRef.current?.contentWindow;
     if (!win || !PLAYER_ORIGIN) return;
     try { win.postMessage(msg, PLAYER_ORIGIN); } catch { /* iframe pas prête */ }
   }, []);
 
-  /** Reçoit l'état de l'hôte : on recale notre Player. */
   const applyRemote = useCallback((time: number, action?: string) => {
     if (!readyRef.current) return;
     if (typeof time === 'number' && isFinite(time)) post({ netfly: 'seek', t: time });
@@ -130,20 +130,16 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
   const canChangeMedia = amHost || canPerformAction(participants, 'canChangeMedia');
 
   const sources = useMemo(
-    () => streamingOptions.filter((o) => !!o.url && !o.player.toLowerCase().includes('premium')),
-    [streamingOptions]
+    () => liveSources.filter((o) => !!o.url && !o.player.toLowerCase().includes('premium')),
+    [liveSources]
   );
-  const activeUrl = stripRelay(sources[sourceIndex]?.url || streamUrl || currentRoom.media_url || '');
+  // media_url COURANT d'abord : il change quand on change de contenu. Le prop figé en dernier recours.
+  const activeUrl = stripRelay(sources[sourceIndex]?.url || currentRoom.media_url || streamUrl || '');
 
-  /**
-   * Un seul candidat : l'URL d'origine. Le Player se charge lui-même de passer
-   * par le relais Onyx si le flux l'exige (http, Referer, CORS).
-   */
   const candidates = useMemo(() => (activeUrl ? [activeUrl] : []), [activeUrl]);
   const safeIndex = Math.min(tryIndex, Math.max(0, candidates.length - 1));
   const tryUrl = candidates[safeIndex] || '';
 
-  // Nouvelle source : on repart du premier candidat.
   useEffect(() => {
     setTryIndex(0);
     setDead(false);
@@ -165,20 +161,13 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
     const t = Number(playbackState.playback_time) || 0;
     if (!isLive && t > 5) q.set('t', String(Math.floor(t)));
     return `${PLAYER_URL}/?${q.toString()}`;
-    // La reconstruction de l'URL ne doit pas dépendre du temps courant : sinon
-    // l'iframe se rechargerait à chaque mise à jour de la salle.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tryUrl, isLive, currentRoom.title, canControl]);
 
-  /**
-   * Flux qui ne répond pas : candidat suivant si la liste en a un, sinon
-   * message clair. Un seul passage par candidat, et on ignore ce qui arrive
-   * juste après un basculement (c'est l'iframe précédente qui finit de mourir).
-   */
   const failover = useCallback((reason: string) => {
     if (Date.now() - switchedAtRef.current < SWITCH_GRACE) return;
     setTryIndex((i) => {
-      if (attemptRef.current >= i) return i;        // échec déjà compté pour ce candidat
+      if (attemptRef.current >= i) return i;
       attemptRef.current = i;
       if (i + 1 < candidates.length) {
         readyRef.current = false;
@@ -191,7 +180,6 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
     if (import.meta.env.DEV) console.warn('[watch-party] bascule de source :', reason);
   }, [candidates.length]);
 
-  // Une source qui ne dit rien ne doit pas bloquer la salle.
   useEffect(() => {
     if (!playerSrc || dead) return;
     const id = window.setTimeout(() => {
@@ -200,12 +188,9 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
     return () => window.clearTimeout(id);
   }, [playerSrc, dead, failover]);
 
-  // Messages venant du Player.
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (!isPlayerMessage(event)) return;
-      // Seule l'iframe actuellement montée a le droit de nous parler : une
-      // iframe en cours de démontage émet encore des erreurs.
       if (event.source && frameRef.current && event.source !== frameRef.current.contentWindow) return;
       const data = event.data as unknown as { netfly: string; t?: number; user?: boolean; paused?: boolean; detail?: string };
 
@@ -216,7 +201,6 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
         case 'ready':
           readyRef.current = true;
           setDead(false);
-          // Un invité qui arrive en retard se cale tout de suite sur l'hôte.
           if (!canControl && !isLive && Number(playbackState.playback_time) > 5) {
             post({ netfly: 'seek', t: Number(playbackState.playback_time) });
             if (playbackState.is_playing) post({ netfly: 'play' });
@@ -254,8 +238,6 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
           failover(`error${data.detail ? ' · ' + data.detail : ''}`);
           break;
         case 'needs-relay':
-          // Le Player gère lui-même le relais : on le laisse faire, sans
-          // reconstruire une URL relayée côté PWA (appel imbriqué).
           break;
         default:
           break;
@@ -265,10 +247,8 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
     return () => window.removeEventListener('message', onMessage);
   }, [canControl, isLive, broadcastAction, syncPlayback, playbackState.playback_time, playbackState.is_playing, post, failover]);
 
-  // Un invité qui perd le droit de contrôler voit son Player se verrouiller.
   useEffect(() => { post({ netfly: 'lock', on: !canControl }); }, [canControl, post]);
 
-  // Expulsion
   useEffect(() => {
     const stop = subscribeToKickEvents(currentRoom.id, () => {
       toast.error('Vous avez été retiré de la salle');
@@ -277,7 +257,6 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
     return stop;
   }, [currentRoom.id, onClose]);
 
-  // Le chat vocal baisse le son du film à l'intérieur de l'iframe.
   useEffect(() => {
     const w = window as unknown as { __netflyRoomVolume?: (v: number) => void; __netflyRoomPause?: () => void };
     w.__netflyRoomVolume = (v: number) => post({ netfly: 'volume', v });
@@ -503,12 +482,14 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
         onClose={() => setShowSelector(false)}
         onSelectContent={async (content) => {
           setShowSelector(false);
-          readyRef.current = false;
-          attemptRef.current = -1;
-          switchedAtRef.current = Date.now();
+          // Nouvelles sources du contenu choisi : c'est ce qui manquait, le flux ne changeait pas.
+          setLiveSources(content.streamingOptions || [{ url: content.mediaUrl, player: 'Direct', version: '' }]);
           setSourceIndex(0);
           setTryIndex(0);
           setDead(false);
+          readyRef.current = false;
+          attemptRef.current = -1;
+          switchedAtRef.current = Date.now();
           await updateRoomMedia(currentRoom.id, content.title, content.mediaUrl, content.mediaType, content.coverUrl);
           setCurrentRoom((r) => ({
             ...r,
