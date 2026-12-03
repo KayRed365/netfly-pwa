@@ -1,126 +1,100 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { LiveReaction } from '@/lib/watch-party';
+import { stickerUrl } from './stickers';
+import { LIVE_EMOJIS } from './EmojiReactionPicker';
 
 interface LiveEmojiOverlayProps {
   reactions: LiveReaction[];
 }
 
-const EMOJI_MAP: Record<string, string> = {
-  heart: '❤️',
-  fire: '🔥',
-  laugh: '😂',
-  wow: '😮',
-  clap: '👏',
-  thumbsup: '👍',
-  sad: '😢',
-  angry: '😡',
-  love: '😍',
-  skull: '💀',
-  hundred: '💯',
-  eyes: '👀',
-};
+/** id de réaction → point de code Noto (source unique : LIVE_EMOJIS). */
+const CODE_BY_ID: Record<string, string> = Object.fromEntries(
+  LIVE_EMOJIS.map((e) => [e.id, e.code])
+);
 
 interface FloatingEmoji {
   id: string;
-  emoji: string;
+  code: string;
   x: number;
+  drift: number;
+  scale: number;
   startTime: number;
 }
 
+const LIFE_MS = 3000;
+/** Plafond dur : au-delà, les plus anciens sont retirés. Empêche qu'une
+ *  rafale de réactions fasse monter des centaines de nœuds animés. */
+const MAX_ON_SCREEN = 24;
+
+/**
+ * Réactions qui remontent au-dessus de la vidéo.
+ *
+ * L'ancienne version lançait deux setInterval (500 ms et 10 s) qui appelaient
+ * setState en permanence, même sans emoji à l'écran : l'overlay se re-rendait
+ * en boucle, d'où le lag quand la section emojis était ouverte. Ici :
+ * - aucun timer quand rien n'est affiché ;
+ * - un seul setTimeout, calé sur la prochaine expiration ;
+ * - l'animation est 100 % CSS en transform/opacity (composée par le GPU).
+ */
 export default function LiveEmojiOverlay({ reactions }: LiveEmojiOverlayProps) {
-  const [floatingEmojis, setFloatingEmojis] = useState<FloatingEmoji[]>([]);
-  // Track which reaction IDs we've already processed to avoid duplicates
-  const processedIdsRef = useRef<Set<string>>(new Set());
+  const [items, setItems] = useState<FloatingEmoji[]>([]);
+  const seen = useRef<Set<string>>(new Set());
 
+  // Ajoute uniquement les réactions jamais vues.
   useEffect(() => {
-    // Only process NEW reactions that haven't been seen before
-    const newReactions = reactions.filter(r => !processedIdsRef.current.has(r.id));
-    
-    if (newReactions.length === 0) return;
-
-    // Mark these reactions as processed
-    newReactions.forEach(r => processedIdsRef.current.add(r.id));
-
-    // Add only the new reactions as floating emojis
-    const newEmojis: FloatingEmoji[] = newReactions.map((reaction) => ({
-      id: reaction.id,
-      emoji: EMOJI_MAP[reaction.emoji_id] || '❤️',
-      x: Math.random() * 80 + 10, // Random position 10-90%
-      startTime: Date.now(),
+    const fresh = reactions.filter((r) => !seen.current.has(r.id));
+    if (!fresh.length) return;
+    fresh.forEach((r) => seen.current.add(r.id));
+    // La liste des ids déjà vus ne doit pas grandir indéfiniment.
+    if (seen.current.size > 500) {
+      seen.current = new Set(Array.from(seen.current).slice(-200));
+    }
+    const now = Date.now();
+    const add: FloatingEmoji[] = fresh.map((r) => ({
+      id: r.id,
+      code: CODE_BY_ID[r.emoji_id] || '2764_fe0f',
+      x: Math.random() * 76 + 12,
+      drift: Math.random() * 60 - 30,
+      scale: 0.85 + Math.random() * 0.4,
+      startTime: now,
     }));
-
-    setFloatingEmojis((prev) => [...prev, ...newEmojis]);
+    setItems((prev) => [...prev, ...add].slice(-MAX_ON_SCREEN));
   }, [reactions]);
 
-  // Clean up old emojis and processed IDs
+  // Purge : un seul timer, déclenché à l'expiration du plus ancien emoji.
   useEffect(() => {
-    const interval = setInterval(() => {
+    if (!items.length) return;
+    const oldest = Math.min(...items.map((e) => e.startTime));
+    const wait = Math.max(0, oldest + LIFE_MS - Date.now()) + 16;
+    const t = setTimeout(() => {
       const now = Date.now();
-      setFloatingEmojis((prev) => {
-        const stillVisible = prev.filter((e) => now - e.startTime < 3000);
-        
-        // Clean up processed IDs for emojis that are no longer visible
-        const visibleIds = new Set(stillVisible.map(e => e.id));
-        processedIdsRef.current.forEach(id => {
-          if (!visibleIds.has(id)) {
-            // Keep ID in processed for a bit longer to prevent re-adding
-          }
-        });
-        
-        return stillVisible;
-      });
-    }, 500);
+      setItems((prev) => prev.filter((e) => now - e.startTime < LIFE_MS));
+    }, wait);
+    return () => clearTimeout(t);
+  }, [items]);
 
-    return () => clearInterval(interval);
-  }, []);
-
-  // Periodically clean up very old processed IDs (older than 10 seconds)
-  useEffect(() => {
-    const cleanup = setInterval(() => {
-      // Reset processed IDs periodically to prevent memory buildup
-      // Only keep IDs that are still in floating emojis
-      const currentIds = new Set(floatingEmojis.map(e => e.id));
-      processedIdsRef.current = currentIds;
-    }, 10000);
-
-    return () => clearInterval(cleanup);
-  }, [floatingEmojis]);
-
-  if (floatingEmojis.length === 0) return null;
+  if (!items.length) return null;
 
   return (
-    <div className="fixed inset-0 pointer-events-none z-[100] overflow-hidden">
-      {floatingEmojis.map((fe) => (
-        <div
-          key={fe.id}
-          className="absolute animate-float-up"
-          style={{
-            left: `${fe.x}%`,
-            bottom: '20%',
-            fontSize: '3rem',
-            animation: 'floatUp 3s ease-out forwards',
-          }}
-        >
-          {fe.emoji}
-        </div>
-      ))}
-
-      <style>{`
-        @keyframes floatUp {
-          0% {
-            transform: translateY(0) scale(1);
-            opacity: 1;
-          }
-          50% {
-            transform: translateY(-30vh) scale(1.2);
-            opacity: 1;
-          }
-          100% {
-            transform: translateY(-60vh) scale(0.8);
-            opacity: 0;
-          }
-        }
-      `}</style>
+    <div className="wp-emoji-overlay" aria-hidden="true">
+      {items.map((e) => {
+        const style = {
+          left: `${e.x}%`,
+          '--drift': `${e.drift}px`,
+          '--s': e.scale,
+        } as CSSProperties;
+        return (
+          <img
+            key={e.id}
+            src={stickerUrl(e.code)}
+            alt=""
+            decoding="async"
+            width={44}
+            height={44}
+            style={style}
+          />
+        );
+      })}
     </div>
   );
 }
