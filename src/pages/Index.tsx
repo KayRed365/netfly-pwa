@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
+import { toast } from 'sonner';
 import Navbar from '@/components/layout/Navbar';
 import HeroSection from '@/components/ui/hero-section';
 import Carousel from '@/components/ui/content-carousel';
@@ -11,6 +12,8 @@ import { MediaCardSkeleton, WideCardSkeleton, ChannelCardSkeleton } from '@/comp
 import PlayerModal, { filterPremiumPlayers } from '@/components/ui/player-modal';
 import { forYou } from '@/lib/taste';
 import { removeFromHistory, clearHistory } from '@/lib/history';
+import { extractedSources, sourceLabel } from '@/lib/extractors';
+import { getEpisodeSources } from '@/lib/catalog-episodes';
 import {
   getTrending,
   getChart,
@@ -28,14 +31,35 @@ import {
   type WatchingItem,
 } from '@/lib/api';
 
+type PlayOption = { url: string; player: string; version: string };
+
 type ResumeState = {
   title: string;
-  streamingOptions: Array<{ url: string; player: string; version: string }>;
+  streamingOptions: PlayOption[];
   trackingKey: string;
   startAt?: number;
   poster?: string;
   sub?: string;
 };
+
+/** « S1 · É3 », « Saison 1 · Épisode 03 » → { season, episode }. */
+function parseEpisode(info?: string): { season: number; episode: number } | null {
+  if (!info) return null;
+  const m = info.match(/S(?:aison)?\s*(\d+)\D+?[ÉE](?:pisode)?\s*(\d+)/i);
+  return m ? { season: Number(m[1]), episode: Number(m[2]) } : null;
+}
+
+async function resolveTokens(list: Array<{ id?: string; hoster?: string; lang?: string }>): Promise<PlayOption[]> {
+  const usable = list.filter((s) => !!s.id);
+  const resolved = await Promise.allSettled(usable.map((s) => resolvePlayUrl(s.id as string)));
+  return resolved
+    .map((r, i) =>
+      r.status === 'fulfilled'
+        ? { url: r.value.url, player: usable[i].hoster || 'Lecteur', version: usable[i].lang || 'VF' }
+        : null
+    )
+    .filter((o): o is PlayOption => !!o);
+}
 
 export default function Index() {
   const [movies, setMovies] = useState<Card[]>([]);
@@ -48,7 +72,7 @@ export default function Index() {
   const [catalogError, setCatalogError] = useState(false);
   const [selectedChannel, setSelectedChannel] = useState<Channel | null>(null);
   const [resumePlayer, setResumePlayer] = useState<ResumeState | null>(null);
-  // « Tout effacer » : premier clic arme le bouton, second clic (dans les 4 s) confirme.
+  const [resuming, setResuming] = useState<string | null>(null);
   const [clearArmed, setClearArmed] = useState(false);
   const clearTimer = useRef<number | null>(null);
 
@@ -77,7 +101,6 @@ export default function Index() {
       setContinueWatching(getContinueWatching());
       setIsLoading(false);
 
-      // « Pour toi » : calculé dans le navigateur à partir des genres regardés (profil local).
       const first = forYou([...topMovies, ...topSeries]);
       if (!cancelled) setPersonal(first);
       if (first.genres.length) {
@@ -93,8 +116,6 @@ export default function Index() {
         });
       }
 
-      // Hero : un des titres les plus populaires, fiche complète pour obtenir
-      // un vrai backdrop haute résolution plutôt qu'une affiche étirée.
       const pool = [...topMovies.slice(0, 5), ...topSeries.slice(0, 3)];
       const pick = pool[Math.floor(Math.random() * pool.length)];
       if (pick) {
@@ -114,38 +135,58 @@ export default function Index() {
     };
   }, []);
 
+  /**
+   * Reprise depuis « Continuer à regarder ».
+   * Avant : seules les sources French-Stream du FILM étaient demandées. Pour un épisode,
+   * ou un titre que seuls les extracteurs connaissent (anime, AnimeSama, Frembed), la liste
+   * était vide et la fonction sortait sans rien afficher : clic sans effet.
+   * Maintenant : épisode exact (lu dans « S1 · É3 »), French-Stream + extracteurs (flux
+   * directs d'abord, lecteurs hébergeurs en repli), et un message si rien ne répond.
+   */
   const handleResumePlay = useCallback(async (item: WatchingItem) => {
-    // Reprise au temps enregistré (on recule de 5 s pour retrouver le fil).
+    if (resuming) return;
     const startAt = item.currentTime && item.currentTime > 10 ? Math.max(0, item.currentTime - 5) : 0;
+    setResuming(item.url);
     try {
-      // Nouveau format : /t/<jeton>. Les sources sont résolues au clic.
       if (item.url.startsWith('/t/')) {
         const token = item.url.slice(3);
-        const { sources } = await getSources(token);
-        const playable = sources.filter((s) => !!s.id);
-        const resolved = await Promise.allSettled(playable.map((s) => resolvePlayUrl(s.id as string)));
-        const options = resolved
-          .map((result, index) =>
-            result.status === 'fulfilled'
-              ? {
-                  url: result.value.url,
-                  player: playable[index].hoster || 'Lecteur',
-                  version: playable[index].lang || 'VF',
-                }
-              : null
-          )
-          .filter((option): option is { url: string; player: string; version: string } => !!option);
-        const filtered = filterPremiumPlayers(options);
-        if (filtered.length > 0) {
-          setResumePlayer({
-            title: item.title,
-            streamingOptions: filtered,
-            trackingKey: item.url,
-            startAt,
-            poster: item.cover,
-            sub: item.episodeInfo,
-          });
+        const details = await getTitle(token);
+        const ep = details.kind === 'series' ? parseEpisode(item.episodeInfo) || { season: 1, episode: 1 } : null;
+        const meta = { title: details.title, original_title: details.original_title, year: details.year };
+
+        const [fsList, direct] = await Promise.all([
+          ep
+            ? getEpisodeSources(token, ep.season, ep.episode, meta).catch(() => [])
+            : getSources(token).then((d) => d.sources || []).catch(() => []),
+          extractedSources({
+            title: details.title,
+            originalTitle: details.original_title,
+            year: details.year,
+            kind: ep ? 'series' : 'movie',
+            season: ep?.season,
+            episode: ep?.episode,
+            embeds: true,
+          }).catch(() => []),
+        ]);
+        const hosted = await resolveTokens(fsList as Array<{ id?: string; hoster?: string; lang?: string }>);
+        const seen = new Set<string>();
+        const options = filterPremiumPlayers([
+          ...direct.map((s) => ({ url: s.url, player: sourceLabel(s), version: s.lang || 'VF' })),
+          ...hosted,
+        ]).filter((o) => (seen.has(o.url) ? false : (seen.add(o.url), true)));
+
+        if (!options.length) {
+          toast.error(`Aucune source ne répond pour « ${item.title} » pour l’instant.`);
+          return;
         }
+        setResumePlayer({
+          title: item.title,
+          streamingOptions: options,
+          trackingKey: item.url,
+          startAt,
+          poster: item.cover,
+          sub: item.episodeInfo,
+        });
         return;
       }
 
@@ -161,12 +202,17 @@ export default function Index() {
             startAt,
             poster: item.cover,
           });
+          return;
         }
       }
+      toast.error('Cette reprise date de l’ancienne version. Ouvre la fiche pour relancer la lecture.');
     } catch (error) {
       console.error('Reprise de lecture impossible', error);
+      toast.error('Reprise impossible pour le moment. Réessaie dans un instant.');
+    } finally {
+      setResuming(null);
     }
-  }, []);
+  }, [resuming]);
 
   const handleRemove = useCallback((item: WatchingItem) => {
     setContinueWatching(removeFromHistory(item.url));
@@ -187,7 +233,6 @@ export default function Index() {
 
   const closeResume = useCallback(() => {
     setResumePlayer(null);
-    // La barre de progression reflète le nouveau temps dès la fermeture.
     setContinueWatching(getContinueWatching());
   }, []);
 
@@ -217,7 +262,6 @@ export default function Index() {
 
       <HeroSection item={hero} isLoading={isLoading && !hero} />
 
-      {/* La première rangée remonte sur le bas du hero : continuité Apple TV. */}
       <div className="after-hero pb-10">
         {catalogError && !isLoading && (
           <div className="page-x mb-6">
@@ -234,12 +278,17 @@ export default function Index() {
         ) : continueWatching.length > 0 ? (
           <Carousel title="Continuer à regarder" wide action={clearAction}>
             {continueWatching.map((item) => (
-              <ContinueWatchingCard key={item.url} item={item} onPlay={handleResumePlay} onRemove={handleRemove} />
+              <ContinueWatchingCard
+                key={item.url}
+                item={item}
+                onPlay={handleResumePlay}
+                onRemove={handleRemove}
+                loading={resuming === item.url}
+              />
             ))}
           </Carousel>
         ) : null}
 
-        {/* N'apparaît qu'une fois que l'utilisateur a regardé ou ouvert quelques titres. */}
         {personal.items.length >= 4 && (
           <Carousel title={forYouTitle}>
             {personal.items.map((item) => <TitleCard key={`fy-${item.id}`} item={item} />)}
