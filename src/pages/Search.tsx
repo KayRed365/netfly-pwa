@@ -4,9 +4,9 @@ import Navbar from '@/components/layout/Navbar';
 import TitleCard from '@/components/ui/title-card';
 import FlameIcon from '@/components/ui/flame-icon';
 import { MediaCardSkeleton } from '@/components/ui/custom-skeleton';
-import { getSearchHistory, saveSearchHistory, clearSearchHistory } from '@/lib/api';
 import { searchTitles, type TitleCard as Card } from '@/lib/catalog';
 import { getSuggestions } from '@/lib/catalog-extra';
+import { addRecentTitle, clearRecentTitles, getRecentTitles, removeRecentTitle } from '@/lib/recent-titles';
 
 type TabType = 'all' | 'movie' | 'series';
 
@@ -21,19 +21,27 @@ const ULTRA_HOT = 4;
 
 /**
  * Recherche unifiée : une carte par œuvre, jamais une par site scrapé.
- * Avant la frappe : mots-clés chauds du moment + historique.
+ * La recherche reste instantanée à la frappe, mais rien de ce qui est tapé
+ * n'est enregistré : seules les fiches réellement ouvertes depuis les
+ * résultats rejoignent « Recherches récentes », avec leur carte complète.
  */
 export default function Search() {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<Card[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<TabType>('all');
-  const [history, setHistory] = useState<string[]>([]);
+  const [recent, setRecent] = useState<Card[]>([]);
   const [hasSearched, setHasSearched] = useState(false);
   const [hot, setHot] = useState<string[]>([]);
 
   useEffect(() => {
-    setHistory(getSearchHistory());
+    setRecent(getRecentTitles());
+    // Purge de l'ancien historique de frappes (« VI », « VIKI », « VIKIN »…).
+    try {
+      localStorage.removeItem('searchHistory');
+    } catch {
+      /* ignore */
+    }
     getSuggestions()
       .then(setHot)
       .catch(() => setHot([]));
@@ -51,8 +59,6 @@ export default function Search() {
     try {
       const data = await searchTitles(term);
       setResults(data.items || []);
-      saveSearchHistory(term);
-      setHistory(getSearchHistory());
     } catch {
       setResults([]);
     } finally {
@@ -64,6 +70,10 @@ export default function Search() {
     const id = setTimeout(() => void run(query), 420);
     return () => clearTimeout(id);
   }, [query, run]);
+
+  const remember = useCallback((item: Card) => {
+    setRecent(addRecentTitle(item));
+  }, []);
 
   const visible = results.filter((item) => activeTab === 'all' || item.kind === activeTab);
   const counts = {
@@ -134,7 +144,7 @@ export default function Search() {
               </section>
             )}
 
-            {history.length > 0 && (
+            {recent.length > 0 && (
               <section className="section">
                 <div className="row-head !items-center">
                   <h2 className="row-title inline-flex items-center gap-2">
@@ -143,19 +153,27 @@ export default function Search() {
                   </h2>
                   <button
                     onClick={() => {
-                      clearSearchHistory();
-                      setHistory([]);
+                      clearRecentTitles();
+                      setRecent([]);
                     }}
                     className="text-[var(--fs-meta)] text-muted-foreground transition-colors hover:text-white"
                   >
                     Effacer
                   </button>
                 </div>
-                <div className="page-x flex flex-wrap gap-2">
-                  {history.map((word) => (
-                    <button key={word} onClick={() => setQuery(word)} className="hot-pill">
-                      {word}
-                    </button>
+                <div className="grid-fluid">
+                  {recent.map((item) => (
+                    <div key={item.id} className="recent-card">
+                      <TitleCard item={item} onOpen={remember} />
+                      <button
+                        type="button"
+                        className="recent-x"
+                        aria-label={`Retirer ${item.title} des recherches récentes`}
+                        onClick={() => setRecent(removeRecentTitle(item.id))}
+                      >
+                        <X className="h-3.5 w-3.5" strokeWidth={2.2} />
+                      </button>
+                    </div>
                   ))}
                 </div>
               </section>
@@ -191,7 +209,7 @@ export default function Search() {
               ) : visible.length > 0 ? (
                 <div className="grid-fluid">
                   {visible.map((item) => (
-                    <TitleCard key={item.id} item={item} />
+                    <TitleCard key={item.id} item={item} onOpen={remember} />
                   ))}
                 </div>
               ) : (

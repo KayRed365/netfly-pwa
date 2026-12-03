@@ -1,0 +1,6 @@
+/* Recherches récentes : carte complète + bouton retirer discret (glass) */
+.recent-card{position:relative;min-width:0}
+.recent-x{position:absolute;top:6px;right:6px;z-index:3;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;padding:0;color:#fff;background:rgba(22,22,22,.62);-webkit-backdrop-filter:blur(14px) saturate(160%);backdrop-filter:blur(14px) saturate(160%);border:1px solid rgba(255,255,255,.14);opacity:0;transform:scale(.9);transition:opacity .2s cubic-bezier(.2,.8,.2,1),transform .2s cubic-bezier(.2,.8,.2,1),border-color .2s}
+.recent-card:hover .recent-x,.recent-x:focus-visible{opacity:1;transform:none}
+.recent-x:hover{border-color:rgba(210,174,109,.6);color:#f0d28f}
+@media (hover:none){.recent-x{opacity:1;transform:none}}
