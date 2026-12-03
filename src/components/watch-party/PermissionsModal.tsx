@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { X, Shield, Crown, Eye, UserMinus, AlertTriangle } from 'lucide-react';
 import {
   RoomParticipant,
@@ -18,22 +18,11 @@ interface PermissionsModalProps {
 }
 
 function ConfirmDialog({
-  isOpen,
-  title,
-  message,
-  confirmText,
-  onConfirm,
-  onCancel,
+  isOpen, title, message, confirmText, onConfirm, onCancel,
 }: {
-  isOpen: boolean;
-  title: string;
-  message: string;
-  confirmText: string;
-  onConfirm: () => void;
-  onCancel: () => void;
+  isOpen: boolean; title: string; message: string; confirmText: string; onConfirm: () => void; onCancel: () => void;
 }) {
   if (!isOpen) return null;
-
   return (
     <div className="wp-modal !z-[10000]" role="alertdialog" aria-modal="true" onClick={onCancel}>
       <div className="wp-sheet glass text-center" onClick={(e) => e.stopPropagation()}>
@@ -42,13 +31,9 @@ function ConfirmDialog({
         </span>
         <h3 className="mb-2 text-lg font-semibold">{title}</h3>
         <p className="mb-6 text-sm text-white/60">{message}</p>
-        <div className="flex gap-3">
-          <button onClick={onCancel} className="glass-button flex-1 justify-center">
-            Annuler
-          </button>
-          <button onClick={onConfirm} className="wp-danger flex-1">
-            {confirmText}
-          </button>
+        <div className="wp-actions">
+          <button onClick={onCancel} className="glass-button justify-center">Annuler</button>
+          <button onClick={onConfirm} className="wp-danger">{confirmText}</button>
         </div>
       </div>
     </div>
@@ -61,33 +46,37 @@ const PERMS: { key: keyof ParticipantPermissions; label: string }[] = [
   { key: 'canChangeMedia', label: 'Changer le contenu' },
 ];
 
-export default function PermissionsModal({
-  isOpen,
-  onClose,
-  participant,
-  roomId,
-  isCurrentUserHost,
-}: PermissionsModalProps) {
+const ADMIN_DEFAULT: ParticipantPermissions = { canControl: true, canKick: false, canChangeMedia: true };
+const VIEWER_PERMS: ParticipantPermissions = { canControl: false, canKick: false, canChangeMedia: false };
+
+export default function PermissionsModal({ isOpen, onClose, participant, roomId, isCurrentUserHost }: PermissionsModalProps) {
   const [permissions, setPermissions] = useState<ParticipantPermissions>(participant.permissions);
-  const [role, setRole] = useState<'admin' | 'viewer'>(
-    participant.role === 'host' ? 'admin' : participant.role
-  );
+  const [role, setRole] = useState<'admin' | 'viewer'>(participant.role === 'viewer' ? 'viewer' : 'admin');
   const [isLoading, setIsLoading] = useState(false);
   const [showKickConfirm, setShowKickConfirm] = useState(false);
 
+  // Repart toujours de l'état réel du participant (évite un rôle « oublié »).
+  useEffect(() => {
+    setPermissions(participant.permissions);
+    setRole(participant.role === 'viewer' ? 'viewer' : 'admin');
+  }, [participant.participant_id, participant.role, participant.permissions]);
+
   if (!isOpen) return null;
+
+  const chooseRole = (next: 'admin' | 'viewer') => {
+    setRole(next);
+    // Passer Admin donne des droits utiles par défaut ; Spectateur les retire tous.
+    setPermissions(next === 'viewer' ? VIEWER_PERMS : (p) => (p.canControl || p.canChangeMedia || p.canKick ? p : ADMIN_DEFAULT));
+  };
 
   const handleSave = async () => {
     if (!isCurrentUserHost) return;
     setIsLoading(true);
-    const success = await updateParticipantRole(roomId, participant.participant_id, role, permissions);
+    const finalPerms = role === 'viewer' ? VIEWER_PERMS : permissions;
+    const success = await updateParticipantRole(roomId, participant.participant_id, role, finalPerms);
     setIsLoading(false);
-    if (success) {
-      toast.success('Permissions mises à jour');
-      onClose();
-    } else {
-      toast.error('Erreur lors de la mise à jour');
-    }
+    if (success) { toast.success('Permissions mises à jour'); onClose(); }
+    else toast.error('Erreur lors de la mise à jour');
   };
 
   const handleKick = async () => {
@@ -96,25 +85,19 @@ export default function PermissionsModal({
     const success = await kickParticipant(roomId, participant.participant_id);
     setIsLoading(false);
     setShowKickConfirm(false);
-    if (success) {
-      toast.success(`${participant.participant_name} a été expulsé`);
-      onClose();
-    } else {
-      toast.error("Erreur lors de l'expulsion");
-    }
+    if (success) { toast.success(`${participant.participant_name} a été expulsé`); onClose(); }
+    else toast.error("Erreur lors de l'expulsion");
   };
 
-  const togglePermission = (key: keyof ParticipantPermissions) => {
-    setPermissions((prev) => ({ ...prev, [key]: !prev[key] }));
-  };
+  const togglePermission = (key: keyof ParticipantPermissions) => setPermissions((prev) => ({ ...prev, [key]: !prev[key] }));
 
   return (
     <>
       <div className="wp-modal" role="dialog" aria-modal="true" onClick={onClose}>
         <div className="wp-sheet glass" onClick={(e) => e.stopPropagation()}>
-          <div className="mb-5 flex items-center justify-between gap-3">
+          <div className="mb-6 flex items-center justify-between gap-4">
             <div className="flex min-w-0 items-center gap-3">
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[rgba(210,174,109,0.14)]">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[rgba(210,174,109,0.14)]">
                 <Shield className="h-5 w-5 text-[#f0d28f]" />
               </span>
               <div className="min-w-0">
@@ -122,64 +105,37 @@ export default function PermissionsModal({
                 <span className="text-xs text-white/55">Gérer les permissions</span>
               </div>
             </div>
-            <button onClick={onClose} className="glass-icon !h-9 !w-9" aria-label="Fermer">
-              <X className="h-4 w-4" />
-            </button>
+            <button onClick={onClose} className="glass-icon !h-10 !w-10 shrink-0" aria-label="Fermer"><X className="h-4 w-4" /></button>
           </div>
 
-          <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-white/45">Rôle</p>
-          <div className="mb-5 grid grid-cols-2 gap-2">
-            <button onClick={() => setRole('admin')} className={`wp-role ${role === 'admin' ? 'on' : ''}`}>
-              <Crown className="h-4 w-4" /> Admin
-            </button>
-            <button onClick={() => setRole('viewer')} className={`wp-role ${role === 'viewer' ? 'on' : ''}`}>
-              <Eye className="h-4 w-4" /> Spectateur
-            </button>
+          <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-white/45">Rôle</p>
+          <div className="mb-6 grid grid-cols-2 gap-3">
+            <button onClick={() => chooseRole('admin')} className={`wp-role ${role === 'admin' ? 'on' : ''}`}><Crown className="h-4 w-4" /> Admin</button>
+            <button onClick={() => chooseRole('viewer')} className={`wp-role ${role === 'viewer' ? 'on' : ''}`}><Eye className="h-4 w-4" /> Spectateur</button>
           </div>
 
           {role === 'admin' && (
             <>
-              <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-white/45">Permissions</p>
-              <div className="mb-5 flex flex-col gap-2">
+              <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-white/45">Permissions</p>
+              <div className="mb-6 flex flex-col gap-3">
                 {PERMS.map(({ key, label }) => (
-                  <button
-                    key={key}
-                    onClick={() => togglePermission(key)}
-                    className={`wp-perm-row ${permissions[key] ? 'on' : ''}`}
-                    role="switch"
-                    aria-checked={!!permissions[key]}
-                  >
-                    <span>{label}</span>
-                    <span className="wp-switch" aria-hidden="true" />
+                  <button key={key} onClick={() => togglePermission(key)} className={`wp-perm-row ${permissions[key] ? 'on' : ''}`} role="switch" aria-checked={!!permissions[key]}>
+                    <span>{label}</span><span className="wp-switch" aria-hidden="true" />
                   </button>
                 ))}
               </div>
             </>
           )}
 
-          <div className="flex gap-2">
-            <button onClick={() => setShowKickConfirm(true)} disabled={isLoading} className="wp-danger flex-1">
-              <UserMinus className="h-4 w-4" /> Expulser
-            </button>
-            <button
-              onClick={handleSave}
-              disabled={isLoading}
-              className="glass-button-primary flex-1 justify-center disabled:opacity-50"
-            >
-              {isLoading ? 'Enregistrement…' : 'Enregistrer'}
-            </button>
+          <div className="wp-actions">
+            <button onClick={() => setShowKickConfirm(true)} disabled={isLoading} className="wp-danger"><UserMinus className="h-4 w-4" /> Expulser</button>
+            <button onClick={handleSave} disabled={isLoading} className="glass-button-primary justify-center disabled:opacity-50">{isLoading ? 'Enregistrement…' : 'Enregistrer'}</button>
           </div>
         </div>
       </div>
 
-      <ConfirmDialog
-        isOpen={showKickConfirm}
-        title="Expulser ce participant ?"
-        message={`${participant.participant_name} sera retiré de la salle.`}
-        confirmText="Expulser"
-        onConfirm={handleKick}
-        onCancel={() => setShowKickConfirm(false)}
-      />
+      <ConfirmDialog isOpen={showKickConfirm} title="Expulser ce participant ?" message={`${participant.participant_name} sera retiré de la salle.`}
+        confirmText="Expulser" onConfirm={handleKick} onCancel={() => setShowKickConfirm(false)} />
     </>
   );
 }
