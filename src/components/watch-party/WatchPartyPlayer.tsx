@@ -52,6 +52,17 @@ interface WatchPartyPlayerProps {
 
 function initials(name: string) { return (name || '?').trim().slice(0, 2).toUpperCase(); }
 
+/** Libellé court d'une version de source, aligné sur le menu natif (VF, VL, VO, AD). */
+function shortVersion(v: string): string {
+  const k = (v || '').toLowerCase();
+  if (/^(vf|fr|fra|fre|french|truefrench)$/.test(k)) return 'VF';
+  if (/^(vl|lv)$/.test(k)) return 'VL';
+  if (/vostfr/.test(k)) return 'VOSTFR';
+  if (/^(vo|ov|oc)$/.test(k) || /orig/.test(k)) return 'VO';
+  if (/ad|audiodesc/.test(k)) return 'AD';
+  return v || '';
+}
+
 /**
  * Bandeau discret qui réapparaît à CHAQUE tentative bloquée et s'efface en ~3 s.
  * `trigger` est un compteur monotone ; la clé relance l'animation CSS à chaque fois.
@@ -154,6 +165,17 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
   const canControlRef = useRef(canControl);
   useEffect(() => { canControlRef.current = canControl; }, [canControl]);
 
+  // Le menu Sources intégré du Player reçoit la liste de la salle : libellés et
+  // sélection harmonisés avec le menu wp-sources (côté PWA).
+  useEffect(() => {
+    if (!readyRef.current) return;
+    post({
+      netfly: 'sources',
+      current: sourceIndex,
+      list: sources.map((s) => ({ label: s.player, lang: s.version || undefined })),
+    });
+  }, [sources, sourceIndex, post]);
+
   const playerSrc = useMemo(() => {
     if (!tryUrl) return '';
     const q = new URLSearchParams({ embed: 'player', src: tryUrl, kind: isLive ? 'live' : 'movie', title: currentRoom.title || 'Watch Party', room: '1' });
@@ -186,11 +208,15 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
     const onMessage = (event: MessageEvent) => {
       if (!isPlayerMessage(event)) return;
       if (event.source && frameRef.current && event.source !== frameRef.current.contentWindow) return;
-      const data = event.data as { netfly: string; t?: number; user?: boolean; detail?: string };
+      const data = event.data as { netfly: string; t?: number; user?: boolean; detail?: string; i?: number };
       switch (data.netfly) {
         case 'mounted':
           readyRef.current = true;
           post({ netfly: 'lock', on: !canControl });
+          post({ netfly: 'sources', current: sourceIndex, list: sources.map((s) => ({ label: s.player, lang: s.version || undefined })) });
+          break;
+        case 'ui-ready':
+          post({ netfly: 'sources', current: sourceIndex, list: sources.map((s) => ({ label: s.player, lang: s.version || undefined })) });
           break;
         case 'ready':
           readyRef.current = true; setDead(false);
@@ -200,6 +226,9 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
             if (playbackState.is_playing) post({ netfly: 'play' });
           }
           if (!canControl) requestSync();
+          break;
+        case 'pick':
+          if (typeof data.i === 'number' && data.i !== sourceIndex) { setSourceIndex(data.i); readyRef.current = false; }
           break;
         case 'playing':
           readyRef.current = true; setDead(false);
@@ -228,7 +257,7 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [canControl, isLive, broadcastAction, syncPlayback, requestSync, playbackState.playback_time, playbackState.is_playing, post, failover]);
+  }, [canControl, isLive, broadcastAction, syncPlayback, requestSync, playbackState.playback_time, playbackState.is_playing, post, failover, sources, sourceIndex]);
 
   useEffect(() => { post({ netfly: 'lock', on: !canControl }); }, [canControl, post]);
 
@@ -308,7 +337,16 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
     </header>
 
     {membersPanel}
-    {showSources && sources.length > 1 && <div className="wp-sources">{sources.map((s, i) => <button key={`${s.url}-${i}`} onClick={() => { setSourceIndex(i); setShowSources(false); readyRef.current = false; }} className={`filter-button !py-1.5 !text-xs ${i === sourceIndex ? 'active' : ''}`}>{s.player}{s.version ? ` · ${s.version}` : ''}</button>)}</div>}
+    {showSources && sources.length > 1 && <div className="wp-sources" role="dialog" aria-label="Sources">
+      <h4>Sources <small>{sources.length}</small></h4>
+      {sources.map((s, i) => {
+        const v = shortVersion(s.version);
+        return <button key={`${s.url}-${i}`} onClick={() => { setSourceIndex(i); setShowSources(false); readyRef.current = false; }} className={`wp-src-it ${i === sourceIndex ? 'sel' : ''}`}>
+          <span>{s.player}{v ? <small>{v}</small> : null}</span>
+          <Check className="ck h-[18px] w-[18px]" strokeWidth={2.4} />
+        </button>;
+      })}
+    </div>}
 
     <div className={`wp-stack relative flex min-h-0 flex-1 chat-${mobileSize}`}>
       <main ref={stageRef} className="wp-stage relative min-w-0 flex-1 bg-black">
