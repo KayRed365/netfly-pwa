@@ -3,12 +3,14 @@ import { PLAYER_URL } from './player-bridge';
 /**
  * Sources extraites par le Netfly Player (via Onyx) : flux directement lisibles.
  *
- * 1. recherche du titre chez le Player (/api/catalog/search), groupe vod puis anime ;
- * 2. choix STRICT de l'entrée : titre proche (normalisé) ET année compatible.
- *    Aucune entrée par défaut : avant, « Soul Eater » prenait « Le Mangeur
- *    d'âmes » (2024) et n'essayait jamais AnimeSama ;
+ * 1. recherche du titre chez le Player (/api/catalog/search), groupes vod ET anime
+ *    interrogés EN PARALLÈLE puis fusionnés. Avant, le groupe anime n'était tenté
+ *    que si vod ne renvoyait rien : une série d'animation présente à la fois chez
+ *    Frembed et chez AnimeSama (ex. Gravity Falls) n'avait jamais les sources
+ *    AnimeSama ;
+ * 2. choix STRICT de l'entrée : titre proche (normalisé) ET année compatible ;
  * 3. extraction des flux (/api/catalog/sources) ;
- * 4. leurres écartés (Voe : vidéo de test), HLS puis MP4.
+ * 4. leurres écartés (Voe : vidéo de test), doublons retirés, HLS puis MP4.
  *
  * La clé d'API reste côté serveur du Player. En cas d'échec, renvoie [].
  */
@@ -19,6 +21,7 @@ export interface ExtractedSource {
   lang?: string;
   quality?: string;
   type: 'hls' | 'mp4';
+  provider?: string;
 }
 
 export interface ExtractQuery {
@@ -89,7 +92,6 @@ function pickEntry(entries: any[], p: ExtractQuery, group?: 'anime'): any | null
   // Année : rejet si les deux sont connues et ne collent pas (±1 an).
   const ok = byKind.filter((e) => !e?.year || Math.abs(Number(e.year) - p.year!) <= 1);
   if (!ok.length) return null;
-  // Préférer l'égalité exacte du titre normalisé.
   const exact = ok.find((e) => wanted.includes(normTitle(e?.title || e?.name || '')));
   return exact || ok[0];
 }
@@ -118,13 +120,13 @@ async function sourcesForGroup(p: ExtractQuery, group?: 'anime'): Promise<Extrac
   return list
     .filter((x) => x?.success !== false && x?.url && !DECOY.test(String(x.url)))
     .filter((x) => x.type === 'hls' || x.type === 'mp4')
-    .sort((a, b) => (a.type === 'hls' ? 0 : 1) - (b.type === 'hls' ? 0 : 1))
     .map((x) => ({
       url: String(x.url),
       hoster: String(x.hoster || x.name || 'Source'),
       lang: x.lang || x.version || undefined,
       quality: x.quality || undefined,
       type: x.type as 'hls' | 'mp4',
+      provider: x.provider || undefined,
     }));
 }
 
@@ -135,8 +137,14 @@ export async function extractedSources(p: ExtractQuery): Promise<ExtractedSource
   if (hit && Date.now() - hit.at < TTL) return hit.data;
 
   try {
-    let data = await sourcesForGroup(p);
-    if (!data.length) data = await sourcesForGroup(p, 'anime');
+    const [vod, anime] = await Promise.all([
+      sourcesForGroup(p).catch(() => [] as ExtractedSource[]),
+      sourcesForGroup(p, 'anime').catch(() => [] as ExtractedSource[]),
+    ]);
+    const seen = new Set<string>();
+    const data = [...vod, ...anime]
+      .filter((s) => (seen.has(s.url) ? false : (seen.add(s.url), true)))
+      .sort((a, b) => (a.type === 'hls' ? 0 : 1) - (b.type === 'hls' ? 0 : 1));
     CACHE.set(key, { at: Date.now(), data });
     return data;
   } catch {
