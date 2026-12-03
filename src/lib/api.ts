@@ -1,17 +1,11 @@
 import { fixObjectEncoding } from './encoding';
 import { security } from './security';
 
-// Configuration build-time (Vite). ATTENTION : toute variable VITE_* finit dans le JavaScript livré
-// au navigateur, elle n'est donc PAS secrète. Sprint 1 remplacera cet appel direct par un BFF
-// (backend-for-frontend) qui détiendra la clé côté serveur. En attendant, plus aucune valeur
-// n'est écrite en dur ici : sans configuration, l'application signale l'erreur au lieu d'utiliser
-// une clé connue de tous.
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
-const API_KEY = import.meta.env.VITE_API_KEY || '';
-
-if (!API_BASE_URL || !API_KEY) {
-  console.error('[netfly] VITE_API_BASE_URL ou VITE_API_KEY manquante au build : les appels API échoueront.');
-}
+// BFF : le navigateur appelle toujours NOTRE propre domaine sur `/api/*`.
+// Le serveur statique (server.mjs) ajoute l'en-tête X-API-Key avant de
+// relayer vers l'API upstream. Aucune clé n'est livrée au navigateur.
+// VITE_API_BASE_URL reste accepté pour les aperçus Netlify (sans clé).
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '');
 
 const CACHE_KEY = 'netfly_api_cache_v5';
 const CACHE_TTL = {
@@ -94,13 +88,8 @@ async function cachedFetch<T>(url: string, ttl: number): Promise<T> {
     return cached.data as T;
   }
 
-  if (!API_BASE_URL || !API_KEY) {
-    throw new Error('API non configurée (VITE_API_BASE_URL / VITE_API_KEY)');
-  }
-
-  const response = await fetch(url, {
-    headers: { 'X-API-Key': API_KEY },
-  });
+  // Pas d'en-tête X-API-Key ici : le BFF l'ajoute côté serveur.
+  const response = await fetch(url);
 
   if (!response.ok) {
     throw new Error(`API Error: ${response.status}`);

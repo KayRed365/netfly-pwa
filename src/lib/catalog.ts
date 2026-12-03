@@ -6,12 +6,15 @@
  * (`nf_…`), chiffrés et signés par le serveur. Une URL de fiche ressemble donc
  * à `/t/nf_Xb3k…` et ne révèle ni la provenance des métadonnées ni celle des
  * liens de lecture.
+ *
+ * BFF : les appels partent vers notre propre domaine, `/api/v2/...`. Le serveur
+ * (`server.mjs`) ajoute l'en-tête X-API-Key avant de relayer vers l'upstream.
+ * Aucune clé n'est exposée au navigateur.
  */
 
 import { fixObjectEncoding } from './encoding';
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
-const API_KEY = import.meta.env.VITE_API_KEY || '';
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '');
 
 export interface PosterSet {
   thumb?: string;
@@ -141,15 +144,12 @@ export function clearCatalogCache() {
 }
 
 async function get<T>(path: string, ttl: number): Promise<T> {
-  if (!API_BASE_URL || !API_KEY) {
-    throw new Error('API non configurée (VITE_API_BASE_URL / VITE_API_KEY)');
-  }
-
   const url = `${API_BASE_URL}${path}`;
   const hit = cache.get(url);
   if (hit && Date.now() - hit.timestamp < ttl) return hit.data as T;
 
-  const response = await fetch(url, { headers: { 'X-API-Key': API_KEY } });
+  // Pas d'en-tête X-API-Key ici : le BFF l'ajoute côté serveur.
+  const response = await fetch(url);
   if (!response.ok) {
     throw new Error(`API v2 ${response.status} sur ${path}`);
   }
@@ -216,11 +216,7 @@ export async function getSources(token: string) {
  * Jamais mis en cache : ces liens expirent et ne doivent pas rester sur disque.
  */
 export async function resolvePlayUrl(sourceToken: string) {
-  if (!API_BASE_URL || !API_KEY) throw new Error('API non configurée');
-  const response = await fetch(
-    `${API_BASE_URL}/v2/play/${encodeURIComponent(sourceToken)}`,
-    { headers: { 'X-API-Key': API_KEY } }
-  );
+  const response = await fetch(`${API_BASE_URL}/v2/play/${encodeURIComponent(sourceToken)}`);
   if (!response.ok) throw new Error(`Lecture indisponible (${response.status})`);
   return (await response.json()) as { url: string; provider: string };
 }
