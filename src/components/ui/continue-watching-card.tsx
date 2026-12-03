@@ -1,12 +1,14 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Play, X, Info } from 'lucide-react';
+import { Play, X, Info, Loader2 } from 'lucide-react';
 import { type WatchingItem } from '@/lib/api';
 
 interface ContinueWatchingCardProps {
   item: WatchingItem;
   onPlay: (item: WatchingItem) => void;
   onRemove?: (item: WatchingItem) => void;
+  /** Recherche des sources en cours pour cette carte. */
+  loading?: boolean;
 }
 
 function remaining(item: WatchingItem): string | null {
@@ -22,15 +24,13 @@ function remaining(item: WatchingItem): string | null {
  *
  * Trois actions : lecture (toute l'image), « Détails » (ouvre la fiche sans
  * relancer la lecture) et « Retirer » (enlève l'entrée de l'historique).
- * L'image n'est plus un <button> englobant : on ne peut pas imbriquer de boutons.
  */
-export default function ContinueWatchingCard({ item, onPlay, onRemove }: ContinueWatchingCardProps) {
+export default function ContinueWatchingCard({ item, onPlay, onRemove, loading }: ContinueWatchingCardProps) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const left = remaining(item);
   const meta = [item.episodeInfo, left].filter(Boolean).join(' · ') ||
     (item.type === 'series' ? 'Série' : 'Film');
-  // Les fiches canoniques (/t/…) et les anciennes routes commencent par « / ».
   const detailHref = item.url.startsWith('/') ? item.url : null;
 
   return (
@@ -51,11 +51,17 @@ export default function ContinueWatchingCard({ item, onPlay, onRemove }: Continu
         <button
           type="button"
           onClick={() => onPlay(item)}
-          className="media-card-overlay cw-play"
+          disabled={loading}
+          className={`media-card-overlay cw-play${loading ? ' !opacity-100' : ''}`}
           aria-label={`Reprendre ${item.title}`}
+          aria-busy={loading || undefined}
         >
           <span className="glass-icon !h-10 !w-10">
-            <Play className="h-4 w-4 translate-x-[1px] fill-current" />
+            {loading ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Play className="h-4 w-4 translate-x-[1px] fill-current" />
+            )}
           </span>
         </button>
 
