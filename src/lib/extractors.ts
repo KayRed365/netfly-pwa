@@ -12,8 +12,9 @@ import { PLAYER_URL } from './player-bridge';
  * Lecteurs hébergeurs (type « embed ») : avant, ils étaient TOUS jetés. Sur un anime
  * (ex. The Promised Neverland S1É1) il ne restait que les 2 flux Ansembed extraits côté
  * serveur ; si ces flux refusent le navigateur, la fiche n'avait plus aucune issue alors
- * que Voe et Uqload existaient. Ils sont maintenant gardés en repli quand `embeds: true`
- * (fiche titre, reprise). La Watch Party ne les demande pas : une iframe ne se synchronise pas.
+ * que Voe, Uqload et Vidmoly existaient chez AnimeSama. Ils sont maintenant conservés et
+ * placés APRÈS les flux directs : le Player les ouvre en iframe si les flux échouent.
+ * Passer `embeds: false` pour n'obtenir que des flux synchronisables (Watch Party).
  *
  * La clé d'API reste côté serveur du Player. En cas d'échec, renvoie [].
  */
@@ -35,7 +36,7 @@ export interface ExtractQuery {
   kind: 'movie' | 'series';
   season?: number;
   episode?: number;
-  /** Garder aussi les lecteurs hébergeurs (iframe) en repli. */
+  /** Garder les lecteurs hébergeurs (iframe) en repli. Défaut : true. */
   embeds?: boolean;
 }
 
@@ -51,8 +52,8 @@ function hosterName(raw: string, url: string): string {
   if (KNOWN.test(name)) return name;
   try {
     const u = new URL(url);
-    if (/^\/e\/[a-z0-9]{12}\/?$/i.test(u.pathname)) return 'Voe';
     if (/vidmoly/i.test(u.hostname)) return 'Vidmoly';
+    if (/^\/e\/[a-z0-9]{10,14}\/?$/i.test(u.pathname)) return 'Voe';
   } catch {
     /* ignore */
   }
@@ -116,6 +117,7 @@ function pickEntry(entries: any[], p: ExtractQuery, group?: 'anime'): any | null
 }
 
 async function sourcesForGroup(p: ExtractQuery, group?: 'anime'): Promise<ExtractedSource[]> {
+  const withEmbeds = p.embeds !== false;
   const queries = Array.from(new Set([p.title, p.originalTitle].filter(Boolean))) as string[];
   let pick: any = null;
   for (const q of queries) {
@@ -138,7 +140,7 @@ async function sourcesForGroup(p: ExtractQuery, group?: 'anime'): Promise<Extrac
 
   return list
     .filter((x) => x?.success !== false && x?.url && !DECOY.test(String(x.url)))
-    .filter((x) => x.type === 'hls' || x.type === 'mp4' || (p.embeds && x.type === 'embed'))
+    .filter((x) => x.type === 'hls' || x.type === 'mp4' || (withEmbeds && x.type === 'embed'))
     .map((x) => ({
       url: String(x.url),
       hoster: hosterName(x.hoster || x.name, String(x.url)),
