@@ -8,6 +8,7 @@ import {
 } from '@/lib/watch-party';
 import { toast } from 'sonner';
 import '@/styles/watch-party-room-v2.css';
+import '@/styles/watch-party-overlay.css';
 
 interface PermissionsModalProps {
   isOpen: boolean;
@@ -25,7 +26,7 @@ function ConfirmDialog({
   if (!isOpen) return null;
   return (
     <div className="wp-modal !z-[10000]" role="alertdialog" aria-modal="true" onClick={onCancel}>
-      <div className="wp-sheet glass text-center" onClick={(e) => e.stopPropagation()}>
+      <div className="wp-sheet wp-perm-sheet glass text-center" onClick={(e) => e.stopPropagation()}>
         <span className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-[rgba(229,35,31,0.14)]">
           <AlertTriangle className="h-7 w-7 text-[#ff6b68]" />
         </span>
@@ -65,7 +66,6 @@ export default function PermissionsModal({ isOpen, onClose, participant, roomId,
 
   const chooseRole = (next: 'admin' | 'viewer') => {
     setRole(next);
-    // Passer Admin donne des droits utiles par défaut ; Spectateur les retire tous.
     setPermissions(next === 'viewer' ? VIEWER_PERMS : (p) => (p.canControl || p.canChangeMedia || p.canKick ? p : ADMIN_DEFAULT));
   };
 
@@ -94,7 +94,8 @@ export default function PermissionsModal({ isOpen, onClose, participant, roomId,
   return (
     <>
       <div className="wp-modal" role="dialog" aria-modal="true" onClick={onClose}>
-        <div className="wp-sheet glass" onClick={(e) => e.stopPropagation()}>
+        {/* wp-perm-sheet ajoute padding 18px, gap boutons 10px, min-h 46px (watch-party-overlay.css) */}
+        <div className="wp-sheet wp-perm-sheet glass" onClick={(e) => e.stopPropagation()}>
           <div className="mb-6 flex items-center justify-between gap-4">
             <div className="flex min-w-0 items-center gap-3">
               <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[rgba(210,174,109,0.14)]">
@@ -109,7 +110,7 @@ export default function PermissionsModal({ isOpen, onClose, participant, roomId,
           </div>
 
           <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-white/45">Rôle</p>
-          <div className="mb-6 grid grid-cols-2 gap-3">
+          <div className="wp-perm-roles">
             <button onClick={() => chooseRole('admin')} className={`wp-role ${role === 'admin' ? 'on' : ''}`}><Crown className="h-4 w-4" /> Admin</button>
             <button onClick={() => chooseRole('viewer')} className={`wp-role ${role === 'viewer' ? 'on' : ''}`}><Eye className="h-4 w-4" /> Spectateur</button>
           </div>
@@ -117,7 +118,7 @@ export default function PermissionsModal({ isOpen, onClose, participant, roomId,
           {role === 'admin' && (
             <>
               <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-white/45">Permissions</p>
-              <div className="mb-6 flex flex-col gap-3">
+              <div className="mb-2 flex flex-col gap-2">
                 {PERMS.map(({ key, label }) => (
                   <button key={key} onClick={() => togglePermission(key)} className={`wp-perm-row ${permissions[key] ? 'on' : ''}`} role="switch" aria-checked={!!permissions[key]}>
                     <span>{label}</span><span className="wp-switch" aria-hidden="true" />

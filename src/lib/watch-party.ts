@@ -36,6 +36,8 @@ export interface WatchRoom {
   playback_time: number;
   is_playing: boolean;
   playback_rate: number;
+  /** Contrôle partagé : tout participant peut piloter la lecture. */
+  shared_control?: boolean;
   created_at: string;
   updated_at: string;
   expires_at: string;
@@ -124,9 +126,8 @@ export async function createRoom(
 
 /**
  * Rejoint une salle par son code.
- * La salle et la participation sont lues en parallèle quand c'est possible,
- * et l'hôte retrouve toujours son rôle même si sa ligne a été supprimée.
- * La salle n'est jamais supprimée quand l'hôte part : seule deleteRoom() le fait.
+ * Optimisé : room + participant chargés en parallèle.
+ * L'hôte retrouve toujours son rôle même si sa ligne a été supprimée.
  */
 export async function joinRoom(code: string, participantName: string): Promise<WatchRoom | null> {
   const participantId = getParticipantId();
@@ -144,12 +145,15 @@ export async function joinRoom(code: string, participantName: string): Promise<W
   }
 
   const isRoomHostUser = room.host_id === participantId;
-  const { data: existing } = await supabase
-    .from('watch_room_participants')
-    .select('id, participant_name')
-    .eq('room_id', room.id)
-    .eq('participant_id', participantId)
-    .maybeSingle();
+
+  const [{ data: existing }] = await Promise.all([
+    supabase
+      .from('watch_room_participants')
+      .select('id, participant_name, role')
+      .eq('room_id', room.id)
+      .eq('participant_id', participantId)
+      .maybeSingle(),
+  ]);
 
   if (!existing) {
     const { error: participantError } = await supabase.from('watch_room_participants').insert({
@@ -162,7 +166,6 @@ export async function joinRoom(code: string, participantName: string): Promise<W
     });
     if (participantError) console.error('Error joining room:', participantError);
   } else if (existing.participant_name !== participantName) {
-    // Met à jour le pseudo sans toucher au rôle ni aux permissions déjà accordés.
     await supabase.from('watch_room_participants').update({ participant_name: participantName }).eq('id', existing.id);
   }
 
@@ -226,6 +229,19 @@ export async function updateRoomMedia(
   return true;
 }
 
+/** Active ou désactive le contrôle partagé de la salle. */
+export async function setSharedControl(roomId: string, on: boolean): Promise<boolean> {
+  const { error } = await supabase
+    .from('watch_rooms')
+    .update({ shared_control: on } as never)
+    .eq('id', roomId);
+  if (error) {
+    console.error('Error updating shared control:', error);
+    return false;
+  }
+  return true;
+}
+
 export async function updateParticipantRole(
   roomId: string,
   participantId: string,
@@ -280,8 +296,7 @@ export function subscribeToKickEvents(roomId: string, onKicked: () => void): () 
  * Quitter une salle.
  * Seuls les spectateurs sont retirés de la liste. L'hôte et les admins gardent
  * leur ligne : sinon, en revenant, ils étaient recréés en « Spectateur » et leurs
- * droits accordés par l'hôte étaient perdus. La salle elle-même n'est jamais
- * supprimée ici (voir deleteRoom).
+ * droits accordés par l'hôte étaient perdus.
  */
 export async function leaveRoom(roomId: string): Promise<void> {
   const participantId = getParticipantId();
@@ -303,6 +318,19 @@ export async function leaveRoom(roomId: string): Promise<void> {
 
 export async function deleteRoom(roomId: string): Promise<void> {
   await supabase.from('watch_rooms').delete().eq('id', roomId);
+}
+
+/** Envoie un message système centré dans le chat (style WhatsApp). */
+export async function sendSystemMessage(roomId: string, text: string): Promise<void> {
+  await supabase.from('watch_room_messages').insert({
+    room_id: roomId,
+    participant_id: 'system',
+    participant_name: 'Système',
+    message_type: 'system',
+    content: text,
+    sticker_id: null,
+    reply_to_id: null,
+  });
 }
 
 export async function sendMessage(

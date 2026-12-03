@@ -113,6 +113,11 @@ async function requestJson(url: string, init: RequestInit = {}, timeoutMs = 1500
   }
 }
 
+/**
+ * Récupère un pack. Cache local d'abord (IndexedDB puis localStorage), réseau ensuite.
+ * Un échec réseau isolé est réessayé une fois : c'est ce qui provoquait le faux
+ * « Pack indisponible » alors que le pack existait bien côté API.
+ */
 export async function fetchPack(nameInput: string, timeoutMs = 15000, force = false): Promise<RemoteSticker[]> {
   const name = normaliseName(nameInput);
   if (!name) return [];
@@ -120,19 +125,29 @@ export async function fetchPack(nameInput: string, timeoutMs = 15000, force = fa
     const cached = await readCache(name);
     if (cached) return cached;
   }
-  try {
-    const data = await requestJson(`${BASE}/get/${encodeURIComponent(name)}`, {}, timeoutMs);
-    const items = parseFiles(data);
-    if (items.length) await writeCache(name, items);
-    return items;
-  } catch {
-    return [];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const data = await requestJson(`${BASE}/get/${encodeURIComponent(name)}`, {}, timeoutMs);
+      const items = parseFiles(data);
+      if (items.length) {
+        await writeCache(name, items);
+        return items;
+      }
+      return [];
+    } catch {
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 900));
+    }
   }
+  return [];
 }
 
 export async function downloadPack(nameInput: string): Promise<PackDownloadResult> {
   const name = normaliseName(nameInput);
   if (!name) throw new Error('Saisis un nom de pack Telegram valide.');
+
+  // Le pack est peut-être déjà prêt côté API : on évite un /download de 90 s pour rien.
+  const quick = await fetchPack(name, 12000, true);
+  if (quick.length) return { name, status: 'cached', items: quick };
 
   const data = await requestJson(`${BASE}/download`, {
     method: 'POST',
@@ -157,6 +172,25 @@ export async function listSavedPackNames(): Promise<string[]> {
   });
   db.close();
   return rows.filter((row) => row.items?.length).sort((a, b) => b.at - a.at).map((row) => row.name);
+}
+
+/**
+ * Vignette d'aperçu d'un pack : la première image non animée si possible
+ * (webp/png instantanés), sinon le premier sticker. Sert de libellé visuel
+ * aux onglets à la place du simple nom texte.
+ */
+export async function getPackPreview(nameInput: string): Promise<RemoteSticker | null> {
+  const items = await fetchPack(nameInput);
+  if (!items.length) return null;
+  return items.find((i) => !i.lottie && !i.video) || items[0];
+}
+
+/** Précharge les vignettes de plusieurs packs en parallèle (cache compris). */
+export async function prefetchPreviews(names: string[]): Promise<Record<string, RemoteSticker | null>> {
+  const entries = await Promise.all(
+    names.map(async (n) => [n, await getPackPreview(n)] as const)
+  );
+  return Object.fromEntries(entries);
 }
 
 export const TELEGRAM_PACKS: { id: string; label: string }[] = [

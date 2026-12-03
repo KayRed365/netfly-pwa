@@ -1,0 +1,196 @@
+/* ==========================================================================
+   Watch Party — chat en surimpression sur le lecteur (mode « Twitch »)
+   + messages système centrés + aération de la modale des permissions.
+   ========================================================================== */
+
+/* -------------------- Chat overlay au-dessus de la vidéo ------------------ */
+/* Activé par le bouton à côté de DISCUSSION. Fonctionne aussi en plein écran :
+   l'overlay est un enfant de .wp-stage, donc il suit l'élément passé en fullscreen. */
+.wp-overlay-chat {
+  position: absolute;
+  left: 12px;
+  bottom: 76px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 4px;
+  width: min(360px, 52%);
+  max-height: 46%;
+  overflow: hidden;
+  pointer-events: none;
+  mask-image: linear-gradient(to bottom, transparent, #000 18%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 18%);
+}
+
+.wp-overlay-chat li {
+  list-style: none;
+  font-size: 13.5px;
+  line-height: 1.35;
+  color: #fff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9), 0 0 10px rgba(0, 0, 0, 0.6);
+  word-break: break-word;
+  animation: wp-ov-in 0.22s cubic-bezier(0.22, 0.9, 0.25, 1) both;
+}
+.wp-overlay-chat li b {
+  font-weight: 700;
+  color: #f0d28f;
+}
+.wp-overlay-chat li.sys {
+  font-size: 12px;
+  font-style: italic;
+  color: rgba(255, 255, 255, 0.7);
+}
+.wp-overlay-chat li.gone {
+  animation: wp-ov-out 0.5s ease forwards;
+}
+
+@keyframes wp-ov-in {
+  from { opacity: 0; transform: translateX(-8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes wp-ov-out {
+  to { opacity: 0; transform: translateY(-4px); }
+}
+
+/* Bouton d'activation, posé à côté de DISCUSSION. */
+.wp-ov-toggle[aria-pressed='true'] {
+  color: #f0d28f;
+  background: rgba(210, 174, 109, 0.16);
+  border-color: rgba(210, 174, 109, 0.5);
+}
+
+@media (max-width: 767px) {
+  .wp-overlay-chat {
+    left: 8px;
+    bottom: 60px;
+    width: min(260px, 72%);
+    max-height: 40%;
+  }
+  .wp-overlay-chat li { font-size: 12.5px; }
+}
+
+/* ----------------------- Messages système centrés ------------------------ */
+/* Style messagerie : une pastille centrée, discrète, jamais une bulle d'auteur. */
+.wp-system {
+  align-self: center !important;
+  max-width: 86%;
+  margin: 8px auto !important;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-style: normal !important;
+  font-weight: 500;
+  text-align: center;
+  color: rgba(255, 255, 255, 0.62) !important;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+/* ------------------- Aération de « Gérer les permissions » --------------- */
+.wp-perm-sheet {
+  padding: 18px !important;
+}
+.wp-perm-sheet .wp-perm-roles {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin: 14px 0;
+}
+.wp-perm-sheet .wp-perm-roles button,
+.wp-perm-sheet .wp-actions button {
+  min-height: 46px;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 14px;
+}
+.wp-perm-sheet .wp-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 18px;
+}
+.wp-perm-sheet .wp-perm-kick {
+  margin-top: 12px;
+  min-height: 46px;
+  width: 100%;
+  gap: 8px;
+}
+.wp-perm-sheet .wp-perm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  margin-bottom: 8px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+/* ---------------- Bouton discret « Forcer la synchro » -------------------- */
+.wp-resync {
+  position: absolute;
+  right: 12px;
+  bottom: 76px;
+  z-index: 35;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.82);
+  background: rgba(10, 10, 10, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  opacity: 0.45;
+  transition: opacity 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+}
+.wp-resync:hover,
+.wp-resync:focus-visible {
+  opacity: 1;
+  color: #f0d28f;
+  border-color: rgba(210, 174, 109, 0.5);
+}
+@media (max-width: 767px) {
+  .wp-resync { bottom: 60px; right: 8px; height: 30px; padding: 0 10px; }
+}
+
+/* ------------------ Bandeau discret, disparaît en ~3 s ------------------- */
+.wp-fadehint {
+  position: absolute;
+  left: 50%;
+  top: 14px;
+  z-index: 45;
+  transform: translateX(-50%);
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: rgba(255, 255, 255, 0.9);
+  background: rgba(10, 10, 10, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  pointer-events: none;
+  animation: wp-hint 3s ease forwards;
+}
+@keyframes wp-hint {
+  0% { opacity: 0; transform: translate(-50%, -8px); }
+  10% { opacity: 1; transform: translate(-50%, 0); }
+  80% { opacity: 1; transform: translate(-50%, 0); }
+  100% { opacity: 0; transform: translate(-50%, -6px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wp-overlay-chat li,
+  .wp-fadehint { animation: none; }
+}
