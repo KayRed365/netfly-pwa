@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { LiveReaction } from '@/lib/watch-party';
 import { stickerUrl } from './stickers';
 import { LIVE_EMOJIS } from './EmojiReactionPicker';
@@ -30,16 +30,15 @@ const MAX_ON_SCREEN = 24;
  * Réactions qui remontent au-dessus de la vidéo.
  *
  * L'ancienne version lançait deux setInterval (500 ms et 10 s) qui appelaient
- * setState en cascade : chaque tick reconstruisait la liste et re-rendait tout
- * l'overlay, même sans emoji à l'écran, d'où le lag quand la section emojis
- * était ouverte. Ici, une seule boucle requestAnimationFrame tourne uniquement
- * tant qu'il reste quelque chose à afficher, et l'animation est entièrement en
- * transform/opacity (composée par le GPU, aucun recalcul de mise en page).
+ * setState en permanence, même sans emoji à l'écran : l'overlay se re-rendait
+ * en boucle, d'où le lag quand la section emojis était ouverte. Ici :
+ * - aucun timer quand rien n'est affiché ;
+ * - un seul setTimeout, calé sur la prochaine expiration ;
+ * - l'animation est 100 % CSS en transform/opacity (composée par le GPU).
  */
 export default function LiveEmojiOverlay({ reactions }: LiveEmojiOverlayProps) {
   const [items, setItems] = useState<FloatingEmoji[]>([]);
   const seen = useRef<Set<string>>(new Set());
-  const raf = useRef<number | null>(null);
 
   // Ajoute uniquement les réactions jamais vues.
   useEffect(() => {
@@ -62,44 +61,40 @@ export default function LiveEmojiOverlay({ reactions }: LiveEmojiOverlayProps) {
     setItems((prev) => [...prev, ...add].slice(-MAX_ON_SCREEN));
   }, [reactions]);
 
-  // Une seule boucle, active seulement quand il y a des emojis vivants.
+  // Purge : un seul timer, déclenché à l'expiration du plus ancien emoji.
   useEffect(() => {
     if (!items.length) return;
-    const tick = () => {
+    const oldest = Math.min(...items.map((e) => e.startTime));
+    const wait = Math.max(0, oldest + LIFE_MS - Date.now()) + 16;
+    const t = setTimeout(() => {
       const now = Date.now();
-      setItems((prev) => {
-        const alive = prev.filter((e) => now - e.startTime < LIFE_MS);
-        return alive.length === prev.length ? prev : alive;
-      });
-      raf.current = requestAnimationFrame(tick);
-    };
-    raf.current = requestAnimationFrame(tick);
-    return () => {
-      if (raf.current !== null) cancelAnimationFrame(raf.current);
-      raf.current = null;
-    };
-  }, [items.length]);
+      setItems((prev) => prev.filter((e) => now - e.startTime < LIFE_MS));
+    }, wait);
+    return () => clearTimeout(t);
+  }, [items]);
 
   if (!items.length) return null;
 
   return (
     <div className="wp-emoji-overlay" aria-hidden="true">
-      {items.map((e) => (
-        <img
-          key={e.id}
-          src={stickerUrl(e.code)}
-          alt=""
-          decoding="async"
-          width={44}
-          height={44}
-          style={{
-            left: `${e.x}%`,
-            // @ts-expect-error variables CSS custom
-            '--drift': `${e.drift}px`,
-            '--s': e.scale,
-          }}
-        />
-      ))}
+      {items.map((e) => {
+        const style = {
+          left: `${e.x}%`,
+          '--drift': `${e.drift}px`,
+          '--s': e.scale,
+        } as CSSProperties;
+        return (
+          <img
+            key={e.id}
+            src={stickerUrl(e.code)}
+            alt=""
+            decoding="async"
+            width={44}
+            height={44}
+            style={style}
+          />
+        );
+      })}
     </div>
   );
 }
