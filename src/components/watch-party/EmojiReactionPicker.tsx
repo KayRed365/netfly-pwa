@@ -1,64 +1,72 @@
+import { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
+import { stickerUrl } from './stickers';
 
 interface EmojiReactionPickerProps {
   onSelect: (emojiId: string) => void;
   onClose: () => void;
 }
 
-// Live emoji reactions that float over the video
-const LIVE_EMOJIS = [
-  { id: 'heart', emoji: '❤️', label: 'Heart' },
-  { id: 'fire', emoji: '🔥', label: 'Fire' },
-  { id: 'laugh', emoji: '😂', label: 'Laugh' },
-  { id: 'wow', emoji: '😮', label: 'Wow' },
-  { id: 'clap', emoji: '👏', label: 'Clap' },
-  { id: 'thumbsup', emoji: '👍', label: 'Like' },
-  { id: 'sad', emoji: '😢', label: 'Sad' },
-  { id: 'angry', emoji: '😡', label: 'Angry' },
-  { id: 'love', emoji: '😍', label: 'Love' },
-  { id: 'skull', emoji: '💀', label: 'Dead' },
-  { id: 'hundred', emoji: '💯', label: '100' },
-  { id: 'eyes', emoji: '👀', label: 'Eyes' },
+/**
+ * Réactions live qui flottent au-dessus de la vidéo.
+ * `code` est le point de code Noto : la vignette du sélecteur est l'emoji
+ * ANIMÉ Noto (même rendu que ce qui s'affichera sur la vidéo), pas l'emoji
+ * système plat qui variait d'un appareil à l'autre.
+ */
+export const LIVE_EMOJIS = [
+  { id: 'heart', code: '2764_fe0f', label: 'Cœur' },
+  { id: 'fire', code: '1f525', label: 'Feu' },
+  { id: 'laugh', code: '1f602', label: 'Rire' },
+  { id: 'wow', code: '1f62e', label: 'Wow' },
+  { id: 'clap', code: '1f44f', label: 'Bravo' },
+  { id: 'thumbsup', code: '1f44d', label: "J'aime" },
+  { id: 'sad', code: '1f622', label: 'Triste' },
+  { id: 'angry', code: '1f621', label: 'En colère' },
+  { id: 'love', code: '1f60d', label: 'Adore' },
+  { id: 'skull', code: '1f480', label: 'Mort de rire' },
+  { id: 'hundred', code: '1f4af', label: '100' },
+  { id: 'eyes', code: '1f440', label: 'Yeux' },
 ];
 
 export default function EmojiReactionPicker({ onSelect, onClose }: EmojiReactionPickerProps) {
+  const ref = useRef<HTMLDivElement>(null);
+
+  // Echap ferme, clic en dehors ferme.
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const down = (e: PointerEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
+    };
+    window.addEventListener('keydown', key);
+    // délai 0 pour ne pas intercepter le clic qui vient d'ouvrir le tray
+    const t = setTimeout(() => window.addEventListener('pointerdown', down), 0);
+    return () => {
+      window.removeEventListener('keydown', key);
+      window.removeEventListener('pointerdown', down);
+      clearTimeout(t);
+    };
+  }, [onClose]);
+
   return (
-    <div 
-      className="absolute bottom-16 left-0 right-0 mx-3 rounded-xl overflow-hidden animate-scale-in z-[9999]"
-      style={{
-        background: 'rgba(28,28,30,0.95)',
-        backdropFilter: 'blur(20px)',
-        border: '1px solid rgba(255,255,255,0.1)',
-        pointerEvents: 'auto',
-      }}
-      onClick={(e) => e.stopPropagation()}
-    >
-      {/* Header */}
-      <div className="flex items-center justify-between px-3 py-2 border-b border-white/10">
-        <span className="text-sm font-medium">Réaction Live</span>
-        <button 
-          onClick={onClose}
-          className="p-1 rounded-full hover:bg-glass-hover transition-colors"
-        >
-          <X className="h-4 w-4" />
+    <div ref={ref} className="wp-tray wp-tray-emoji" onClick={(e) => e.stopPropagation()}>
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-[13px] font-medium text-white/90">Réaction live</span>
+        <button onClick={onClose} className="wp-tool !h-7 !w-7" aria-label="Fermer">
+          <X className="h-3.5 w-3.5" />
         </button>
       </div>
-
-      {/* Info */}
-      <div className="px-3 py-2 text-[10px] text-muted-foreground">
-        Ces emojis s'affichent sur la vidéo pour tous les participants !
-      </div>
-
-      {/* Emojis Grid */}
-      <div className="grid grid-cols-6 gap-2 p-3">
-        {LIVE_EMOJIS.map((emoji) => (
-          <button
-            key={emoji.id}
-            onClick={() => onSelect(emoji.id)}
-            className="flex items-center justify-center p-2 rounded-lg hover:bg-glass-hover transition-all hover:scale-125 active:scale-90"
-            title={emoji.label}
-          >
-            <span className="text-2xl">{emoji.emoji}</span>
+      <p className="mb-2 text-[11px] text-white/45">Visible par tous sur la vidéo.</p>
+      <div className="wp-emoji-grid">
+        {LIVE_EMOJIS.map((e) => (
+          <button key={e.id} onClick={() => onSelect(e.id)} title={e.label} aria-label={e.label}>
+            <img
+              src={stickerUrl(e.code)}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              width={36}
+              height={36}
+            />
           </button>
         ))}
       </div>
