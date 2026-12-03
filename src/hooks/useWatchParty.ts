@@ -18,12 +18,25 @@ interface UseWatchPartyOptions {
 }
 
 interface BroadcastPayload {
-  type: 'play' | 'pause' | 'seek';
+  type: 'play' | 'pause' | 'seek' | 'request_sync' | 'state';
   time: number;
+  playing?: boolean;
   senderId: string;
   timestamp: number;
 }
 
+const SYNC_THRESHOLD = 2;
+const DB_WRITE_MS = 2500;
+
+/**
+ * Synchro Watch Party.
+ * - Le droit de contrôler vient du rôle réel (hôte ou admin avec canControl),
+ *   pas seulement de room.host_id : un admin peut donc piloter la lecture.
+ * - Les participants sans contrôle appliquent les actions reçues ; ceux qui
+ *   contrôlent ignorent les échos pour éviter les boucles.
+ * - Les écritures en base sont limitées (2,5 s) : le broadcast reste la voie rapide.
+ * - requestSync() demande l'état courant à un contrôleur (bouton « Forcer la synchro »).
+ */
 export function useWatchParty({ room, onSync, onRoomUpdate }: UseWatchPartyOptions) {
   const [participants, setParticipants] = useState<RoomParticipant[]>([]);
   const [playbackState, setPlaybackState] = useState<PlaybackState>({
@@ -32,150 +45,117 @@ export function useWatchParty({ room, onSync, onRoomUpdate }: UseWatchPartyOptio
     playback_rate: Number(room.playback_rate) || 1,
   });
   const [isConnected, setIsConnected] = useState(false);
-  const lastSyncRef = useRef<number>(0);
-  const isHostUser = isHost(room);
   const participantId = getParticipantId();
-  const broadcastChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
+  const isHostUser = isHost(room);
+  const me = participants.find((p) => p.participant_id === participantId);
+  const canControl = isHostUser || me?.role === 'host' || !!(me?.role === 'admin' && me.permissions?.canControl);
 
-  // Sync threshold - only sync if difference is more than 2 seconds
-  const SYNC_THRESHOLD = 2;
+  const lastSyncRef = useRef(0);
+  const lastDbWriteRef = useRef(0);
+  const stateRef = useRef(playbackState);
+  const canControlRef = useRef(canControl);
+  const onSyncRef = useRef(onSync);
+  const onRoomUpdateRef = useRef(onRoomUpdate);
+  const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
 
-  // Setup broadcast channel for instant sync
-  useEffect(() => {
-    const broadcastChannel = supabase.channel(`broadcast-${room.id}`, {
-      config: {
-        broadcast: { self: false }, // Don't receive own broadcasts
-      },
+  useEffect(() => { stateRef.current = playbackState; }, [playbackState]);
+  useEffect(() => { canControlRef.current = canControl; }, [canControl]);
+  useEffect(() => { onSyncRef.current = onSync; }, [onSync]);
+  useEffect(() => { onRoomUpdateRef.current = onRoomUpdate; }, [onRoomUpdate]);
+
+  const send = useCallback((payload: Omit<BroadcastPayload, 'senderId' | 'timestamp'>) => {
+    channelRef.current?.send({
+      type: 'broadcast',
+      event: 'sync_action',
+      payload: { ...payload, senderId: participantId, timestamp: Date.now() },
     });
-
-    broadcastChannel
-      .on('broadcast', { event: 'sync_action' }, ({ payload }) => {
-        const data = payload as BroadcastPayload;
-        
-        // Ignore if we're the sender
-        if (data.senderId === participantId) return;
-        
-        // If not host, sync playback
-        if (!isHostUser) {
-          const timeDiff = Math.abs(data.time - lastSyncRef.current);
-          if (timeDiff > SYNC_THRESHOLD || data.type !== 'seek') {
-            onSync?.(data.time, data.type);
-            lastSyncRef.current = data.time;
-          }
-          
-          // Update local state
-          setPlaybackState(prev => ({
-            ...prev,
-            is_playing: data.type === 'play' ? true : data.type === 'pause' ? false : prev.is_playing,
-            playback_time: data.time,
-          }));
-        }
-      })
-      .subscribe((status) => {
-        if (status === 'SUBSCRIBED') {
-          console.log('Broadcast channel subscribed');
-        }
-      });
-
-    broadcastChannelRef.current = broadcastChannel;
-
-    return () => {
-      supabase.removeChannel(broadcastChannel);
-    };
-  }, [room.id, isHostUser, participantId, onSync]);
-
-  // Broadcast action (for host/admin)
-  const broadcastAction = useCallback(
-    (type: 'play' | 'pause' | 'seek', time: number) => {
-      if (!broadcastChannelRef.current) return;
-      
-      const payload: BroadcastPayload = {
-        type,
-        time,
-        senderId: participantId,
-        timestamp: Date.now(),
-      };
-      
-      broadcastChannelRef.current.send({
-        type: 'broadcast',
-        event: 'sync_action',
-        payload,
-      });
-    },
-    [participantId]
-  );
+  }, [participantId]);
 
   useEffect(() => {
-    // Load initial participants
-    getRoomParticipants(room.id).then(setParticipants);
+    const ch = supabase.channel(`broadcast-${room.id}`, { config: { broadcast: { self: false } } });
+    ch.on('broadcast', { event: 'sync_action' }, ({ payload }) => {
+      const data = payload as BroadcastPayload;
+      if (data.senderId === participantId) return;
 
-    // Subscribe to realtime changes (DB)
+      if (data.type === 'request_sync') {
+        if (canControlRef.current) {
+          const s = stateRef.current;
+          send({ type: 'state', time: s.playback_time, playing: s.is_playing });
+        }
+        return;
+      }
+      if (canControlRef.current && data.type !== 'state') return;
+
+      // Compense la latence réseau quand la lecture tourne.
+      const latency = Math.max(0, Math.min(3, (Date.now() - data.timestamp) / 1000));
+      const playing = data.type === 'play' ? true : data.type === 'pause' ? false : data.playing ?? stateRef.current.is_playing;
+      const t = data.time + (playing ? latency : 0);
+      const action = data.type === 'state' ? (playing ? 'play' : 'pause') : data.type;
+
+      if (data.type !== 'seek' || Math.abs(t - lastSyncRef.current) > SYNC_THRESHOLD) {
+        onSyncRef.current?.(t, action);
+        lastSyncRef.current = t;
+      }
+      setPlaybackState((prev) => ({ ...prev, is_playing: playing, playback_time: t }));
+    }).subscribe((status) => {
+      if (status === 'SUBSCRIBED' && !canControlRef.current) send({ type: 'request_sync', time: 0 });
+    });
+    channelRef.current = ch;
+    return () => { supabase.removeChannel(ch); channelRef.current = null; };
+  }, [room.id, participantId, send]);
+
+  useEffect(() => {
+    getRoomParticipants(room.id).then(setParticipants);
     const unsubscribe = subscribeToRoom(
       room.id,
-      (newState) => {
-        setPlaybackState(newState);
-        
-        // If not host, sync playback from DB updates too
-        if (!isHostUser) {
-          const timeDiff = Math.abs(newState.playback_time - lastSyncRef.current);
-          if (timeDiff > SYNC_THRESHOLD && onSync) {
-            onSync(newState.playback_time);
-            lastSyncRef.current = newState.playback_time;
-          }
+      (next) => {
+        setPlaybackState(next);
+        if (!canControlRef.current && Math.abs(next.playback_time - lastSyncRef.current) > SYNC_THRESHOLD * 2) {
+          onSyncRef.current?.(next.playback_time, next.is_playing ? 'play' : 'pause');
+          lastSyncRef.current = next.playback_time;
         }
       },
       setParticipants,
-      onRoomUpdate
+      (r) => onRoomUpdateRef.current?.(r)
     );
-
     setIsConnected(true);
+    return () => { unsubscribe(); setIsConnected(false); };
+  }, [room.id]);
 
-    return () => {
-      unsubscribe();
-      setIsConnected(false);
-    };
-  }, [room.id, isHostUser, onSync, onRoomUpdate]);
+  const broadcastAction = useCallback((type: 'play' | 'pause' | 'seek', time: number) => {
+    if (!canControlRef.current) return;
+    send({ type, time, playing: type === 'play' ? true : type === 'pause' ? false : stateRef.current.is_playing });
+  }, [send]);
 
-  // Host: update playback state
-  const syncPlayback = useCallback(
-    async (state: Partial<PlaybackState>) => {
-      if (!isHostUser) return;
+  const syncPlayback = useCallback(async (state: Partial<PlaybackState>, force = false) => {
+    if (!canControlRef.current) return;
+    const next = { ...stateRef.current, ...state };
+    stateRef.current = next;
+    setPlaybackState(next);
+    const now = Date.now();
+    const important = force || state.is_playing !== undefined;
+    if (!important && now - lastDbWriteRef.current < DB_WRITE_MS) return;
+    lastDbWriteRef.current = now;
+    await updatePlaybackState(room.id, next);
+  }, [room.id]);
 
-      const newState = { ...playbackState, ...state };
-      setPlaybackState(newState);
-      await updatePlaybackState(room.id, newState);
-    },
-    [isHostUser, playbackState, room.id]
-  );
+  const requestSync = useCallback(() => {
+    send({ type: 'request_sync', time: 0 });
+    const s = stateRef.current;
+    onSyncRef.current?.(s.playback_time, s.is_playing ? 'play' : 'pause');
+  }, [send]);
 
-  // Host actions
-  const play = useCallback(() => {
-    syncPlayback({ is_playing: true });
-  }, [syncPlayback]);
-
-  const pause = useCallback(() => {
-    syncPlayback({ is_playing: false });
-  }, [syncPlayback]);
-
-  const seek = useCallback(
-    (time: number) => {
-      syncPlayback({ playback_time: time });
-    },
-    [syncPlayback]
-  );
-
-  const setPlaybackRate = useCallback(
-    (rate: number) => {
-      syncPlayback({ playback_rate: rate });
-    },
-    [syncPlayback]
-  );
+  const play = useCallback(() => syncPlayback({ is_playing: true }, true), [syncPlayback]);
+  const pause = useCallback(() => syncPlayback({ is_playing: false }, true), [syncPlayback]);
+  const seek = useCallback((time: number) => syncPlayback({ playback_time: time }, true), [syncPlayback]);
+  const setPlaybackRate = useCallback((rate: number) => syncPlayback({ playback_rate: rate }, true), [syncPlayback]);
 
   return {
     participants,
     playbackState,
     isConnected,
     isHost: isHostUser,
+    canControl,
     participantId,
     play,
     pause,
@@ -183,5 +163,6 @@ export function useWatchParty({ room, onSync, onRoomUpdate }: UseWatchPartyOptio
     setPlaybackRate,
     syncPlayback,
     broadcastAction,
+    requestSync,
   };
 }

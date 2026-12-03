@@ -1,88 +1,164 @@
-/**
- * Client de l'API stickers Telegram (telegram-sticker-api.onrender.com).
- *
- * /get/<pack> renvoie {files:[{url, extension, is_video, is_animated}]} servis
- * depuis Cloudinary. Attention : /packs et /stats ne lisent que le cache
- * mémoire du service (vide après chaque redémarrage) ; un "0 pack" n'empêche
- * donc pas /get/<pack> de répondre.
- *
- * Extensions : webp (statique), webm (vidéo), tgs (Lottie gzippé, rendu par
- * TgsSticker via lottie-web + pako chargés à la demande).
- * Cache localStorage 24 h + timeout ; les packs Noto restent en secours.
- */
-
 const BASE = 'https://telegram-sticker-api.onrender.com';
-const TTL_MS = 24 * 60 * 60 * 1000;
-const CACHE_PREFIX = 'netfly_tg_pack_v2_';
+const TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const DB_NAME = 'netfly-stickers';
+const DB_VERSION = 1;
+const STORE = 'packs';
+const CACHE_PREFIX = 'netfly_tg_pack_v3_';
 
 export interface RemoteSticker {
-  /** URL Cloudinary directe du sticker. */
   url: string;
-  /** Extension en minuscules (webp | webm | tgs | png | gif). */
   ext: string;
-  /** true pour un webm (rendu via <video>). */
   video: boolean;
-  /** true pour un tgs (rendu Lottie). */
   lottie: boolean;
+}
+
+interface CachedPack {
+  name: string;
+  at: number;
+  items: RemoteSticker[];
+}
+
+export interface PackDownloadResult {
+  name: string;
+  status: 'cached' | 'downloaded';
+  items: RemoteSticker[];
 }
 
 const RENDERABLE = new Set(['webp', 'png', 'gif', 'webm', 'jpg', 'jpeg', 'tgs']);
 
-function readCache(name: string): RemoteSticker[] | null {
+function normaliseName(input: string): string {
+  const value = input.trim();
+  const match = value.match(/(?:t\.me|telegram\.me)\/addstickers\/([^/?#]+)/i);
+  return decodeURIComponent(match?.[1] || value).replace(/[^a-zA-Z0-9_]/g, '');
+}
+
+function parseFiles(data: unknown): RemoteSticker[] {
+  const files = Array.isArray((data as { files?: unknown[] })?.files)
+    ? (data as { files: unknown[] }).files
+    : [];
+  return files
+    .map((raw) => {
+      const file = raw as { url?: string; extension?: string; is_video?: boolean };
+      const ext = String(file.extension || file.url?.split('.').pop()?.split('?')[0] || '').toLowerCase();
+      return {
+        url: String(file.url || ''),
+        ext,
+        video: ext === 'webm' || !!file.is_video,
+        lottie: ext === 'tgs',
+      };
+    })
+    .filter((item) => item.url && RENDERABLE.has(item.ext));
+}
+
+function openDb(): Promise<IDBDatabase | null> {
+  if (!('indexedDB' in window)) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE, { keyPath: 'name' });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => resolve(null);
+  });
+}
+
+async function readCache(name: string): Promise<RemoteSticker[] | null> {
+  const db = await openDb();
+  if (db) {
+    const row = await new Promise<CachedPack | null>((resolve) => {
+      const req = db.transaction(STORE, 'readonly').objectStore(STORE).get(name);
+      req.onsuccess = () => resolve((req.result as CachedPack) || null);
+      req.onerror = () => resolve(null);
+    });
+    db.close();
+    if (row?.items?.length && Date.now() - row.at <= TTL_MS) return row.items;
+  }
+
   try {
     const raw = localStorage.getItem(CACHE_PREFIX + name);
     if (!raw) return null;
-    const { at, items } = JSON.parse(raw) as { at: number; items: RemoteSticker[] };
-    if (!Array.isArray(items) || Date.now() - at > TTL_MS) return null;
-    return items;
+    const row = JSON.parse(raw) as CachedPack;
+    return row.items?.length && Date.now() - row.at <= TTL_MS ? row.items : null;
   } catch {
     return null;
   }
 }
 
-function writeCache(name: string, items: RemoteSticker[]): void {
+async function writeCache(name: string, items: RemoteSticker[]): Promise<void> {
+  const row: CachedPack = { name, at: Date.now(), items };
+  const db = await openDb();
+  if (db) {
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE, 'readwrite');
+      tx.objectStore(STORE).put(row);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    });
+    db.close();
+  }
+  try { localStorage.setItem(CACHE_PREFIX + name, JSON.stringify(row)); } catch { /* IndexedDB reste prioritaire */ }
+}
+
+async function requestJson(url: string, init: RequestInit = {}, timeoutMs = 15000): Promise<unknown> {
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    localStorage.setItem(CACHE_PREFIX + name, JSON.stringify({ at: Date.now(), items }));
-  } catch {
-    /* quota plein : le cache n'est qu'une optimisation */
+    const res = await fetch(url, { ...init, signal: ctrl.signal });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(String((data as { message?: string; error?: string }).message || (data as { error?: string }).error || `HTTP ${res.status}`));
+    return data;
+  } finally {
+    window.clearTimeout(timer);
   }
 }
 
-/**
- * Récupère les stickers d'un pack Telegram. Ne lève jamais : renvoie [] si le
- * pack est introuvable, vide ou si le service ne répond pas à temps.
- */
-export async function fetchPack(name: string, timeoutMs = 12000): Promise<RemoteSticker[]> {
-  const cached = readCache(name);
-  if (cached) return cached;
-
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+export async function fetchPack(nameInput: string, timeoutMs = 15000, force = false): Promise<RemoteSticker[]> {
+  const name = normaliseName(nameInput);
+  if (!name) return [];
+  if (!force) {
+    const cached = await readCache(name);
+    if (cached) return cached;
+  }
   try {
-    const res = await fetch(`${BASE}/get/${encodeURIComponent(name)}`, { signal: ctrl.signal });
-    if (!res.ok) return [];
-    const data = await res.json();
-    const files: unknown[] = Array.isArray(data?.files) ? data.files : [];
-    const items: RemoteSticker[] = files
-      .map((f) => {
-        const file = f as { url?: string; extension?: string; is_video?: boolean };
-        const ext = String(file.extension || '').toLowerCase();
-        return { url: String(file.url || ''), ext, video: ext === 'webm' || !!file.is_video, lottie: ext === 'tgs' };
-      })
-      .filter((s) => s.url && RENDERABLE.has(s.ext));
-    if (items.length) writeCache(name, items);
+    const data = await requestJson(`${BASE}/get/${encodeURIComponent(name)}`, {}, timeoutMs);
+    const items = parseFiles(data);
+    if (items.length) await writeCache(name, items);
     return items;
   } catch {
     return [];
-  } finally {
-    clearTimeout(timer);
   }
 }
 
-/**
- * Packs proposés dans le tray (vérifiés le 03/12 : ChilledCat = .tgs animés,
- * Pusheen = 30 .webp). Un pack vide est masqué automatiquement côté UI.
- */
+export async function downloadPack(nameInput: string): Promise<PackDownloadResult> {
+  const name = normaliseName(nameInput);
+  if (!name) throw new Error('Saisis un nom de pack Telegram valide.');
+
+  const data = await requestJson(`${BASE}/download`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pack: name }),
+  }, 90000) as { status?: string; pack?: { files?: unknown[] } };
+
+  let items = parseFiles(data.pack || {});
+  if (!items.length) items = await fetchPack(name, 30000, true);
+  if (!items.length) throw new Error('Ce pack ne contient aucun sticker affichable.');
+  await writeCache(name, items);
+  return { name, status: data.status === 'cached' ? 'cached' : 'downloaded', items };
+}
+
+export async function listSavedPackNames(): Promise<string[]> {
+  const db = await openDb();
+  if (!db) return [];
+  const rows = await new Promise<CachedPack[]>((resolve) => {
+    const req = db.transaction(STORE, 'readonly').objectStore(STORE).getAll();
+    req.onsuccess = () => resolve((req.result as CachedPack[]) || []);
+    req.onerror = () => resolve([]);
+  });
+  db.close();
+  return rows.filter((row) => row.items?.length).sort((a, b) => b.at - a.at).map((row) => row.name);
+}
+
 export const TELEGRAM_PACKS: { id: string; label: string }[] = [
   { id: 'ChilledCat', label: 'Chilled Cat' },
   { id: 'Pusheen', label: 'Pusheen' },
