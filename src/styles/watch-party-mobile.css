@@ -1,8 +1,115 @@
-/* ChatPanel fixe une largeur inline sur le panneau (redimensionnement PC).
-   Sur mobile, le chat est empilé sous la vidéo : il doit prendre toute la largeur. */
-@media (max-width: 767px) {
-  .wp-side { width: 100% !important; max-width: 100% !important; }
+/* ==========================================================================
+   Watch Party — adaptation mobile vs PC.
+
+   PC  : vidéo et chat côte à côte, la vidéo se redimensionne quand le chat s'ouvre.
+   Mobile portrait : la vidéo se REPLIE EN HAUT (16:9) et le chat prend le dessous.
+       Le redimensionnement se fait sur l'axe VERTICAL (haut/bas), jamais gauche/droite,
+       et le chat ne recouvre JAMAIS la vidéo (plus d'effet pop-up).
+   Mobile paysage : retour au côte à côte, le chat reste étroit.
+   ========================================================================== */
+
+/* ----------------------------- Mobile portrait ---------------------------- */
+@media (max-width: 767px) and (orientation: portrait) {
+  .wp-stack {
+    display: flex !important;
+    flex-direction: column !important;
+    height: 100%;
+    min-height: 0;
+  }
+
+  /* La vidéo se replie en haut : ratio 16/9, jamais recouverte. */
+  .wp-stage {
+    flex: 0 0 auto !important;
+    width: 100% !important;
+    aspect-ratio: 16 / 9;
+    height: auto !important;
+    max-height: 46vh;
+    min-height: 0;
+  }
+
+  /* Le chat occupe tout le reste, en dessous. */
+  .wp-side {
+    width: 100% !important;
+    max-width: 100% !important;
+    flex: 1 1 auto !important;
+    min-height: 0;
+    height: auto !important;
+    border-left: 0 !important;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  /* Poignée de redimensionnement VERTICALE (haut/bas) à la jonction. */
+  .wp-grip-v {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 16px;
+    flex: 0 0 16px;
+    cursor: row-resize;
+    touch-action: none;
+    background: rgba(255, 255, 255, 0.02);
+  }
+  .wp-grip-v::before {
+    content: '';
+    width: 42px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.22);
+  }
+  .wp-grip-v:active::before { background: #d2ae6d; }
+
+  /* La poignée horizontale PC n'a aucun sens en portrait. */
+  .wp-grip { display: none !important; }
+
+  /* Taille compacte : la vidéo reste visible même chat ouvert en grand. */
+  .wp-stack.chat-tall .wp-stage { max-height: 30vh; }
+  .wp-stack.chat-short .wp-stage { max-height: 60vh; }
 }
+
+/* ----------------------------- Mobile paysage ----------------------------- */
 @media (max-width: 950px) and (orientation: landscape) {
   .wp-side { width: min(320px, 42vw) !important; }
+  .wp-grip-v { display: none !important; }
+}
+
+/* -------------------------- Scrollbar au thème ---------------------------- */
+/* Sur PC la scrollbar blanche native tranchait avec la DA sombre/or. */
+.wp-msgs,
+.wp-side,
+.wp-tray,
+.wp-sticker-grid,
+.wp-list {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(210, 174, 109, 0.42) transparent;
+}
+.wp-msgs::-webkit-scrollbar,
+.wp-side::-webkit-scrollbar,
+.wp-tray::-webkit-scrollbar,
+.wp-sticker-grid::-webkit-scrollbar,
+.wp-list::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.wp-msgs::-webkit-scrollbar-track,
+.wp-side::-webkit-scrollbar-track,
+.wp-tray::-webkit-scrollbar-track,
+.wp-sticker-grid::-webkit-scrollbar-track,
+.wp-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+.wp-msgs::-webkit-scrollbar-thumb,
+.wp-side::-webkit-scrollbar-thumb,
+.wp-tray::-webkit-scrollbar-thumb,
+.wp-sticker-grid::-webkit-scrollbar-thumb,
+.wp-list::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(210, 174, 109, 0.35);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+.wp-msgs::-webkit-scrollbar-thumb:hover,
+.wp-side::-webkit-scrollbar-thumb:hover,
+.wp-tray::-webkit-scrollbar-thumb:hover {
+  background: rgba(240, 210, 143, 0.6);
+  background-clip: content-box;
 }
