@@ -1,0 +1,156 @@
+/* ==========================================================================
+   Watch Party : chat, tray stickers/emojis et réactions live (nouvelle DA).
+   Palette du Player : fond #070707, surface #121212, or #d2ae6d / #f0d28f.
+   Chargé après watch-party.css : surcharge les anciennes bulles.
+   ========================================================================== */
+
+.wp-chat-head{
+  display:flex;align-items:center;justify-content:space-between;
+  padding:8px 10px 6px 14px;
+  font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;
+  color:rgba(255,255,255,.5);
+  border-bottom:1px solid rgba(255,255,255,.05);
+}
+
+/* ---------- Liste ---------- */
+.wp-msgs{gap:2px;padding:10px 10px 12px;scroll-behavior:auto;contain:content}
+
+.wp-empty{margin:auto;display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center}
+.wp-empty p{font-size:13px;color:rgba(255,255,255,.4)}
+
+.wp-day{display:flex;justify-content:center;margin:12px 0 8px}
+.wp-day span{
+  padding:3px 10px;border-radius:999px;font-size:11px;font-weight:500;text-transform:capitalize;
+  color:rgba(255,255,255,.55);background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.06);
+}
+.wp-system{align-self:center;margin:6px 0;font-size:12px;font-style:italic;color:rgba(255,255,255,.45)}
+
+.wp-row{display:flex;align-items:flex-end;gap:8px;max-width:100%}
+.wp-row.first{margin-top:8px}
+.wp-row.me{justify-content:flex-end}
+.wp-col{display:flex;flex-direction:column;min-width:0;max-width:82%}
+.wp-row.me .wp-col{align-items:flex-end}
+.wp-row.them .wp-col{align-items:flex-start}
+
+.wp-av{
+  width:26px;height:26px;flex:0 0 26px;border-radius:50%;
+  display:flex;align-items:center;justify-content:center;
+  font-size:11px;font-weight:700;color:#070707;
+  margin-bottom:18px;
+}
+.wp-row.last .wp-av{background:linear-gradient(135deg,#8f6b2a,#f0d28f 45%,#b98c3e 70%,#e6c47e)}
+
+.wp-author{font-size:11px;font-weight:600;color:#d2ae6d;margin:0 0 3px 10px}
+.wp-time{font-size:10px;color:rgba(255,255,255,.35);margin:3px 6px 0;text-align:right}
+
+/* Bulles groupées : coins intérieurs resserrés, comme une messagerie native */
+.wp-bubble{max-width:100%;padding:8px 12px;border-radius:18px;animation:wp-msg-in .22s cubic-bezier(.22,.9,.25,1) both}
+.wp-bubble.them{background:#1a1a1a;border:1px solid rgba(255,255,255,.06)}
+.wp-bubble.me{color:#111;background:linear-gradient(135deg,#f0d28f,#d2ae6d);border:0}
+.wp-row.them:not(.first) .wp-bubble{border-top-left-radius:6px}
+.wp-row.them:not(.last) .wp-bubble{border-bottom-left-radius:6px}
+.wp-row.them.last .wp-bubble{border-bottom-left-radius:6px}
+.wp-row.me:not(.first) .wp-bubble{border-top-right-radius:6px}
+.wp-row.me:not(.last) .wp-bubble{border-bottom-right-radius:6px}
+.wp-row.me.last .wp-bubble{border-bottom-right-radius:6px}
+
+.wp-bubble.sticker{background:none !important;border:0 !important;padding:0}
+.wp-bubble.media{padding:3px}
+.wp-bubble.media img{display:block;max-width:100%;max-height:260px;border-radius:15px;object-fit:cover;cursor:zoom-in}
+.wp-bubble .cap{padding:6px 9px 3px}
+.wp-link{text-decoration:underline;text-underline-offset:2px;word-break:break-all}
+.wp-bubble.them .wp-link{color:#f0d28f}
+.wp-bubble.me .wp-link{color:#3a2a08}
+
+@keyframes wp-msg-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+
+.wp-unread{
+  position:absolute;left:50%;bottom:76px;z-index:15;transform:translateX(-50%);
+  display:inline-flex;align-items:center;gap:5px;
+  padding:6px 12px;border-radius:999px;font-size:12px;font-weight:600;color:#111;
+  background:linear-gradient(135deg,#f0d28f,#d2ae6d);
+  box-shadow:0 8px 24px rgba(0,0,0,.45);
+  animation:wp-msg-in .2s ease both;
+}
+
+/* ---------- Composer ---------- */
+.wp-compose-row{display:flex;align-items:center;gap:6px}
+.wp-input{flex:1;min-width:0}
+.wp-preview{position:relative;display:inline-block;margin-bottom:8px}
+.wp-preview img{height:80px;border-radius:12px;border:1px solid rgba(255,255,255,.1);object-fit:cover}
+.wp-preview .wp-tool{position:absolute;top:-8px;right:-8px}
+
+/* ---------- Tray (stickers + emojis) ----------
+   Avant : aucune règle pour .wp-tray, le tiroir s'insérait dans le flux et
+   repoussait toute la liste (reflow complet = lag). Il est maintenant posé en
+   surcouche au-dessus du composer, sans toucher la mise en page. */
+.wp-tray{
+  position:absolute;left:8px;right:8px;bottom:64px;z-index:25;
+  max-height:min(320px,48vh);display:flex;flex-direction:column;
+  padding:10px;border-radius:18px;
+  background:rgba(20,20,20,.92);
+  -webkit-backdrop-filter:blur(18px) saturate(150%);backdrop-filter:blur(18px) saturate(150%);
+  border:1px solid rgba(255,255,255,.1);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 18px 40px rgba(0,0,0,.55);
+  contain:content;will-change:transform,opacity;
+  animation:wp-tray-in .2s cubic-bezier(.22,.9,.25,1) both;
+}
+@keyframes wp-tray-in{from{opacity:0;transform:translateY(10px) scale(.98)}to{opacity:1;transform:none}}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+  .wp-tray{background:rgba(20,20,20,.98)}
+}
+
+.wp-tabs{display:flex;gap:6px;overflow-x:auto;padding-bottom:8px;scrollbar-width:none;flex-shrink:0}
+.wp-tabs::-webkit-scrollbar{display:none}
+.wp-tabs button{
+  flex:0 0 auto;padding:5px 11px;border-radius:999px;font-size:12px;font-weight:500;
+  color:rgba(255,255,255,.65);background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);
+  transition:background .18s ease,color .18s ease,border-color .18s ease;
+}
+.wp-tabs button.on{color:#f0d28f;background:rgba(210,174,109,.16);border-color:rgba(210,174,109,.5)}
+
+.wp-tray .wp-sticker-grid{
+  flex:1 1 auto;min-height:0;max-height:none;padding:2px;
+  grid-template-columns:repeat(auto-fill,minmax(56px,1fr));
+  overscroll-behavior:contain;
+}
+.wp-sticker-grid button{transition:background .15s ease,transform .15s ease}
+.wp-sticker-grid button:active{transform:scale(.9)}
+
+.wp-tray-state{
+  display:flex;align-items:center;justify-content:center;gap:8px;
+  min-height:120px;padding:0 12px;text-align:center;
+  font-size:12px;color:rgba(255,255,255,.55);
+}
+
+.wp-emoji-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}
+.wp-emoji-grid button{
+  aspect-ratio:1;display:flex;align-items:center;justify-content:center;border-radius:12px;
+  background:rgba(255,255,255,.03);transition:background .15s ease,transform .15s ease;
+}
+.wp-emoji-grid button:hover{background:rgba(210,174,109,.14);transform:scale(1.1)}
+.wp-emoji-grid button:active{transform:scale(.88)}
+.wp-emoji-grid img{width:36px;height:36px;object-fit:contain}
+
+/* ---------- Réactions live au-dessus de la vidéo ---------- */
+.wp-emoji-overlay{position:fixed;inset:0;z-index:100;pointer-events:none;overflow:hidden;contain:strict}
+.wp-emoji-overlay img{
+  position:absolute;bottom:18%;width:44px;height:44px;
+  will-change:transform,opacity;
+  animation:wp-float 3s cubic-bezier(.2,.7,.3,1) forwards;
+}
+@keyframes wp-float{
+  0%{opacity:0;transform:translate3d(0,0,0) scale(calc(var(--s,1)*.6))}
+  12%{opacity:1;transform:translate3d(0,-6vh,0) scale(var(--s,1))}
+  100%{opacity:0;transform:translate3d(var(--drift,0),-58vh,0) scale(calc(var(--s,1)*.85))}
+}
+
+@media (max-width:767px){
+  .wp-tray{bottom:60px;max-height:44vh}
+  .wp-emoji-grid{grid-template-columns:repeat(6,1fr)}
+}
+
+@media (prefers-reduced-motion:reduce){
+  .wp-bubble,.wp-tray,.wp-unread{animation:none}
+  .wp-emoji-overlay img{animation-duration:1.2s}
+}

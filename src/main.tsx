@@ -5,6 +5,7 @@ import "./styles/legacy.css";
 import "./styles/refine.css";
 import "./styles/live.css";
 import "./styles/watch-party.css";
+import "./styles/watch-party-chat.css";
 import "./styles/watch-party-picker.css";
 import "./styles/watch-party-room.css";
 import "./styles/title-parity.css";

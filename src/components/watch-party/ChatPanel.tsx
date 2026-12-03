@@ -1,13 +1,15 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
-import { Send, Smile, Sticker, ImagePlus, X, Loader2, Maximize2, Minimize2 } from 'lucide-react';
+import { useEffect, useRef, useState, useCallback, useMemo, Fragment } from 'react';
+import { Send, Smile, Sticker, ImagePlus, X, Loader2, Maximize2, Minimize2, ChevronDown } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
 import { getParticipantId, type LiveReaction } from '@/lib/watch-party';
 import { uploadChatImage } from '@/lib/watch-party-storage';
+import { fetchPack, TELEGRAM_PACKS, type RemoteSticker } from '@/lib/stickers-api';
 import EmojiReactionPicker from './EmojiReactionPicker';
 import LiveEmojiOverlay from './LiveEmojiOverlay';
 import VoiceChat from './VoiceChat';
-import { STICKER_PACKS, stickerSrc } from './stickers';
+import StickerImage from './StickerImage';
+import { STICKER_PACKS, stickerSrc, stickerUrl } from './stickers';
 
 interface ChatPanelProps {
   roomId: string;
@@ -27,13 +29,45 @@ interface Msg {
 
 const WIDTHS = [300, 380, 520];
 const WIDTH_KEY = 'netfly_chat_width';
+/** Deux messages du même auteur à moins de 5 min forment un groupe. */
+const GROUP_MS = 5 * 60 * 1000;
+
+type TgState = { status: 'idle' | 'loading' | 'ready' | 'empty'; items: RemoteSticker[] };
+
+const URL_RE = /(https?:\/\/[^\s]+)/g;
+function linkify(text: string) {
+  return text.split(URL_RE).map((part, i) =>
+    /^https?:\/\//.test(part) ? (
+      <a key={i} href={part} target="_blank" rel="noopener noreferrer" className="wp-link">
+        {part}
+      </a>
+    ) : (
+      <Fragment key={i}>{part}</Fragment>
+    )
+  );
+}
+
+function dayLabel(iso: string) {
+  const d = new Date(iso);
+  const today = new Date();
+  const y = new Date();
+  y.setDate(today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return "Aujourd'hui";
+  if (d.toDateString() === y.toDateString()) return 'Hier';
+  return d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+}
+
+const time = (iso: string) =>
+  new Date(iso).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+
+const initial = (name: string) => (name.trim()[0] || '?').toUpperCase();
 
 /**
- * Chat de la Watch Party, refait au thème Netfly.
- * - Redimensionnable : poignée à gauche (glisser) + bouton 3 tailles. La largeur
- *   est appliquée au panneau parent et mémorisée.
- * - Image + texte = un seul message (colonne caption).
- * - Stickers animés, réactions live, chat vocal intégré.
+ * Chat de la Watch Party, nouvelle DA Netfly (verre sombre + or).
+ * - Messages groupés par auteur, séparateurs de jour, liens cliquables.
+ * - Défilement intelligent : on ne force le bas que si l'utilisateur y est déjà.
+ * - Stickers : packs Noto instantanés + packs Telegram chargés à la demande.
+ * - Réactions live, chat vocal, image + légende en un seul message.
  */
 export default function ChatPanel({ roomId, onReaction }: ChatPanelProps) {
   const me = getParticipantId();
@@ -41,18 +75,21 @@ export default function ChatPanel({ roomId, onReaction }: ChatPanelProps) {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [text, setText] = useState('');
   const [tray, setTray] = useState<'none' | 'sticker' | 'emoji'>('none');
-  const [pack, setPack] = useState(STICKER_PACKS[0].id);
+  const [pack, setPack] = useState<string>(STICKER_PACKS[0].id);
+  const [tg, setTg] = useState<Record<string, TgState>>({});
   const [liveReactions, setLiveReactions] = useState<LiveReaction[]>([]);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [unread, setUnread] = useState(0);
   const [width, setWidth] = useState<number>(() => Number(localStorage.getItem(WIDTH_KEY)) || WIDTHS[0]);
 
   const rootRef = useRef<HTMLDivElement>(null);
-  const endRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const atBottom = useRef(true);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  // Applique la largeur au panneau qui contient le chat (le parent fixe w-80).
+  // Applique la largeur au panneau qui contient le chat.
   useEffect(() => {
     const panel = rootRef.current?.parentElement?.parentElement?.parentElement;
     if (panel) {
@@ -115,7 +152,8 @@ export default function ChatPanel({ roomId, onReaction }: ChatPanelProps) {
         { event: 'INSERT', schema: 'public', table: 'watch_room_reactions', filter: `room_id=eq.${roomId}` },
         ({ new: row }) => {
           const r = row as unknown as LiveReaction;
-          setLiveReactions((p) => [...p, r]);
+          // On ne garde que les 40 dernières : l'overlay gère sa propre durée de vie.
+          setLiveReactions((p) => [...p.slice(-39), r]);
           onReaction?.(r);
         }
       )
@@ -126,9 +164,54 @@ export default function ChatPanel({ roomId, onReaction }: ChatPanelProps) {
     };
   }, [roomId, onReaction]);
 
+  // Défilement intelligent
+  const onScroll = () => {
+    const el = listRef.current;
+    if (!el) return;
+    atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+    if (atBottom.current && unread) setUnread(0);
+  };
+
+  const scrollToEnd = (smooth = true) => {
+    const el = listRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+    setUnread(0);
+  };
+
+  const lastLen = useRef(0);
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    const added = messages.length - lastLen.current;
+    const first = lastLen.current === 0;
+    lastLen.current = messages.length;
+    if (added <= 0) return;
+    const last = messages[messages.length - 1];
+    if (first || atBottom.current || last?.participant_id === me) {
+      requestAnimationFrame(() => scrollToEnd(!first));
+    } else {
+      setUnread((u) => u + added);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages.length]);
+
+  // Echap ferme le tray stickers (le picker emoji gère le sien).
+  useEffect(() => {
+    if (tray !== 'sticker') return;
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && setTray('none');
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [tray]);
+
+  // Pack Telegram : chargé au premier clic sur son onglet.
+  const openPack = (id: string) => {
+    setPack(id);
+    if (!TELEGRAM_PACKS.some((p) => p.id === id)) return;
+    if (tg[id] && tg[id].status !== 'idle') return;
+    setTg((s) => ({ ...s, [id]: { status: 'loading', items: [] } }));
+    fetchPack(id).then((items) =>
+      setTg((s) => ({ ...s, [id]: { status: items.length ? 'ready' : 'empty', items } }))
+    );
+  };
 
   const insert = useCallback(
     async (row: Partial<Msg>) => {
@@ -147,8 +230,10 @@ export default function ChatPanel({ roomId, onReaction }: ChatPanelProps) {
     if (!f) return;
     if (!f.type.startsWith('image/')) return toast.error('Seules les images sont acceptées');
     if (f.size > 5 * 1024 * 1024) return toast.error('Image trop lourde (5 Mo max)');
+    if (preview) URL.revokeObjectURL(preview);
     setFile(f);
     setPreview(URL.createObjectURL(f));
+    if (fileRef.current) fileRef.current.value = '';
   };
 
   const clearFile = () => {
@@ -159,12 +244,11 @@ export default function ChatPanel({ roomId, onReaction }: ChatPanelProps) {
 
   const submit = async () => {
     const value = text.trim();
-    if (!value && !file) return;
+    if ((!value && !file) || sending) return;
     setSending(true);
     try {
       if (file) {
         const url = await uploadChatImage(roomId, file);
-        // Image et légende partent ensemble, dans un seul message.
         await insert({ content: url, caption: value || null, message_type: 'image' });
         clearFile();
       } else {
@@ -172,16 +256,17 @@ export default function ChatPanel({ roomId, onReaction }: ChatPanelProps) {
       }
       setText('');
     } catch {
-      toast.error("Message non envoyé");
+      toast.error('Message non envoyé');
     } finally {
       setSending(false);
     }
   };
 
-  const sendSticker = async (code: string) => {
+  /** stickerId : "noto:<code>" ou URL Telegram (Cloudinary). */
+  const sendSticker = async (stickerId: string) => {
     setTray('none');
     try {
-      await insert({ content: '', message_type: 'sticker', sticker_id: `noto:${code}` });
+      await insert({ content: '', message_type: 'sticker', sticker_id: stickerId });
     } catch {
       toast.error('Sticker non envoyé');
     }
@@ -189,15 +274,37 @@ export default function ChatPanel({ roomId, onReaction }: ChatPanelProps) {
 
   const sendLiveReaction = async (emojiId: string) => {
     setTray('none');
-    await supabase.from('watch_room_reactions').insert({
+    const { error } = await supabase.from('watch_room_reactions').insert({
       room_id: roomId,
       participant_id: me,
       participant_name: myName,
       emoji_id: emojiId,
     });
+    if (error) toast.error('Réaction non envoyée');
   };
 
-  const time = (iso: string) => new Date(iso).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  // Groupes : nouveau groupe si auteur différent, >5 min d'écart ou nouveau jour.
+  const rows = useMemo(
+    () =>
+      messages.map((m, i) => {
+        const prev = messages[i - 1];
+        const next = messages[i + 1];
+        const newDay = !prev || new Date(prev.created_at).toDateString() !== new Date(m.created_at).toDateString();
+        const sameAsPrev =
+          !!prev && !newDay && prev.participant_id === m.participant_id &&
+          +new Date(m.created_at) - +new Date(prev.created_at) < GROUP_MS && prev.message_type !== 'system';
+        const sameAsNext =
+          !!next && next.participant_id === m.participant_id &&
+          new Date(next.created_at).toDateString() === new Date(m.created_at).toDateString() &&
+          +new Date(next.created_at) - +new Date(m.created_at) < GROUP_MS && next.message_type !== 'system';
+        return { m, newDay, first: !sameAsPrev, last: !sameAsNext };
+      }),
+    [messages]
+  );
+
+  const isTgPack = TELEGRAM_PACKS.some((p) => p.id === pack);
+  const notoPack = STICKER_PACKS.find((p) => p.id === pack);
+  const tgState = tg[pack];
 
   return (
     <div ref={rootRef} className="wp-chat relative">
@@ -206,102 +313,177 @@ export default function ChatPanel({ roomId, onReaction }: ChatPanelProps) {
 
       <VoiceChat roomId={roomId} myName={myName} />
 
-      <div className="flex items-center justify-end px-2 pt-1">
+      <div className="wp-chat-head">
+        <span>Discussion</span>
         <button onClick={cycleWidth} className="wp-tool !h-8 !w-8" title="Changer la taille du chat">
           {width >= WIDTHS[2] ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
         </button>
       </div>
 
-      <div className="wp-msgs">
+      <div className="wp-msgs" ref={listRef} onScroll={onScroll}>
         {messages.length === 0 && (
-          <p className="m-auto text-center text-[13px] text-white/40">Aucun message. Lance la discussion.</p>
+          <div className="wp-empty">
+            <img src={stickerUrl('1f37f')} alt="" width={56} height={56} decoding="async" />
+            <p>Aucun message. Lance la discussion.</p>
+          </div>
         )}
-        {messages.map((m, i) => {
+
+        {rows.map(({ m, newDay, first, last }) => {
           const mine = m.participant_id === me;
-          const showAuthor = !mine && messages[i - 1]?.participant_id !== m.participant_id;
+          const day = newDay ? <div className="wp-day"><span>{dayLabel(m.created_at)}</span></div> : null;
+
+          if (m.message_type === 'system') {
+            return (
+              <Fragment key={m.id}>
+                {day}
+                <div className="wp-system">{m.content}</div>
+              </Fragment>
+            );
+          }
+
+          let body: React.ReactNode;
+          let kind = '';
           if (m.message_type === 'sticker') {
-            const src = stickerSrc(m.sticker_id);
-            return (
-              <div key={m.id} className={`wp-bubble sticker ${mine ? 'me' : 'them'}`}>
-                {showAuthor && <div className="wp-author">{m.participant_name}</div>}
-                {src ? <img src={src} alt="sticker" loading="lazy" /> : <span>Sticker</span>}
-              </div>
-            );
-          }
-          if (m.message_type === 'image') {
-            return (
-              <div key={m.id} className={`wp-bubble media ${mine ? 'me' : 'them'}`}>
-                {showAuthor && <div className="wp-author px-2 pt-1">{m.participant_name}</div>}
+            kind = 'sticker';
+            // Ancien format : URL Telegram stockée dans content, type dans sticker_id.
+            const src = stickerSrc(m.sticker_id) || stickerSrc(m.content);
+            body = src ? <StickerImage src={src} size={112} /> : <span className="opacity-60">Sticker</span>;
+          } else if (m.message_type === 'image' || m.sticker_id === 'image') {
+            kind = 'media';
+            body = (
+              <>
                 <a href={m.content || '#'} target="_blank" rel="noreferrer">
-                  <img src={m.content || ''} alt="" loading="lazy" />
+                  <img src={m.content || ''} alt="Image partagée" loading="lazy" decoding="async" />
                 </a>
-                {m.caption && <div className="cap">{m.caption}</div>}
-                <div className="wp-time px-2">{time(m.created_at)}</div>
-              </div>
+                {m.caption && <div className="cap">{linkify(m.caption)}</div>}
+              </>
             );
+          } else {
+            body = linkify(m.content || '');
           }
+
           return (
-            <div key={m.id} className={`wp-bubble ${mine ? 'me' : 'them'}`}>
-              {showAuthor && <div className="wp-author">{m.participant_name}</div>}
-              {m.content}
-              <div className="wp-time">{time(m.created_at)}</div>
-            </div>
+            <Fragment key={m.id}>
+              {day}
+              <div className={`wp-row ${mine ? 'me' : 'them'} ${first ? 'first' : ''} ${last ? 'last' : ''}`}>
+                {!mine && (
+                  <div className="wp-av" aria-hidden="true">
+                    {last ? initial(m.participant_name) : null}
+                  </div>
+                )}
+                <div className="wp-col">
+                  {!mine && first && <div className="wp-author">{m.participant_name}</div>}
+                  <div className={`wp-bubble ${mine ? 'me' : 'them'} ${kind}`}>{body}</div>
+                  {last && <div className="wp-time">{time(m.created_at)}</div>}
+                </div>
+              </div>
+            </Fragment>
           );
         })}
-        <div ref={endRef} />
       </div>
+
+      {unread > 0 && (
+        <button className="wp-unread" onClick={() => scrollToEnd()}>
+          <ChevronDown className="h-3.5 w-3.5" />
+          {unread} nouveau{unread > 1 ? 'x' : ''} message{unread > 1 ? 's' : ''}
+        </button>
+      )}
 
       {tray === 'sticker' && (
         <div className="wp-tray">
-          <div className="mb-2 flex gap-1.5">
+          <div className="wp-tabs">
             {STICKER_PACKS.map((p) => (
-              <button key={p.id} onClick={() => setPack(p.id)} className={`filter-button !py-1 !text-xs ${pack === p.id ? 'active' : ''}`}>
+              <button key={p.id} onClick={() => openPack(p.id)} className={pack === p.id ? 'on' : ''}>
+                {p.label}
+              </button>
+            ))}
+            {TELEGRAM_PACKS.filter((p) => tg[p.id]?.status !== 'empty').map((p) => (
+              <button key={p.id} onClick={() => openPack(p.id)} className={pack === p.id ? 'on' : ''}>
                 {p.label}
               </button>
             ))}
           </div>
-          <div className="wp-sticker-grid">
-            {STICKER_PACKS.find((p) => p.id === pack)!.codes.map((c) => (
-              <button key={c} onClick={() => sendSticker(c)}>
-                <img src={stickerSrc(`noto:${c}`)!} alt="" loading="lazy" />
-              </button>
-            ))}
-          </div>
+
+          {notoPack && (
+            <div className="wp-sticker-grid">
+              {notoPack.codes.map((c) => (
+                <button key={c} onClick={() => sendSticker(`noto:${c}`)}>
+                  <StickerImage src={stickerUrl(c)} size={44} />
+                </button>
+              ))}
+            </div>
+          )}
+
+          {isTgPack && (!tgState || tgState.status === 'loading') && (
+            <div className="wp-tray-state">
+              <Loader2 className="h-4 w-4 animate-spin" /> Chargement du pack…
+            </div>
+          )}
+          {isTgPack && tgState?.status === 'empty' && (
+            <div className="wp-tray-state">Pack indisponible pour le moment. Réessaie dans une minute.</div>
+          )}
+          {isTgPack && tgState?.status === 'ready' && (
+            <div className="wp-sticker-grid">
+              {tgState.items.map((s) => (
+                <button key={s.url} onClick={() => sendSticker(s.url)}>
+                  <StickerImage src={s.url} size={52} />
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
-      {tray === 'emoji' && (
-        <EmojiReactionPicker onSelect={sendLiveReaction} onClose={() => setTray('none')} />
-      )}
+      {tray === 'emoji' && <EmojiReactionPicker onSelect={sendLiveReaction} onClose={() => setTray('none')} />}
 
       <div className="wp-composer">
         {preview && (
-          <div className="relative mb-2 inline-block animate-scale-in">
-            <img src={preview} alt="" className="h-20 rounded-xl border border-white/10 object-cover" />
-            <button onClick={clearFile} className="glass-icon absolute -right-2 -top-2 !h-6 !w-6" aria-label="Retirer l'image">
+          <div className="wp-preview">
+            <img src={preview} alt="" />
+            <button onClick={clearFile} className="wp-tool !h-6 !w-6" aria-label="Retirer l'image">
               <X className="h-3 w-3" />
             </button>
           </div>
         )}
-        <div className="flex items-center gap-1">
-          <button className={`wp-tool ${tray === 'emoji' ? 'on' : ''}`} onClick={() => setTray(tray === 'emoji' ? 'none' : 'emoji')} title="Réaction live">
+        <div className="wp-compose-row">
+          <button
+            className={`wp-tool ${tray === 'emoji' ? 'on' : ''}`}
+            onClick={() => setTray(tray === 'emoji' ? 'none' : 'emoji')}
+            title="Réaction live"
+          >
             <Smile className="h-[18px] w-[18px]" />
           </button>
-          <button className={`wp-tool ${tray === 'sticker' ? 'on' : ''}`} onClick={() => setTray(tray === 'sticker' ? 'none' : 'sticker')} title="Stickers">
+          <button
+            className={`wp-tool ${tray === 'sticker' ? 'on' : ''}`}
+            onClick={() => setTray(tray === 'sticker' ? 'none' : 'sticker')}
+            title="Stickers"
+          >
             <Sticker className="h-[18px] w-[18px]" />
           </button>
           <button className="wp-tool" onClick={() => fileRef.current?.click()} title="Image">
             <ImagePlus className="h-[18px] w-[18px]" />
           </button>
-          <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => pickFile(e.target.files?.[0])} />
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/jpeg,image/png,image/gif,image/webp"
+            hidden
+            onChange={(e) => pickFile(e.target.files?.[0])}
+          />
           <input
             className="wp-input"
             value={text}
+            maxLength={1000}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), submit())}
             onPaste={(e) => pickFile(e.clipboardData.files?.[0])}
-            placeholder={file ? 'Ajoute une légende...' : 'Message...'}
+            placeholder={file ? 'Ajoute une légende…' : 'Message…'}
           />
-          <button className="wp-tool wp-send" onClick={submit} disabled={sending} title="Envoyer">
+          <button
+            className="wp-tool wp-send"
+            onClick={submit}
+            disabled={sending || (!text.trim() && !file)}
+            title="Envoyer"
+          >
             {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
           </button>
         </div>
