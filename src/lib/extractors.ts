@@ -1,16 +1,19 @@
 import { PLAYER_URL } from './player-bridge';
 
 /**
- * Sources extraites par le Netfly Player (via Onyx) : flux directement lisibles.
+ * Sources extraites par le Netfly Player (via Onyx).
  *
  * 1. recherche du titre chez le Player (/api/catalog/search), groupes vod ET anime
- *    interrogés EN PARALLÈLE puis fusionnés. Avant, le groupe anime n'était tenté
- *    que si vod ne renvoyait rien : une série d'animation présente à la fois chez
- *    Frembed et chez AnimeSama (ex. Gravity Falls) n'avait jamais les sources
- *    AnimeSama ;
+ *    interrogés EN PARALLÈLE puis fusionnés ;
  * 2. choix STRICT de l'entrée : titre proche (normalisé) ET année compatible ;
  * 3. extraction des flux (/api/catalog/sources) ;
- * 4. leurres écartés (Voe : vidéo de test), doublons retirés, HLS puis MP4.
+ * 4. leurres écartés (Voe : vidéo de test), doublons retirés, HLS puis MP4 puis lecteurs.
+ *
+ * Lecteurs hébergeurs (type « embed ») : jetés jusqu'ici. Sur un anime (ex. The Promised
+ * Neverland S1É1) il ne restait que les 2 flux Ansembed ; si ces flux échouent, plus aucune
+ * issue alors que Voe et Uqload existaient chez AnimeSama. Avec `embeds: true`, ils sont
+ * conservés APRÈS les flux directs, avec un libellé « · Lecteur » (voir sourceLabel).
+ * Défaut false : la Watch Party ne doit recevoir que des flux synchronisables.
  *
  * La clé d'API reste côté serveur du Player. En cas d'échec, renvoie [].
  */
@@ -20,7 +23,7 @@ export interface ExtractedSource {
   hoster: string;
   lang?: string;
   quality?: string;
-  type: 'hls' | 'mp4';
+  type: 'hls' | 'mp4' | 'embed';
   provider?: string;
 }
 
@@ -32,11 +35,29 @@ export interface ExtractQuery {
   kind: 'movie' | 'series';
   season?: number;
   episode?: number;
+  /** Garder aussi les lecteurs hébergeurs (iframe) en repli. Défaut : false. */
+  embeds?: boolean;
 }
 
 const DECOY = /test-videos\.co\.uk|bigbuckbunny|big_buck_bunny/i;
 const CACHE = new Map<string, { at: number; data: ExtractedSource[] }>();
 const TTL = 10 * 60 * 1000;
+const KNOWN = /^(uqload|voe|dood|vidzy|vidmoly|filemoon|ansembed|vidara|streamtape|mixdrop|sibnet|sendvid|frembed)/i;
+
+/** Voe change de domaine en permanence (megankiddifference.com, shannonpersonalcost.com…) :
+ *  son format d'embed /e/<id> permet de l'afficher sous son vrai nom. */
+function hosterName(raw: string, url: string): string {
+  const name = String(raw || '').trim();
+  if (KNOWN.test(name)) return name;
+  try {
+    const u = new URL(url);
+    if (/vidmoly/i.test(u.hostname)) return 'Vidmoly';
+    if (/^\/e\/[a-z0-9]{10,14}\/?$/i.test(u.pathname)) return 'Voe';
+  } catch {
+    /* ignore */
+  }
+  return name || 'Lecteur';
+}
 
 async function getJson(url: string, ms: number): Promise<any> {
   const ctrl = new AbortController();
@@ -65,7 +86,6 @@ export function normTitle(s: string): string {
     .replace(/\s+/g, ' ');
 }
 
-/** Correspondance de titre : égalité, ou l'un contient l'autre (mots entiers). */
 function titleMatches(entryTitle: string, wanted: string[]): boolean {
   const e = normTitle(entryTitle);
   if (!e) return false;
@@ -82,14 +102,12 @@ function pickEntry(entries: any[], p: ExtractQuery, group?: 'anime'): any | null
   const byTitle = entries.filter((e) => titleMatches(e?.title || e?.name || '', wanted));
   if (!byTitle.length) return null;
 
-  // Film / série : AnimeSama ne distingue pas toujours, on ne filtre pas en anime.
   const byKind = group === 'anime'
     ? byTitle
     : byTitle.filter((e) => (p.kind === 'movie' ? e?.kind === 'movie' : e?.kind !== 'movie'));
   if (!byKind.length) return null;
 
   if (!p.year) return byKind[0];
-  // Année : rejet si les deux sont connues et ne collent pas (±1 an).
   const ok = byKind.filter((e) => !e?.year || Math.abs(Number(e.year) - p.year!) <= 1);
   if (!ok.length) return null;
   const exact = ok.find((e) => wanted.includes(normTitle(e?.title || e?.name || '')));
@@ -97,6 +115,7 @@ function pickEntry(entries: any[], p: ExtractQuery, group?: 'anime'): any | null
 }
 
 async function sourcesForGroup(p: ExtractQuery, group?: 'anime'): Promise<ExtractedSource[]> {
+  const withEmbeds = p.embeds === true;
   const queries = Array.from(new Set([p.title, p.originalTitle].filter(Boolean))) as string[];
   let pick: any = null;
   for (const q of queries) {
@@ -119,16 +138,18 @@ async function sourcesForGroup(p: ExtractQuery, group?: 'anime'): Promise<Extrac
 
   return list
     .filter((x) => x?.success !== false && x?.url && !DECOY.test(String(x.url)))
-    .filter((x) => x.type === 'hls' || x.type === 'mp4')
+    .filter((x) => x.type === 'hls' || x.type === 'mp4' || (withEmbeds && x.type === 'embed'))
     .map((x) => ({
       url: String(x.url),
-      hoster: String(x.hoster || x.name || 'Source'),
+      hoster: hosterName(x.hoster || x.name, String(x.url)),
       lang: x.lang || x.version || undefined,
-      quality: x.quality || undefined,
-      type: x.type as 'hls' | 'mp4',
+      quality: x.quality && x.quality !== 'auto' ? x.quality : undefined,
+      type: x.type as 'hls' | 'mp4' | 'embed',
       provider: x.provider || undefined,
     }));
 }
+
+const RANK: Record<string, number> = { hls: 0, mp4: 1, embed: 2 };
 
 export async function extractedSources(p: ExtractQuery): Promise<ExtractedSource[]> {
   if (!PLAYER_URL || !p.title) return [];
@@ -144,10 +165,16 @@ export async function extractedSources(p: ExtractQuery): Promise<ExtractedSource
     const seen = new Set<string>();
     const data = [...vod, ...anime]
       .filter((s) => (seen.has(s.url) ? false : (seen.add(s.url), true)))
-      .sort((a, b) => (a.type === 'hls' ? 0 : 1) - (b.type === 'hls' ? 0 : 1));
+      .sort((a, b) => RANK[a.type] - RANK[b.type]);
     CACHE.set(key, { at: Date.now(), data });
     return data;
   } catch {
     return [];
   }
+}
+
+/** Libellé de menu : « Voe · Lecteur », « Ansembed · Flux direct · 1080p ». */
+export function sourceLabel(s: ExtractedSource): string {
+  if (s.type === 'embed') return `${s.hoster} · Lecteur`;
+  return `${s.hoster} · Flux direct${s.quality ? ` · ${s.quality}` : ''}`;
 }
