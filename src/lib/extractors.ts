@@ -9,11 +9,21 @@ import { PLAYER_URL } from './player-bridge';
  * 3. extraction des flux (/api/catalog/sources) ;
  * 4. leurres écartés (Voe : vidéo de test), doublons retirés, HLS puis MP4 puis lecteurs.
  *
- * Lecteurs hébergeurs (type « embed ») : jetés jusqu'ici. Sur un anime (ex. The Promised
- * Neverland S1É1) il ne restait que les 2 flux Ansembed ; si ces flux échouent, plus aucune
- * issue alors que Voe et Uqload existaient chez AnimeSama. Avec `embeds: true`, ils sont
- * conservés APRÈS les flux directs, avec un libellé « · Lecteur » (voir sourceLabel).
- * Défaut false : la Watch Party ne doit recevoir que des flux synchronisables.
+ * Correctifs vérifiés sur l'API de production (Gravity Falls, The Promised Neverland,
+ * Outer Banks S1É1, Mr Bean) :
+ *
+ * a) Noms d'hébergeur mensongers. L'API renvoie `hoster:"Dood"` pour des URL
+ *    `trakx.lol/voe1/...` (Voe), `trakx.lol/moon2/...` (DoodStream) et `1.multiup.us/e/...`
+ *    (MultiUp). Le menu affichait donc trois « Dood » dont deux n'en sont pas, et un
+ *    clic échouait sans raison visible. hosterName() reconnaît maintenant ces domaines.
+ *
+ * b) Recherche trop stricte. « Mr Bean Animated » renvoie 0 entrée : le catalogue
+ *    connaît « Mr. Bean » (tmdb 4327). On tente donc aussi des variantes nettoyées
+ *    (suffixes « animated », « la série animée », « the animated series », ponctuation).
+ *
+ * c) Ordre des sources. Une même source peut exister en HLS direct ET en lecteur
+ *    (Ansembed, Uqload). Les flux marqués `direct` (donc sans relais) passent devant,
+ *    puis les autres HLS, puis MP4, puis les lecteurs.
  *
  * La clé d'API reste côté serveur du Player. En cas d'échec, renvoie [].
  */
@@ -25,6 +35,8 @@ export interface ExtractedSource {
   quality?: string;
   type: 'hls' | 'mp4' | 'embed';
   provider?: string;
+  /** Flux lisible sans relais (champ `direct` de l'API). */
+  direct?: boolean;
 }
 
 export interface ExtractQuery {
@@ -42,20 +54,47 @@ export interface ExtractQuery {
 const DECOY = /test-videos\.co\.uk|bigbuckbunny|big_buck_bunny/i;
 const CACHE = new Map<string, { at: number; data: ExtractedSource[] }>();
 const TTL = 10 * 60 * 1000;
-const KNOWN = /^(uqload|voe|dood|vidzy|vidmoly|filemoon|ansembed|vidara|streamtape|mixdrop|sibnet|sendvid|frembed)/i;
+const KNOWN = /^(uqload|voe|dood|vidzy|vidmoly|filemoon|ansembed|vidara|streamtape|mixdrop|sibnet|sendvid|frembed|multiup|smoothpre)/i;
 
-/** Voe change de domaine en permanence (megankiddifference.com, shannonpersonalcost.com…) :
- *  son format d'embed /e/<id> permet de l'afficher sous son vrai nom. */
+/**
+ * Vrai nom de l'hébergeur à partir de l'URL. L'API se trompe souvent : tous les
+ * liens `trakx.lol` sont étiquetés « Dood » alors que le segment de chemin dit
+ * lequel c'est réellement (voe1 → Voe, moon2 → DoodStream, fembed44 → Fembed).
+ * Voe change aussi de domaine en permanence (megankiddifference.com,
+ * shannonpersonalcost.com, teresapoliticallearn.com…) : le format /e/<id> le trahit.
+ */
 function hosterName(raw: string, url: string): string {
   const name = String(raw || '').trim();
-  if (KNOWN.test(name)) return name;
+  let host = '';
+  let pathname = '';
   try {
     const u = new URL(url);
-    if (/vidmoly/i.test(u.hostname)) return 'Vidmoly';
-    if (/^\/e\/[a-z0-9]{10,14}\/?$/i.test(u.pathname)) return 'Voe';
+    host = u.hostname.replace(/^www\./, '');
+    pathname = u.pathname;
   } catch {
-    /* ignore */
+    /* URL invalide : on garde le nom fourni */
   }
+
+  // Relais trakx.lol : le segment de chemin donne le vrai hébergeur.
+  if (/trakx\.lol$/i.test(host)) {
+    const seg = pathname.replace(/\/+/g, '/').split('/').filter(Boolean)[0] || '';
+    if (/^voe/i.test(seg)) return 'Voe';
+    if (/^moon/i.test(seg)) return 'Dood';
+    if (/^fembed/i.test(seg)) return 'Fembed';
+    if (/^doo/i.test(seg)) return 'Dood';
+    return 'Lecteur';
+  }
+  if (/multiup\./i.test(host)) return 'MultiUp';
+  if (/vidmoly/i.test(host)) return 'Vidmoly';
+  if (/uqload/i.test(host)) return 'Uqload';
+  if (/vidzy/i.test(host)) return 'Vidzy';
+  if (/ansembed/i.test(host)) return 'Ansembed';
+  if (/smoothpre/i.test(host)) return 'Smoothpre';
+  if (/dood|d0o0d|ds2play|dsvplay/i.test(host)) return 'Dood';
+  // Domaine jetable de Voe : /e/<id alphanumérique>
+  if (/^\/e\/[a-z0-9]{10,16}\/?$/i.test(pathname)) return 'Voe';
+
+  if (KNOWN.test(name)) return name;
   return name || 'Lecteur';
 }
 
@@ -86,6 +125,36 @@ export function normTitle(s: string): string {
     .replace(/\s+/g, ' ');
 }
 
+/**
+ * Variantes de recherche, de la plus précise à la plus large.
+ * « Mr Bean Animated » / « Mr. Bean, la série animée » → « Mr Bean ».
+ */
+function searchVariants(p: ExtractQuery): string[] {
+  const base = [p.title, p.originalTitle].filter(Boolean) as string[];
+  const out: string[] = [];
+  const push = (s: string) => {
+    const v = s.trim().replace(/\s{2,}/g, ' ');
+    if (v.length >= 2 && !out.some((x) => x.toLowerCase() === v.toLowerCase())) out.push(v);
+  };
+  for (const raw of base) {
+    push(raw);
+    // Suffixes « série animée » dans les deux langues.
+    push(
+      raw
+        .replace(/[,:–—-]?\s*(la\s+)?s[ée]rie\s+anim[ée]e\s*$/i, '')
+        .replace(/[,:–—-]?\s*(the\s+)?animated\s+series\s*$/i, '')
+        .replace(/\s+animated\s*$/i, '')
+        .replace(/[,:–—-]?\s*(le\s+)?dessin\s+anim[ée]\s*$/i, '')
+    );
+    // Ponctuation et articles collés : « Mr. Bean » ↔ « Mr Bean ».
+    push(raw.replace(/\./g, ' '));
+    // Partie avant les deux-points : « Maquia: When… » → « Maquia ».
+    const colon = raw.split(/\s*[:–—]\s*/)[0];
+    if (colon && colon.length >= 3) push(colon);
+  }
+  return out.slice(0, 6);
+}
+
 function titleMatches(entryTitle: string, wanted: string[]): boolean {
   const e = normTitle(entryTitle);
   if (!e) return false;
@@ -98,7 +167,7 @@ function titleMatches(entryTitle: string, wanted: string[]): boolean {
 }
 
 function pickEntry(entries: any[], p: ExtractQuery, group?: 'anime'): any | null {
-  const wanted = [p.title, p.originalTitle].filter(Boolean).map((t) => normTitle(t as string));
+  const wanted = searchVariants(p).map((t) => normTitle(t)).filter(Boolean);
   const byTitle = entries.filter((e) => titleMatches(e?.title || e?.name || '', wanted));
   if (!byTitle.length) return null;
 
@@ -109,14 +178,16 @@ function pickEntry(entries: any[], p: ExtractQuery, group?: 'anime'): any | null
 
   if (!p.year) return byKind[0];
   const ok = byKind.filter((e) => !e?.year || Math.abs(Number(e.year) - p.year!) <= 1);
-  if (!ok.length) return null;
-  const exact = ok.find((e) => wanted.includes(normTitle(e?.title || e?.name || '')));
-  return exact || ok[0];
+  // Année absente du catalogue (fréquent chez french-stream) : on garde quand même
+  // la meilleure correspondance de titre plutôt que de rendre une liste vide.
+  const pool = ok.length ? ok : byKind;
+  const exact = pool.find((e) => wanted.includes(normTitle(e?.title || e?.name || '')));
+  return exact || pool[0];
 }
 
 async function sourcesForGroup(p: ExtractQuery, group?: 'anime'): Promise<ExtractedSource[]> {
   const withEmbeds = p.embeds === true;
-  const queries = Array.from(new Set([p.title, p.originalTitle].filter(Boolean))) as string[];
+  const queries = searchVariants(p);
   let pick: any = null;
   for (const q of queries) {
     const sq = new URLSearchParams({ q });
@@ -146,6 +217,7 @@ async function sourcesForGroup(p: ExtractQuery, group?: 'anime'): Promise<Extrac
       quality: x.quality && x.quality !== 'auto' ? x.quality : undefined,
       type: x.type as 'hls' | 'mp4' | 'embed',
       provider: x.provider || undefined,
+      direct: x.direct === true || x.metered === false,
     }));
 }
 
@@ -165,7 +237,12 @@ export async function extractedSources(p: ExtractQuery): Promise<ExtractedSource
     const seen = new Set<string>();
     const data = [...vod, ...anime]
       .filter((s) => (seen.has(s.url) ? false : (seen.add(s.url), true)))
-      .sort((a, b) => RANK[a.type] - RANK[b.type]);
+      // Flux direct d'abord (pas de relais), puis HLS, MP4, lecteurs.
+      .sort((a, b) => {
+        const ra = RANK[a.type] * 2 - (a.direct && a.type === 'hls' ? 1 : 0);
+        const rb = RANK[b.type] * 2 - (b.direct && b.type === 'hls' ? 1 : 0);
+        return ra - rb;
+      });
     CACHE.set(key, { at: Date.now(), data });
     return data;
   } catch {
