@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
 import { getParticipantId, type LiveReaction } from '@/lib/watch-party';
 import { uploadChatImage } from '@/lib/watch-party-storage';
-import { downloadPack, fetchPack, listSavedPackNames, TELEGRAM_PACKS, type RemoteSticker } from '@/lib/stickers-api';
+import { downloadPack, fetchPack, listSavedPackNames, prefetchPreviews, TELEGRAM_PACKS, type RemoteSticker } from '@/lib/stickers-api';
 import EmojiReactionPicker from './EmojiReactionPicker';
 import LiveEmojiOverlay from './LiveEmojiOverlay';
 import VoiceChat from './VoiceChat';
@@ -55,6 +55,7 @@ export default function ChatPanel({ roomId, onReaction }: ChatPanelProps) {
   const [tray, setTray] = useState<'none' | 'sticker' | 'emoji'>('none');
   const [pack, setPack] = useState<string>(STICKER_PACKS[0].id);
   const [tg, setTg] = useState<Record<string, TgState>>({});
+  const [previews, setPreviews] = useState<Record<string, RemoteSticker | null>>({});
   const [customPacks, setCustomPacks] = useState<string[]>([]);
   const [packInput, setPackInput] = useState('');
   const [importingPack, setImportingPack] = useState(false);
@@ -153,6 +154,14 @@ export default function ChatPanel({ roomId, onReaction }: ChatPanelProps) {
     return [...TELEGRAM_PACKS, ...customPacks.filter((id) => !known.includes(id)).map((id) => ({ id, label: id.replace(/_/g, ' ') }))];
   }, [customPacks]);
 
+  // Previews visuelles des onglets : chargées une fois à la première ouverture du tray.
+  const previewsLoaded = useRef(false);
+  useEffect(() => {
+    if (tray !== 'sticker' || previewsLoaded.current) return;
+    previewsLoaded.current = true;
+    prefetchPreviews(telegramPacks.map((p) => p.id)).then((map) => setPreviews((prev) => ({ ...prev, ...map })));
+  }, [tray, telegramPacks]);
+
   const openPack = useCallback((id: string, force = false) => {
     setPack(id);
     if (!telegramPacks.some((p) => p.id === id)) return;
@@ -168,6 +177,7 @@ export default function ChatPanel({ roomId, onReaction }: ChatPanelProps) {
       const result = await downloadPack(packInput);
       setCustomPacks((p) => [result.name, ...p.filter((x) => x !== result.name)]);
       setTg((s) => ({ ...s, [result.name]: { status: 'ready', items: result.items } }));
+      setPreviews((p) => ({ ...p, [result.name]: result.items.find((i) => !i.lottie && !i.video) || result.items[0] || null }));
       setPack(result.name); setPackInput('');
       toast.success(result.status === 'cached' ? 'Pack chargé depuis le cache' : 'Pack Telegram téléchargé');
     } catch (e) {
@@ -243,7 +253,10 @@ export default function ChatPanel({ roomId, onReaction }: ChatPanelProps) {
         <input className="wp-input min-w-0 flex-1" value={packInput} onChange={(e) => setPackInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void importPack()} placeholder="Nom ou lien d’un pack Telegram" />
         <button className="wp-tool shrink-0" disabled={importingPack || !packInput.trim()} onClick={() => void importPack()} title="Télécharger le pack">{importingPack ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}</button>
       </div>
-      <div className="wp-tabs">{STICKER_PACKS.map((p) => <button key={p.id} onClick={() => setPack(p.id)} className={pack === p.id ? 'on' : ''}>{p.label}</button>)}{telegramPacks.map((p) => <button key={p.id} onClick={() => openPack(p.id)} className={pack === p.id ? 'on' : ''}>{p.label}</button>)}</div>
+      <div className="wp-tabs">
+        {STICKER_PACKS.map((p) => <button key={p.id} onClick={() => setPack(p.id)} className={pack === p.id ? 'on' : ''}>{p.label}</button>)}
+        {telegramPacks.map((p) => { const pv = previews[p.id]; return <button key={p.id} onClick={() => openPack(p.id)} className={`wp-tab-pv ${pack === p.id ? 'on' : ''}`} title={p.label}>{pv ? <StickerImage src={pv.url} size={26} /> : <span className="wp-tab-label">{p.label}</span>}</button>; })}
+      </div>
       {notoPack && <div className="wp-sticker-grid">{notoPack.codes.map((c) => <button key={c} onClick={() => void sendSticker(`noto:${c}`)}><StickerImage src={stickerUrl(c)} size={44} /></button>)}</div>}
       {isTgPack && (!tgState || tgState.status === 'loading') && <div className="wp-tray-state"><Loader2 className="h-4 w-4 animate-spin" /> Chargement du pack…</div>}
       {isTgPack && tgState?.status === 'empty' && <div className="wp-tray-state flex-col gap-2"><span>Pack indisponible ou introuvable.</span><button className="glass-button !py-1.5" onClick={() => openPack(pack, true)}><RefreshCw className="h-3.5 w-3.5" /> Réessayer</button></div>}
