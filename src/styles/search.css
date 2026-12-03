@@ -1,3 +1,17 @@
+/* Barre de recherche : une seule croix.
+   input[type=search] affiche sous Chrome/Edge/Safari un bouton d'effacement
+   NATIF (petite croix bleue), en plus de la croix blanche du composant.
+   On masque le natif partout pour ne garder que la croix blanche. */
+input[type="search"]::-webkit-search-cancel-button,
+input[type="search"]::-webkit-search-decoration,
+input[type="search"]::-webkit-search-results-button,
+input[type="search"]::-webkit-search-results-decoration{
+  -webkit-appearance:none;appearance:none;display:none;
+}
+input[type="search"]::-ms-clear,
+input[type="search"]::-ms-reveal{display:none;width:0;height:0}
+input[type="search"]{-webkit-appearance:none;appearance:none}
+
 /* Pilules "les plus chauds" de la Recherche.
    Elles sont posees sur un fond uni : le flou d'arriere-plan n'y sert a rien
    et provoquait un clignotement lumineux (recalcul du backdrop-filter + reflet
