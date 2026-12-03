@@ -1,33 +1,32 @@
 /**
  * Client de l'API stickers Telegram (telegram-sticker-api.onrender.com).
  *
- * L'API renvoie, par pack, une liste de fichiers {url, extension, is_video}.
- * Les extensions possibles sont webp (statique/animé), webm (vidéo) et tgs
- * (Lottie gzippé). Le navigateur sait afficher webp/webm/png/gif nativement,
- * mais PAS tgs sans une lib Lottie : on écarte donc les .tgs au lieu de les
- * afficher cassés (c'est ce qui faisait planter l'ancienne intégration).
+ * /get/<pack> renvoie {files:[{url, extension, is_video, is_animated}]} servis
+ * depuis Cloudinary. Attention : /packs et /stats ne lisent que le cache
+ * mémoire du service (vide après chaque redémarrage) ; un "0 pack" n'empêche
+ * donc pas /get/<pack> de répondre.
  *
- * Le service tourne sur un Render gratuit : il peut dormir ~15 min et répondre
- * lentement au premier appel, et son cache mémoire repart vide à chaque
- * redémarrage. On met donc un timeout, un cache localStorage de 24 h, et les
- * packs Noto (instantanés) restent toujours disponibles en secours côté UI.
+ * Extensions : webp (statique), webm (vidéo), tgs (Lottie gzippé, rendu par
+ * TgsSticker via lottie-web + pako chargés à la demande).
+ * Cache localStorage 24 h + timeout ; les packs Noto restent en secours.
  */
 
 const BASE = 'https://telegram-sticker-api.onrender.com';
 const TTL_MS = 24 * 60 * 60 * 1000;
-const CACHE_PREFIX = 'netfly_tg_pack_';
+const CACHE_PREFIX = 'netfly_tg_pack_v2_';
 
 export interface RemoteSticker {
   /** URL Cloudinary directe du sticker. */
   url: string;
-  /** Extension en minuscules (webp | webm | png | gif). */
+  /** Extension en minuscules (webp | webm | tgs | png | gif). */
   ext: string;
   /** true pour un webm (rendu via <video>). */
   video: boolean;
+  /** true pour un tgs (rendu Lottie). */
+  lottie: boolean;
 }
 
-/** Extensions que le navigateur affiche sans librairie supplémentaire. */
-const RENDERABLE = new Set(['webp', 'png', 'gif', 'webm', 'jpg', 'jpeg']);
+const RENDERABLE = new Set(['webp', 'png', 'gif', 'webm', 'jpg', 'jpeg', 'tgs']);
 
 function readCache(name: string): RemoteSticker[] | null {
   try {
@@ -45,15 +44,13 @@ function writeCache(name: string, items: RemoteSticker[]): void {
   try {
     localStorage.setItem(CACHE_PREFIX + name, JSON.stringify({ at: Date.now(), items }));
   } catch {
-    /* quota plein : on ignore, le cache n'est qu'une optimisation */
+    /* quota plein : le cache n'est qu'une optimisation */
   }
 }
 
 /**
- * Récupère les stickers affichables d'un pack Telegram.
- * Renvoie un tableau vide (jamais d'exception) si le pack est introuvable,
- * vide, ou si le service ne répond pas à temps : l'appelant garde alors les
- * packs Noto.
+ * Récupère les stickers d'un pack Telegram. Ne lève jamais : renvoie [] si le
+ * pack est introuvable, vide ou si le service ne répond pas à temps.
  */
 export async function fetchPack(name: string, timeoutMs = 12000): Promise<RemoteSticker[]> {
   const cached = readCache(name);
@@ -70,7 +67,7 @@ export async function fetchPack(name: string, timeoutMs = 12000): Promise<Remote
       .map((f) => {
         const file = f as { url?: string; extension?: string; is_video?: boolean };
         const ext = String(file.extension || '').toLowerCase();
-        return { url: String(file.url || ''), ext, video: ext === 'webm' || !!file.is_video };
+        return { url: String(file.url || ''), ext, video: ext === 'webm' || !!file.is_video, lottie: ext === 'tgs' };
       })
       .filter((s) => s.url && RENDERABLE.has(s.ext));
     if (items.length) writeCache(name, items);
@@ -83,13 +80,12 @@ export async function fetchPack(name: string, timeoutMs = 12000): Promise<Remote
 }
 
 /**
- * Packs Telegram proposés dans le tray, en plus des packs Noto instantanés.
- * Un pack qui ne renvoie aucun sticker affichable (ex. 100 % tgs ou absent)
- * est masqué automatiquement côté UI.
+ * Packs proposés dans le tray (vérifiés le 03/12 : ChilledCat = .tgs animés,
+ * Pusheen = 30 .webp). Un pack vide est masqué automatiquement côté UI.
  */
 export const TELEGRAM_PACKS: { id: string; label: string }[] = [
   { id: 'ChilledCat', label: 'Chilled Cat' },
-  { id: 'Peach_and_Goma', label: 'Peach & Goma' },
   { id: 'Pusheen', label: 'Pusheen' },
+  { id: 'Peach_and_Goma', label: 'Peach & Goma' },
   { id: 'Capoo_Bugcat', label: 'Bugcat Capoo' },
 ];

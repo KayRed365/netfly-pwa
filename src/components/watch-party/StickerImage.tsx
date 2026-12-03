@@ -1,15 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
+import TgsSticker from './TgsSticker';
 
 /**
- * Affiche un sticker d'après son URL, en choisissant le bon élément selon
- * l'extension : <video> muet en boucle pour un webm, <img> décodé en async
- * pour webp/png/gif. Les .tgs (Lottie) ne passent jamais par ici : ils sont
- * écartés en amont par stickers-api, donc aucun sticker cassé à l'écran.
+ * Affiche un sticker d'après son URL, avec le bon élément selon l'extension :
+ * - .tgs  -> TgsSticker (Lottie canvas, chargé à la demande)
+ * - .webm -> <video> muet en boucle, lu seulement quand visible
+ * - sinon -> <img> décodé en async
  *
- * Perf : `content-visibility:auto` laisse le navigateur sauter le décodage et
- * l'animation des stickers hors écran dans la grille, ce qui supprime le lag
- * à l'ouverture du tray. Les webm ne sont lus que lorsqu'ils deviennent
- * visibles (IntersectionObserver), jamais tous en même temps.
+ * Perf : content-visibility:auto laisse le navigateur sauter le décodage des
+ * stickers hors écran dans la grille ; aucune animation ne tourne hors champ.
  */
 export default function StickerImage({
   src,
@@ -20,6 +19,7 @@ export default function StickerImage({
   size?: number;
   alt?: string;
 }) {
+  const isTgs = /\.tgs(\?|$)/i.test(src);
   const isVideo = /\.webm(\?|$)/i.test(src);
   const vidRef = useRef<HTMLVideoElement>(null);
   const [visible, setVisible] = useState(false);
@@ -39,6 +39,8 @@ export default function StickerImage({
     io.observe(el);
     return () => io.disconnect();
   }, [isVideo]);
+
+  if (isTgs) return <TgsSticker src={src} size={size} alt={alt} />;
 
   const box = {
     width: size,
@@ -62,13 +64,5 @@ export default function StickerImage({
     );
   }
 
-  return (
-    <img
-      src={src}
-      alt={alt}
-      loading="lazy"
-      decoding="async"
-      style={{ ...box, objectFit: 'contain' }}
-    />
-  );
+  return <img src={src} alt={alt} loading="lazy" decoding="async" style={{ ...box, objectFit: 'contain' }} />;
 }
