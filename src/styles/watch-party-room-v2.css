@@ -24,7 +24,6 @@
   object-fit: cover;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
 }
-/* Logo de chaîne : toujours entier, jamais rogné */
 .wp-room-cover.logo {
   width: 50px;
   height: 50px;
@@ -34,7 +33,6 @@
   border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-/* Règle globale : toute image de chaîne ou de logo reste entière */
 .channel-card img,
 img[data-channel-logo],
 .wp-picker img.channel-logo,
@@ -112,7 +110,6 @@ img[data-channel-logo],
 }
 .wp-avatar.more { background: #121212; color: rgba(255, 255, 255, 0.6); }
 
-/* Panneau des participants */
 .wp-members {
   position: absolute;
   top: 68px;
@@ -163,24 +160,61 @@ img[data-channel-logo],
 }
 .wp-member-name small { color: rgba(255, 255, 255, 0.5); font-size: 11px; font-weight: 400; }
 
+/* Menu Sources de la salle : rendu identique au menu Sources natif du Player
+   (.nfs-sheet / .nfs-it) — même largeur, mêmes lignes, même coche or. */
 .wp-sources {
   position: absolute;
   top: 68px;
   right: clamp(10px, 2vw, 20px);
   z-index: 5;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  max-width: min(520px, calc(100vw - 20px));
+  width: min(300px, calc(100vw - 24px));
+  max-height: min(60vh, 440px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 10px;
   border-radius: 18px;
-  background: rgba(22, 22, 22, 0.82);
+  background: rgba(18, 18, 18, 0.86);
   -webkit-backdrop-filter: blur(18px) saturate(160%);
   backdrop-filter: blur(18px) saturate(160%);
   border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 12px 32px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(210, 174, 109, 0.5) transparent;
   animation: wp-pop 0.22s cubic-bezier(.2, .8, .2, 1);
 }
+.wp-sources h4 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 6px 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+}
+.wp-sources h4 small { color: #9a9a9a; font-weight: 500; }
+.wp-src-it {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 0;
+  background: transparent;
+  color: #fff;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+.wp-src-it:hover { background: rgba(255, 255, 255, 0.06); }
+.wp-src-it span { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 13.5px; }
+.wp-src-it small { color: #9a9a9a; font-size: 11px; }
+.wp-src-it .ck { flex: none; opacity: 0; color: #f0d28f; }
+.wp-src-it.sel { background: rgba(210, 174, 109, 0.14); }
+.wp-src-it.sel .ck { opacity: 1; }
+
 @keyframes wp-pop {
   from { opacity: 0; transform: translateY(-6px) scale(0.97); }
   to { opacity: 1; transform: none; }
@@ -204,7 +238,6 @@ img[data-channel-logo],
   to { opacity: 1; transform: none; }
 }
 
-/* Bandeau discret au-dessus de la vidéo : jamais cliquable, disparaît seul */
 .wp-locked-hint {
   position: absolute;
   left: 50%;
@@ -229,15 +262,12 @@ img[data-channel-logo],
   z-index: 9010;
 }
 
-/* Mobile : la vidéo se réduit, le chat prend le bas — aucun recouvrement.
-   Le conteneur vidéo+chat passe en colonne : le lecteur garde son ratio 16/9
-   et le chat occupe le reste de la hauteur disponible. */
 @media (max-width: 767px) {
   .wp-room-head { gap: 6px; }
   .wp-room-cover { display: none; }
   .wp-avatars { padding-left: 12px; }
   .wp-avatars .wp-avatar:nth-child(n + 3) { display: none; }
-  .wp-members { left: 10px; right: 10px; width: auto; }
+  .wp-members, .wp-sources { left: 10px; right: 10px; width: auto; }
 
   .wp-room-head ~ .relative.flex { flex-direction: column; }
   .wp-room-head ~ .relative.flex > main {
@@ -267,14 +297,12 @@ img[data-channel-logo],
   }
 }
 
-/* En paysage sur mobile, la vidéo reprend la priorité */
 @media (max-width: 950px) and (orientation: landscape) {
   .wp-room-head ~ .relative.flex { flex-direction: row; }
   .wp-room-head ~ .relative.flex > main { flex: 1 1 auto; aspect-ratio: auto; max-height: none; }
   .wp-side { flex: 0 0 min(320px, 42vw); width: min(320px, 42vw); border-top: 0; border-radius: 0; }
 }
 
-/* Fenetre des permissions */
 .wp-sheet { padding: clamp(18px, 4vw, 24px); }
 
 .wp-perm-row {
