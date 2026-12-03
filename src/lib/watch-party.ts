@@ -36,6 +36,8 @@ export interface WatchRoom {
   playback_time: number;
   is_playing: boolean;
   playback_rate: number;
+  /** Contrôle partagé : tout participant peut piloter la lecture. */
+  shared_control?: boolean;
   created_at: string;
   updated_at: string;
   expires_at: string;
@@ -222,6 +224,19 @@ export async function updateRoomMedia(
 
   if (error) {
     console.error('Error updating room media:', error);
+    return false;
+  }
+  return true;
+}
+
+/** Active ou désactive le contrôle partagé de la salle. */
+export async function setSharedControl(roomId: string, on: boolean): Promise<boolean> {
+  const { error } = await supabase
+    .from('watch_rooms')
+    .update({ shared_control: on } as never)
+    .eq('id', roomId);
+  if (error) {
+    console.error('Error updating shared control:', error);
     return false;
   }
   return true;
