@@ -41,7 +41,7 @@ function fmtTime(s: number): string {
 
 /**
  * Synchro Watch Party.
- * - Le droit de contrôler vient du rôle réel (hôte ou admin avec canControl).
+ * - Le droit de contrôler vient du rôle réel (hôte, admin avec canControl) ou du contrôle partagé.
  * - request_sync est envoyé dès SUBSCRIBED (le rejoignant se recale immédiatement).
  * - La latence réseau est compensée côté destinataire.
  * - Les messages système sont postés dans le chat à chaque action de contrôle.
@@ -57,7 +57,11 @@ export function useWatchParty({ room, onSync, onRoomUpdate }: UseWatchPartyOptio
   const participantId = getParticipantId();
   const isHostUser = isHost(room);
   const me = participants.find((p) => p.participant_id === participantId);
-  const canControl = isHostUser || me?.role === 'host' || !!(me?.role === 'admin' && me.permissions?.canControl);
+  const canControl =
+    isHostUser ||
+    me?.role === 'host' ||
+    !!(me?.role === 'admin' && me.permissions?.canControl) ||
+    (!!room.shared_control && !!me);
 
   const lastSyncRef = useRef(0);
   const lastDbWriteRef = useRef(0);
@@ -94,7 +98,9 @@ export function useWatchParty({ room, onSync, onRoomUpdate }: UseWatchPartyOptio
         }
         return;
       }
-      if (canControlRef.current && data.type !== 'state') return;
+      // En contrôle partagé, plusieurs personnes contrôlent : on applique quand même
+      // les actions explicites des autres (play/pause/seek), jamais les « state » de recalage.
+      if (canControlRef.current && data.type === 'state') return;
 
       // Compense la latence réseau quand la lecture tourne.
       const latency = Math.max(0, Math.min(3, (Date.now() - data.timestamp) / 1000));
@@ -135,12 +141,13 @@ export function useWatchParty({ room, onSync, onRoomUpdate }: UseWatchPartyOptio
 
   const broadcastAction = useCallback((type: 'play' | 'pause' | 'seek', time: number) => {
     if (!canControlRef.current) return;
+    lastSyncRef.current = time;
     send({ type, time, playing: type === 'play' ? true : type === 'pause' ? false : stateRef.current.is_playing });
     // Message système dans le chat.
     const name = myNameRef.current;
     if (type === 'play') void sendSystemMessage(room.id, `▶ ${name} a repris la lecture`);
     else if (type === 'pause') void sendSystemMessage(room.id, `⏸ ${name} a mis en pause`);
-    else if (type === 'seek') void sendSystemMessage(room.id, `⏩ ${name} a avancé à ${fmtTime(time)}`);
+    else if (type === 'seek') void sendSystemMessage(room.id, `⏩ ${name} a déplacé la lecture à ${fmtTime(time)}`);
   }, [send, room.id]);
 
   const syncPlayback = useCallback(async (state: Partial<PlaybackState>, force = false) => {
