@@ -181,6 +181,9 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
           if (data.user && canControl) { broadcastAction('seek', Number(data.t) || 0); void syncPlayback({ playback_time: Number(data.t) || 0 }); }
           else if (data.user && !canControl) { post({ netfly: 'seek', t: Number(playbackState.playback_time) }); requestSync(); setLockBump((n) => n + 1); }
           break;
+        case 'locked-action':
+          if (!canControl) { requestSync(); setLockBump((n) => n + 1); }
+          break;
         case 'progress':
           readyRef.current = true;
           if (canControl) void syncPlayback({ playback_time: Number(data.t) || 0 });
