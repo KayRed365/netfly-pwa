@@ -1,10 +1,18 @@
 /**
  * Stickers animés de la Watch Party.
  *
- * L'ancien sélecteur appelait une fonction "telegram-stickers" hébergée dans
- * l'ancienne base Supabase, qui a été supprimée : la fonction n'existe plus.
- * En attendant de la redéployer, on utilise les emojis animés Noto de Google,
- * servis directement par leur CDN (aucun octet ne passe par nos serveurs).
+ * Deux sources complémentaires :
+ *  1. Packs Noto (Google) servis par le CDN gstatic : instantanés, toujours
+ *     disponibles, aucun octet ne passe par nos serveurs. Ils servent de
+ *     secours et de contenu par défaut.
+ *  2. Packs Telegram via telegram-sticker-api.onrender.com (voir
+ *     src/lib/stickers-api.ts), chargés à la demande quand l'utilisateur ouvre
+ *     l'onglet du pack. Si le service dort ou échoue, les packs Noto restent.
+ *
+ * Un sticker est identifié en base par `sticker_id` :
+ *   - "noto:<code>"  → emoji animé Noto
+ *   - une URL http(s) → sticker Telegram (Cloudinary), webp ou webm
+ * stickerSrc() résout l'id en URL affichable par <StickerImage>.
  */
 export interface StickerPackDef {
   id: string;
@@ -29,7 +37,7 @@ export function stickerUrl(code: string): string {
   return `https://fonts.gstatic.com/s/e/notoemoji/latest/${code}/512.webp`;
 }
 
-/** Id stocké en base : "noto:<code>". Les anciens ids Telegram restent lisibles s'ils sont des URL. */
+/** Résout un sticker_id stocké en base vers une URL affichable, ou null. */
 export function stickerSrc(stickerId?: string | null): string | null {
   if (!stickerId) return null;
   if (stickerId.startsWith('noto:')) return stickerUrl(stickerId.slice(5));
