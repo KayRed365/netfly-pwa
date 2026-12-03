@@ -9,12 +9,11 @@ import { PLAYER_URL } from './player-bridge';
  * 3. extraction des flux (/api/catalog/sources) ;
  * 4. leurres écartés (Voe : vidéo de test), doublons retirés, HLS puis MP4 puis lecteurs.
  *
- * Lecteurs hébergeurs (type « embed ») : avant, ils étaient TOUS jetés. Sur un anime
- * (ex. The Promised Neverland S1É1) il ne restait que les 2 flux Ansembed extraits côté
- * serveur ; si ces flux refusent le navigateur, la fiche n'avait plus aucune issue alors
- * que Voe, Uqload et Vidmoly existaient chez AnimeSama. Ils sont maintenant conservés et
- * placés APRÈS les flux directs : le Player les ouvre en iframe si les flux échouent.
- * Passer `embeds: false` pour n'obtenir que des flux synchronisables (Watch Party).
+ * Lecteurs hébergeurs (type « embed ») : jetés jusqu'ici. Sur un anime (ex. The Promised
+ * Neverland S1É1) il ne restait que les 2 flux Ansembed ; si ces flux échouent, plus aucune
+ * issue alors que Voe et Uqload existaient chez AnimeSama. Avec `embeds: true`, ils sont
+ * conservés APRÈS les flux directs, avec un libellé « · Lecteur » (voir sourceLabel).
+ * Défaut false : la Watch Party ne doit recevoir que des flux synchronisables.
  *
  * La clé d'API reste côté serveur du Player. En cas d'échec, renvoie [].
  */
@@ -36,7 +35,7 @@ export interface ExtractQuery {
   kind: 'movie' | 'series';
   season?: number;
   episode?: number;
-  /** Garder les lecteurs hébergeurs (iframe) en repli. Défaut : true. */
+  /** Garder aussi les lecteurs hébergeurs (iframe) en repli. Défaut : false. */
   embeds?: boolean;
 }
 
@@ -46,7 +45,7 @@ const TTL = 10 * 60 * 1000;
 const KNOWN = /^(uqload|voe|dood|vidzy|vidmoly|filemoon|ansembed|vidara|streamtape|mixdrop|sibnet|sendvid|frembed)/i;
 
 /** Voe change de domaine en permanence (megankiddifference.com, shannonpersonalcost.com…) :
- *  son format d'embed /e/<12 caractères> permet de le reconnaître et de l'afficher sous son vrai nom. */
+ *  son format d'embed /e/<id> permet de l'afficher sous son vrai nom. */
 function hosterName(raw: string, url: string): string {
   const name = String(raw || '').trim();
   if (KNOWN.test(name)) return name;
@@ -87,7 +86,6 @@ export function normTitle(s: string): string {
     .replace(/\s+/g, ' ');
 }
 
-/** Correspondance de titre : égalité, ou l'un contient l'autre (mots entiers). */
 function titleMatches(entryTitle: string, wanted: string[]): boolean {
   const e = normTitle(entryTitle);
   if (!e) return false;
@@ -117,7 +115,7 @@ function pickEntry(entries: any[], p: ExtractQuery, group?: 'anime'): any | null
 }
 
 async function sourcesForGroup(p: ExtractQuery, group?: 'anime'): Promise<ExtractedSource[]> {
-  const withEmbeds = p.embeds !== false;
+  const withEmbeds = p.embeds === true;
   const queries = Array.from(new Set([p.title, p.originalTitle].filter(Boolean))) as string[];
   let pick: any = null;
   for (const q of queries) {
