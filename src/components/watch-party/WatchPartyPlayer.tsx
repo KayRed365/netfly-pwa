@@ -43,16 +43,21 @@ interface WatchPartyPlayerProps {
 
 function initials(name: string) { return (name || '?').trim().slice(0, 2).toUpperCase(); }
 
-function FadeHint({ children, show }: { children: React.ReactNode; show: boolean }) {
+/**
+ * Bandeau discret qui réapparaît à CHAQUE tentative bloquée.
+ * `trigger` est un compteur monotone : un simple booléen basculé ratait une
+ * fois sur deux car l'effet ignorait le retour à false.
+ */
+function FadeHint({ children, trigger }: { children: React.ReactNode; trigger: number }) {
   const [visible, setVisible] = useState(false);
   const timer = useRef<number>(0);
   useEffect(() => {
-    if (!show) return;
+    if (!trigger) return;
     setVisible(true);
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => setVisible(false), TOAST_DURATION);
     return () => window.clearTimeout(timer.current);
-  }, [show]);
+  }, [trigger]);
   if (!visible) return null;
   return <p className="wp-locked-hint glass">{children}</p>;
 }
@@ -74,7 +79,7 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
   const [copied, setCopied] = useState(false);
   const [synced, setSynced] = useState(true);
   const [dead, setDead] = useState(false);
-  const [lockedHint, setLockedHint] = useState(false);
+  const [lockBump, setLockBump] = useState(0);
 
   const amHost = isRoomHost(currentRoom);
   const isLive = currentRoom.media_type === 'live';
@@ -170,11 +175,11 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
           break;
         case 'pause':
           if (data.user && canControl) { broadcastAction('pause', Number(data.t) || 0); void syncPlayback({ is_playing: false, playback_time: Number(data.t) || 0 }); }
-          else if (data.user && !canControl) { post({ netfly: 'play' }); setLockedHint((v) => !v); }
+          else if (data.user && !canControl) { post({ netfly: 'play' }); requestSync(); setLockBump((n) => n + 1); }
           break;
         case 'seeked':
           if (data.user && canControl) { broadcastAction('seek', Number(data.t) || 0); void syncPlayback({ playback_time: Number(data.t) || 0 }); }
-          else if (data.user && !canControl) { post({ netfly: 'seek', t: Number(playbackState.playback_time) }); setLockedHint((v) => !v); }
+          else if (data.user && !canControl) { post({ netfly: 'seek', t: Number(playbackState.playback_time) }); requestSync(); setLockBump((n) => n + 1); }
           break;
         case 'progress':
           readyRef.current = true;
@@ -187,7 +192,7 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [canControl, isLive, broadcastAction, syncPlayback, playbackState.playback_time, playbackState.is_playing, post, failover]);
+  }, [canControl, isLive, broadcastAction, syncPlayback, requestSync, playbackState.playback_time, playbackState.is_playing, post, failover]);
 
   useEffect(() => { post({ netfly: 'lock', on: !canControl }); }, [canControl, post]);
 
@@ -244,7 +249,7 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
         {playerSrc && !dead ? <iframe key={playerSrc} ref={frameRef} src={playerSrc} title="Netfly Player" className="h-full w-full border-0" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen />
         : dead ? <div className="flex h-full flex-col items-center justify-center gap-4 px-6 text-center"><span className="glass-icon !h-16 !w-16"><Radio className="h-7 w-7 text-[var(--gold-bright)]" strokeWidth={1.6} /></span><div><p className="text-[var(--fs-body)] font-semibold">Cette source ne répond pas</p><p className="mt-1 text-[var(--fs-meta)] text-white/55">Le flux ne répond pas. Essayez une autre chaîne ou réessayez.</p></div><div className="flex gap-2"><button onClick={retry} className="glass-button glass-gold">Réessayer</button>{canChangeMedia && <button onClick={() => setShowSelector(true)} className="glass-button">Autre contenu</button>}</div></div>
         : <div className="flex h-full flex-col items-center justify-center gap-4 px-6 text-center"><span className="glass-icon !h-16 !w-16"><Film className="h-7 w-7 text-[var(--gold-bright)]" strokeWidth={1.6} /></span><div><p className="text-[var(--fs-body)] font-semibold">Aucun contenu dans cette salle</p><p className="mt-1 text-[var(--fs-meta)] text-white/55">{canChangeMedia ? 'Choisissez un film, une série ou une chaîne en direct.' : "L'hôte va choisir un contenu."}</p></div>{canChangeMedia && <button onClick={() => setShowSelector(true)} className="glass-button-primary" style={{ padding: '11px 24px' }}><Film className="h-4 w-4" /> Choisir un contenu</button>}</div>}
-        <FadeHint show={lockedHint}><Shield className="h-3.5 w-3.5" /> Seul l'hôte contrôle la lecture</FadeHint>
+        <FadeHint trigger={lockBump}><Shield className="h-3.5 w-3.5" /> Seul l'hôte contrôle la lecture</FadeHint>
       </main>
       {showChat && <aside className="wp-side"><div className="flex h-full flex-col"><div className="flex items-center justify-between px-3 py-2"><button onClick={() => setShowMembers((v) => !v)} className="flex items-center gap-2 text-[13px] font-semibold"><Users className="h-4 w-4 text-[var(--gold-bright)]" /> {participants.length}</button><button onClick={() => setShowChat(false)} className="wp-tool !h-8 !w-8" aria-label="Fermer"><X className="h-4 w-4" /></button></div><div className="min-h-0 flex-1"><ChatPanel roomId={currentRoom.id} /></div></div></aside>}
     </div>
