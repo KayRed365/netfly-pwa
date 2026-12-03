@@ -12,7 +12,6 @@ import {
   Youtube,
   Clock,
   Calendar,
-  ThumbsUp,
   Users,
 } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
@@ -30,7 +29,6 @@ import {
 } from '@/lib/api';
 import { normalizeRating } from '@/lib/ratings';
 import { WatchRoom } from '@/lib/watch-party';
-import { getUserVote } from '@/lib/votes';
 
 function getYoutubeEmbedUrl(url: string) {
   if (!url) return '';
@@ -94,7 +92,6 @@ export default function SeriesDetail() {
         const data = await getSeriesDetails(cleanName);
         setSeries(data);
         setIsFav(isFavorite(seriesName));
-        getUserVote(seriesName);
       } catch {
         // ignore
       } finally {
@@ -332,18 +329,6 @@ export default function SeriesDetail() {
             <span className="glass-button !py-1.5 !px-3">
               {series.total_episodes} &eacute;pisode{series.total_episodes > 1 ? 's' : ''}
             </span>
-            {currentSeason.likes && (
-              <span className="glass-button !py-1.5 !px-3 flex items-center gap-1.5">
-                <ThumbsUp className="h-4 w-4" />
-                {currentSeason.likes.toLocaleString()}
-              </span>
-            )}
-            {currentSeason.vote_count && (
-              <span className="glass-button !py-1.5 !px-3 flex items-center gap-1.5">
-                <Users className="h-4 w-4" />
-                {currentSeason.vote_count} votes
-              </span>
-            )}
           </div>
 
           {currentSeason.description && (
