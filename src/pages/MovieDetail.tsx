@@ -1,11 +1,10 @@
 import { useState, useEffect } from 'react';
-import { useSearchParams, Link, useNavigate } from 'react-router-dom';
+import { useSearchParams, Link } from 'react-router-dom';
 import {
   Play,
   Plus,
   Check,
   Share2,
-  ThumbsUp,
   Star,
   Clock,
   Calendar,
@@ -31,7 +30,6 @@ import {
 } from '@/lib/api';
 import { normalizeRating } from '@/lib/ratings';
 import { WatchRoom } from '@/lib/watch-party';
-import { getUserVote, toggleLike } from '@/lib/votes';
 
 function getYoutubeEmbedUrl(url: string) {
   if (!url) return '';
@@ -49,11 +47,10 @@ function getYoutubeEmbedUrl(url: string) {
   return url;
 }
 
-type TabType = 'overview' | 'cast' | 'videos' | 'comments';
+type TabType = 'overview' | 'cast' | 'videos';
 
 export default function MovieDetail() {
   const [searchParams] = useSearchParams();
-  const navigate = useNavigate();
   const movieUrl = searchParams.get('url') || '';
 
   const [movie, setMovie] = useState<MovieDetails | null>(null);
@@ -65,8 +62,6 @@ export default function MovieDetail() {
   const [imageLoaded, setImageLoaded] = useState(false);
   const [showWatchPartyModal, setShowWatchPartyModal] = useState(false);
   const [activeWatchRoom, setActiveWatchRoom] = useState<WatchRoom | null>(null);
-  const [userVote, setUserVote] = useState<'like' | 'dislike' | null>(null);
-  const [likesCount, setLikesCount] = useState(0);
 
   useEffect(() => {
     async function fetchMovie() {
@@ -76,8 +71,6 @@ export default function MovieDetail() {
         const data = await getMovieDetails(movieUrl);
         setMovie(data);
         setIsFav(isFavorite(movieUrl));
-        setUserVote(getUserVote(movieUrl));
-        setLikesCount(data.likes || 0);
 
         const continueWatching = JSON.parse(localStorage.getItem('continueWatching') || '[]');
         const existing = continueWatching.find((i: any) => i.url === movieUrl);
@@ -110,16 +103,6 @@ export default function MovieDetail() {
       cover: movie.cover,
     });
     setIsFav(newState);
-  };
-
-  const handleLike = () => {
-    const newVote = toggleLike(movieUrl);
-    setUserVote(newVote);
-    if (newVote === 'like') {
-      setLikesCount(prev => prev + 1);
-    } else {
-      setLikesCount(prev => Math.max(0, prev - 1));
-    }
   };
 
   const handleShare = async () => {
@@ -214,7 +197,6 @@ export default function MovieDetail() {
     { id: 'overview', label: "Vue d'ensemble" },
     { id: 'cast', label: 'Casting' },
     { id: 'videos', label: 'Vid\u00E9os' },
-    { id: 'comments', label: 'Commentaires' },
   ];
 
   const displayedCast = showAllCast ? movie.cast : movie.cast?.slice(0, 8);
@@ -278,18 +260,6 @@ export default function MovieDetail() {
                 {movie.details.language}
               </span>
             )}
-            {movie.likes && (
-              <span className="glass-button !py-1.5 !px-3 flex items-center gap-1.5">
-                <ThumbsUp className="h-4 w-4" />
-                {movie.likes.toLocaleString()}
-              </span>
-            )}
-            {movie.vote_count && (
-              <span className="glass-button !py-1.5 !px-3 flex items-center gap-1.5">
-                <Users className="h-4 w-4" />
-                {movie.vote_count} votes
-              </span>
-            )}
           </div>
 
           {movie.details?.genres && movie.details.genres.length > 0 && (
@@ -323,13 +293,6 @@ export default function MovieDetail() {
               className={`glass-button !p-4 ${isFav ? 'bg-primary text-primary-foreground' : ''}`}
             >
               {isFav ? <Check className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
-            </button>
-            <button
-              onClick={handleLike}
-              className={`glass-button !px-4 !py-4 flex items-center gap-2 ${userVote === 'like' ? 'bg-primary/20 text-primary' : ''}`}
-            >
-              <ThumbsUp className={`h-5 w-5 ${userVote === 'like' ? 'fill-current' : ''}`} />
-              <span className="text-sm font-medium">{likesCount.toLocaleString()}</span>
             </button>
             <button onClick={handleShare} className="glass-button !p-4">
               <Share2 className="h-5 w-5" />
@@ -380,18 +343,6 @@ export default function MovieDetail() {
                         Budget
                       </dt>
                       <dd className="mt-1 font-medium">{movie.details.budget}</dd>
-                    </div>
-                  )}
-                  {movie.vote_count && (
-                    <div>
-                      <dt className="text-sm text-muted-foreground">Votes</dt>
-                      <dd className="mt-1 font-medium">{movie.vote_count.toLocaleString()}</dd>
-                    </div>
-                  )}
-                  {movie.likes && (
-                    <div>
-                      <dt className="text-sm text-muted-foreground">J'aime</dt>
-                      <dd className="mt-1 font-medium">{movie.likes.toLocaleString()}</dd>
                     </div>
                   )}
                 </dl>
