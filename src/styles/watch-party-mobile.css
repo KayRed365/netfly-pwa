@@ -1,0 +1,8 @@
+/* ChatPanel fixe une largeur inline sur le panneau (redimensionnement PC).
+   Sur mobile, le chat est empilé sous la vidéo : il doit prendre toute la largeur. */
+@media (max-width: 767px) {
+  .wp-side { width: 100% !important; max-width: 100% !important; }
+}
+@media (max-width: 950px) and (orientation: landscape) {
+  .wp-side { width: min(320px, 42vw) !important; }
+}
