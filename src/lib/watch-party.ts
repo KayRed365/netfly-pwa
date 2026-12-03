@@ -1,11 +1,21 @@
 import { supabase } from '@/integrations/supabase/client';
 import {
   getParticipantSecret,
+  getParticipantSecretByCode,
   setParticipantSecret,
   getHostSecret,
   setHostSecret,
   clearRoomSecrets,
 } from './watch-party-secrets';
+
+/**
+ * Appel RPC non typé : les types générés (integrations/supabase/types.ts) ne
+ * déclarent pas encore les fonctions wp_*. On garde un seul point d'entrée.
+ */
+async function rpc<T = unknown>(fn: string, args: Record<string, unknown>): Promise<{ data: T | null; error: unknown }> {
+  const res = await (supabase.rpc as unknown as (f: string, a: Record<string, unknown>) => Promise<{ data: T | null; error: unknown }>)(fn, args);
+  return { data: res.data, error: res.error };
+}
 
 export function getParticipantId(): string {
   let id = localStorage.getItem('watch_party_participant_id');
@@ -111,7 +121,7 @@ export async function createRoom(
   const hostId = getParticipantId();
   try { localStorage.setItem('watch_party_name', hostName); } catch { /* ignore */ }
 
-  const { data, error } = await supabase.rpc('wp_create_room', {
+  const { data, error } = await rpc<{ room: WatchRoom; host_secret: string; participant_secret: string }>('wp_create_room', {
     p_host_id: hostId,
     p_host_name: hostName,
     p_title: title,
@@ -120,59 +130,50 @@ export async function createRoom(
     p_cover_url: coverUrl || null,
   });
 
-  if (error || !data || !(data as { room?: WatchRoom }).room) {
+  if (error || !data || !data.room) {
     console.error('Error creating room:', error);
     return null;
   }
 
-  const payload = data as { room: WatchRoom; host_secret: string; participant_secret: string };
-  setHostSecret(payload.room.id, payload.host_secret);
-  setParticipantSecret(payload.room.id, payload.participant_secret);
-  return payload.room;
+  setHostSecret(data.room.id, data.host_secret, data.room.code);
+  setParticipantSecret(data.room.id, data.participant_secret, data.room.code);
+  return data.room;
 }
 
 /**
  * Rejoint une salle par son code via wp_join_room.
- * La base renvoie un secret d'identité (jeton) la première fois ; on le réutilise
- * ensuite. Si l'identité a déjà été revendiquée par un autre navigateur,
- * `identity_locked` est vrai et ce client reste en lecture seule (aucun droit).
+ * La base renvoie un secret d'identité la première fois ; on le renvoie
+ * ensuite pour prouver qu'on est bien le même navigateur. Si l'identité a été
+ * revendiquée par un autre appareil, `identity_locked` est vrai et ce client
+ * reste en lecture seule (aucun droit d'administration).
  */
 export async function joinRoom(code: string, participantName: string): Promise<WatchRoom | null> {
   const participantId = getParticipantId();
   try { localStorage.setItem('watch_party_name', participantName); } catch { /* ignore */ }
 
-  const { data, error } = await supabase.rpc('wp_join_room', {
+  const { data, error } = await rpc<{
+    room: WatchRoom | null;
+    participant_secret: string | null;
+    host_secret: string | null;
+    identity_locked?: boolean;
+  }>('wp_join_room', {
     p_code: code.toUpperCase(),
     p_participant_id: participantId,
     p_participant_name: participantName,
-    p_secret: getParticipantSecretForCode(code) || null,
+    p_secret: getParticipantSecretByCode(code),
   });
 
-  if (error || !data || !(data as { room?: WatchRoom }).room) {
+  if (error || !data || !data.room) {
     console.error('Room not found:', error);
     return null;
   }
 
-  const payload = data as {
-    room: WatchRoom;
-    participant_secret: string | null;
-    host_secret: string | null;
-    identity_locked?: boolean;
-  };
-
-  if (payload.participant_secret) setParticipantSecret(payload.room.id, payload.participant_secret);
-  if (payload.host_secret) setHostSecret(payload.room.id, payload.host_secret);
-  if (payload.identity_locked) {
-    console.warn('Identité déjà revendiquée par un autre appareil : lecture seule.');
+  if (data.participant_secret) setParticipantSecret(data.room.id, data.participant_secret, data.room.code);
+  if (data.host_secret) setHostSecret(data.room.id, data.host_secret, data.room.code);
+  if (data.identity_locked) {
+    console.warn('[watch-party] Identité déjà revendiquée par un autre appareil : lecture seule.');
   }
-  return payload.room;
-}
-
-/** Le secret est indexé par roomId, mais au join on n'a que le code : on tente via la salle déjà connue. */
-function getParticipantSecretForCode(_code: string): string | null {
-  // Au premier join on ne connaît pas encore le roomId ; le secret sera émis par la base.
-  // Les rejoins suivants passent par joinRoom(roomId déjà en mémoire) côté hook.
-  return null;
+  return data.room;
 }
 
 export async function getRoomByCode(code: string): Promise<WatchRoom | null> {
@@ -251,15 +252,14 @@ export async function updateParticipantRole(
   role: 'admin' | 'viewer',
   permissions: ParticipantPermissions
 ): Promise<boolean> {
-  const actorId = getParticipantId();
   const secret = getParticipantSecret(roomId);
   if (!secret) {
-    console.error('Pas de jeton d’identité : impossible de changer un rôle.');
+    console.error('[watch-party] Pas de jeton d’identité : changement de rôle refusé.');
     return false;
   }
-  const { data, error } = await supabase.rpc('wp_set_role', {
+  const { data, error } = await rpc<boolean>('wp_set_role', {
     p_room: roomId,
-    p_actor_id: actorId,
+    p_actor_id: getParticipantId(),
     p_actor_secret: secret,
     p_target_id: participantId,
     p_role: role,
@@ -273,20 +273,12 @@ export async function updateParticipantRole(
 }
 
 export async function kickParticipant(roomId: string, participantId: string): Promise<boolean> {
-  const actorId = getParticipantId();
   const secret = getParticipantSecret(roomId);
   if (!secret) return false;
 
-  // notifie l'expulsé en temps réel
-  const channel = supabase.channel(`kick-${roomId}`, { config: { broadcast: { self: false } } });
-  await channel.subscribe();
-  await channel.send({ type: 'broadcast', event: 'force_leave', payload: { kicked_participant_id: participantId } });
-  await new Promise((r) => setTimeout(r, 300));
-  supabase.removeChannel(channel);
-
-  const { data, error } = await supabase.rpc('wp_kick', {
+  const { data, error } = await rpc<boolean>('wp_kick', {
     p_room: roomId,
-    p_actor_id: actorId,
+    p_actor_id: getParticipantId(),
     p_actor_secret: secret,
     p_target_id: participantId,
   });
@@ -294,6 +286,13 @@ export async function kickParticipant(roomId: string, participantId: string): Pr
     console.error('Error kicking participant:', error || 'refusé');
     return false;
   }
+
+  // l'expulsion est enregistrée : on prévient l'expulsé en temps réel
+  const channel = supabase.channel(`kick-${roomId}`, { config: { broadcast: { self: false } } });
+  await channel.subscribe();
+  await channel.send({ type: 'broadcast', event: 'force_leave', payload: { kicked_participant_id: participantId } });
+  await new Promise((r) => setTimeout(r, 300));
+  supabase.removeChannel(channel);
   return true;
 }
 
@@ -314,20 +313,19 @@ export function subscribeToKickEvents(roomId: string, onKicked: () => void): () 
  * gardent leur ligne (sinon ils reviendraient en « Spectateur »).
  */
 export async function leaveRoom(roomId: string): Promise<void> {
-  const participantId = getParticipantId();
   const secret = getParticipantSecret(roomId);
   if (!secret) return;
-  await supabase.rpc('wp_leave', { p_room: roomId, p_pid: participantId, p_secret: secret });
+  await rpc('wp_leave', { p_room: roomId, p_pid: getParticipantId(), p_secret: secret });
 }
 
-export async function deleteRoom(roomId: string): Promise<void> {
+export async function deleteRoom(roomId: string, code?: string): Promise<void> {
   const secret = getHostSecret(roomId);
   if (!secret) {
-    console.error('Pas de secret d’hôte : suppression refusée.');
+    console.error('[watch-party] Pas de secret d’hôte : suppression refusée.');
     return;
   }
-  await supabase.rpc('wp_delete_room', { p_room: roomId, p_host_secret: secret });
-  clearRoomSecrets(roomId);
+  await rpc('wp_delete_room', { p_room: roomId, p_host_secret: secret });
+  clearRoomSecrets(roomId, code);
 }
 
 /** Envoie un message système centré dans le chat (style WhatsApp). */
