@@ -8,10 +8,9 @@ interface EmojiReactionPickerProps {
 }
 
 /**
- * Réactions live qui flottent au-dessus de la vidéo.
- * `code` est le point de code Noto : la vignette du sélecteur est l'emoji
- * ANIMÉ Noto (même rendu que ce qui s'affichera sur la vidéo), pas l'emoji
- * système plat qui variait d'un appareil à l'autre.
+ * Réactions live simples qui flottent au-dessus de la vidéo.
+ * Volontairement réduit à 8 réactions courantes : la grille de 12 emojis animés
+ * était lourde à l'ouverture et peu utilisée au-delà des classiques.
  */
 export const LIVE_EMOJIS = [
   { id: 'heart', code: '2764_fe0f', label: 'Cœur' },
@@ -21,11 +20,7 @@ export const LIVE_EMOJIS = [
   { id: 'clap', code: '1f44f', label: 'Bravo' },
   { id: 'thumbsup', code: '1f44d', label: "J'aime" },
   { id: 'sad', code: '1f622', label: 'Triste' },
-  { id: 'angry', code: '1f621', label: 'En colère' },
-  { id: 'love', code: '1f60d', label: 'Adore' },
-  { id: 'skull', code: '1f480', label: 'Mort de rire' },
   { id: 'hundred', code: '1f4af', label: '100' },
-  { id: 'eyes', code: '1f440', label: 'Yeux' },
 ];
 
 export default function EmojiReactionPicker({ onSelect, onClose }: EmojiReactionPickerProps) {
@@ -38,7 +33,6 @@ export default function EmojiReactionPicker({ onSelect, onClose }: EmojiReaction
       if (ref.current && !ref.current.contains(e.target as Node)) onClose();
     };
     window.addEventListener('keydown', key);
-    // délai 0 pour ne pas intercepter le clic qui vient d'ouvrir le tray
     const t = setTimeout(() => window.addEventListener('pointerdown', down), 0);
     return () => {
       window.removeEventListener('keydown', key);
