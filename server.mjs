@@ -10,6 +10,17 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'dist');
 const PORT = Number(process.env.PORT) || 3000;
 const INDEX = path.join(ROOT, 'index.html');
 
+// === BFF (Backend-For-Frontend) ========================================
+// Le navigateur ne voit JAMAIS la clé d'API. Il appelle notre propre domaine
+// sur /api/*, et c'est ce serveur qui ajoute l'en-tête X-API-Key avant de
+// relayer vers l'API upstream. VITE_API_KEY n'existe plus dans le bundle.
+const API_UPSTREAM = (process.env.API_UPSTREAM || '').replace(/\/+$/, '');
+const API_KEY = process.env.API_KEY || '';
+if (!API_UPSTREAM || !API_KEY) {
+  console.warn('[server] API_UPSTREAM ou API_KEY manquante : /api/* répondra 503.');
+}
+// =======================================================================
+
 if (!fs.existsSync(INDEX)) {
   console.error('[server] dist/index.html introuvable : lancez `npm run build` avant `npm start`.');
   process.exit(1);
@@ -67,6 +78,50 @@ function serveFile(req, res, file, status = 200) {
   });
 }
 
+async function proxyApi(req, res, originalUrl) {
+  if (!API_UPSTREAM || !API_KEY) {
+    return send(res, 503, JSON.stringify({ error: 'api_not_configured' }),
+      { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  }
+  // On enlève le préfixe `/api` et on conserve la querystring d'origine.
+  const idxQ = originalUrl.indexOf('?');
+  const pathPart = idxQ >= 0 ? originalUrl.slice(0, idxQ) : originalUrl;
+  const qs = idxQ >= 0 ? originalUrl.slice(idxQ) : '';
+  const upstreamPath = pathPart.replace(/^\/api/, '') || '/';
+  const target = API_UPSTREAM + upstreamPath + qs;
+
+  try {
+    const upstream = await fetch(target, {
+      method: req.method,
+      headers: {
+        'X-API-Key': API_KEY,
+        'User-Agent': req.headers['user-agent'] || 'netfly-pwa',
+        'Accept': req.headers['accept'] || '*/*',
+        'Accept-Language': req.headers['accept-language'] || 'fr',
+      },
+      redirect: 'follow',
+    });
+    const outHeaders = {
+      ...SECURITY_HEADERS,
+      'Cache-Control': upstream.headers.get('cache-control') || 'no-store',
+    };
+    const ct = upstream.headers.get('content-type'); if (ct) outHeaders['Content-Type'] = ct;
+    res.writeHead(upstream.status, outHeaders);
+    if (req.method === 'HEAD' || !upstream.body) return res.end();
+    const reader = upstream.body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!res.write(Buffer.from(value))) await new Promise(r => res.once('drain', r));
+      }
+    } finally { res.end(); }
+  } catch (e) {
+    send(res, 502, JSON.stringify({ error: 'upstream_unreachable', message: String(e && e.message || e) }),
+      { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  }
+}
+
 const startedAt = Date.now();
 
 http.createServer((req, res) => {
@@ -77,9 +132,14 @@ http.createServer((req, res) => {
   catch { return send(res, 400, 'Bad request'); }
 
   if (pathname === '/health' || pathname === '/ready') {
-    return send(res, 200, JSON.stringify({ status: 'ok', uptime_s: Math.round((Date.now() - startedAt) / 1000) }),
-      { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    return send(res, 200, JSON.stringify({
+      status: 'ok',
+      uptime_s: Math.round((Date.now() - startedAt) / 1000),
+      bff: Boolean(API_UPSTREAM && API_KEY),
+    }), { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   }
+
+  if (pathname === '/api' || pathname.startsWith('/api/')) return proxyApi(req, res, req.url);
 
   // Anti traversée de répertoire : le chemin résolu doit rester sous dist/
   const file = path.normalize(path.join(ROOT, pathname));
@@ -92,4 +152,4 @@ http.createServer((req, res) => {
     // Route SPA (react-router) : on sert index.html
     serveFile(req, res, INDEX);
   });
-}).listen(PORT, () => console.log(`[server] PWA servie sur le port ${PORT}`));
+}).listen(PORT, () => console.log(`[server] PWA servie sur le port ${PORT} · BFF ${API_UPSTREAM && API_KEY ? 'actif' : 'désactivé'}`));

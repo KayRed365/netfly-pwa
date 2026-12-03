@@ -2,11 +2,13 @@
  * Lecture par episode. Le navigateur ne manipule que des jetons nf_ : ni ID
  * IMDb, ni URL d'hebergeur. Le titre et l'annee de la fiche sont renvoyes au
  * serveur pour lui eviter un aller-retour vers IMDb.
+ *
+ * BFF : les appels partent vers notre propre domaine, `/api/v2/...`. Le serveur
+ * ajoute l'en-tete X-API-Key avant de relayer vers l'upstream.
  */
 import { userLang } from './catalog-extra';
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
-const API_KEY = import.meta.env.VITE_API_KEY || '';
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '');
 
 export interface EpisodeSource {
   id: string;
@@ -30,8 +32,8 @@ function metaQuery(meta: TitleMeta) {
 }
 
 async function call<T>(path: string): Promise<T> {
-  if (!API_BASE_URL || !API_KEY) throw new Error('API non configuree');
-  const res = await fetch(`${API_BASE_URL}${path}`, { headers: { 'X-API-Key': API_KEY } });
+  // Pas d'en-tete X-API-Key : le BFF l'ajoute cote serveur.
+  const res = await fetch(`${API_BASE_URL}${path}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }

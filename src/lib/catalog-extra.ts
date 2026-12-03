@@ -2,11 +2,13 @@
  * Petits appels v2 complementaires, separes de catalog.ts pour ne pas le
  * reecrire. Le serveur traduit automatiquement (lang=fr par defaut) les
  * titres, resumes, anecdotes et repliques restes en anglais.
+ *
+ * BFF : appels vers notre propre domaine, `/api/v2/...`. Le serveur ajoute
+ * l'en-tete X-API-Key avant de relayer vers l'upstream.
  */
 import type { PosterSet, TitleCard } from './catalog';
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
-const API_KEY = import.meta.env.VITE_API_KEY || '';
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '');
 
 export function userLang(): string {
   const saved = localStorage.getItem('nf_lang');
@@ -17,9 +19,8 @@ export function userLang(): string {
 
 async function v2<T>(path: string): Promise<T> {
   const sep = path.includes('?') ? '&' : '?';
-  const res = await fetch(`${API_BASE_URL}/v2${path}${sep}lang=${userLang()}`, {
-    headers: { 'X-API-Key': API_KEY },
-  });
+  // Pas d'en-tete X-API-Key : le BFF l'ajoute cote serveur.
+  const res = await fetch(`${API_BASE_URL}/v2${path}${sep}lang=${userLang()}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
