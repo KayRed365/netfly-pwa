@@ -12,6 +12,7 @@ export interface BridgeSource {
   url: string;
   label?: string;
   lang?: string;
+  quality?: string;
 }
 
 export function buildPlayerUrl(p: { src: string; title?: string; sub?: string; t?: number; kind?: BridgeKind }): string {
@@ -23,13 +24,22 @@ export function buildPlayerUrl(p: { src: string; title?: string; sub?: string; t
 }
 
 export type PlayerMessage =
-  | { netfly: 'mounted' | 'close' }
+  | { netfly: 'mounted' | 'close' | 'watchparty' | 'ui-ready' | 'locked-action' }
   | { netfly: 'ready'; d: number | null; live?: boolean }
-  | { netfly: 'playing' | 'pause' | 'seeked' | 'ended'; t: number }
+  | { netfly: 'playing' | 'pause' | 'seeked' | 'ended'; t: number; user?: boolean }
   | { netfly: 'progress'; t: number; d: number | null }
   | { netfly: 'rate'; rate: number }
+  | { netfly: 'pick'; i: number }
   | { netfly: 'error'; code: string; detail?: string }
   | { netfly: 'state'; t: number; paused: boolean; rate: number; d: number | null };
+
+/** Messages envoyés par la PWA au Player (sens inverse). */
+export type HostMessage =
+  | { netfly: 'play' | 'pause' }
+  | { netfly: 'seek'; t: number }
+  | { netfly: 'volume'; v: number }
+  | { netfly: 'lock'; on: boolean }
+  | { netfly: 'sources'; list: BridgeSource[]; current: number };
 
 export function isPlayerMessage(e: MessageEvent): e is MessageEvent<PlayerMessage> {
   return !!PLAYER_ORIGIN && e.origin === PLAYER_ORIGIN && !!e.data && typeof e.data === 'object' && typeof (e.data as { netfly?: unknown }).netfly === 'string';
