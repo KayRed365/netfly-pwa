@@ -12,22 +12,15 @@ import '@/styles/player-bridge.css';
  *  - page d'hébergeur (Uqload, Vidzy, Dood, Voe, Filemoon… sans flux extrait) -> iframe de
  *    l'hébergeur lui-même.
  *
- * Relais : le Player passe LUI-MÊME par Onyx (/player/stream?url=) quand le flux
- * l'exige. La PWA ne doit donc jamais lui envoyer une URL déjà relayée, sinon il
- * la relaie une seconde fois (/player/stream?url=…/player/stream?url=…), ce que
- * le serveur ne sait pas lire. On transmet toujours l'URL d'origine.
+ * Temps indépendant de la source : `lastT` est mis à jour sur progress, seeked,
+ * pause et erreur (le Player renvoie sa dernière position). Il n'est jamais remis
+ * à 0 lors d'un changement de source : la nouvelle source reprend au même endroit.
+ * Seule limite : une page d'hébergeur en iframe ne nous donne pas son temps.
  *
- * Règle : une source ne reste jamais bloquée.
- *  - flux direct qui ne démarre pas en 15 s, ou erreur -> source suivante ;
- *  - toutes les sources épuisées -> écran « Aucune source ne répond » avec Réessayer.
- *
- * Menu Sources en mode hébergeur : un voile (.pb-veil) est posé entre l'iframe
- * de l'hébergeur et le menu. Sans lui, l'iframe captait le focus et le clic
- * (le menu se repliait tout seul au bout d'une seconde ou le clic était perdu).
+ * Relais : on transmet toujours l'URL d'origine au Player, il relaie lui-même.
  */
 const START_TIMEOUT = 15000;
 
-/** Retire un éventuel emballage `/player/stream?url=…` : on garde l'URL d'origine. */
 function stripRelay(url: string): string {
   let out = url;
   for (let i = 0; i < 3; i++) {
@@ -43,12 +36,6 @@ function stripRelay(url: string): string {
   return out;
 }
 
-/**
- * Services de redirection utilisés par les listes IPTV publiques (jmp2.uk et
- * assimilés) : l'URL ne finit pas par .m3u8, le flux n'apparaît qu'après la
- * redirection. Les traiter comme une page d'hébergeur ouvrait un lecteur tiers
- * au lieu du Netfly Player — exactement le symptôme « Lecteur jmp2 ».
- */
 const REDIRECTORS = /(^|\.)(jmp2\.uk|tinyurl\.com|bit\.ly|is\.gd|rb\.gy|cutt\.ly|shorturl\.at|t\.co)$/i;
 
 function isRedirector(url: string) {
@@ -117,12 +104,6 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
   const ref = frameRef ?? ownRef;
   const list = useMemo(() => expand(sources.filter((s) => s && /^https?:\/\//i.test(s.url))), [sources]);
 
-  /**
-   * En direct, TOUTE source passe par le Netfly Player : une chaîne Live n'est
-   * jamais une page d'hébergeur, et beaucoup de flux IPTV n'ont pas d'extension
-   * (.m3u8 absent, redirection, chemin opaque). Le Player suit la redirection,
-   * applique la politique de Referer et bascule seul sur le relais Onyx.
-   */
   const playable = useCallback((url: string) => kind === 'live' || isDirectStream(url), [kind]);
 
   const [idx, setIdx] = useState(0);
@@ -139,6 +120,12 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
   const watchdog = useRef<number | null>(null);
   const playerKind = kind === 'trailer' ? 'movie' : kind;
 
+  /** Ne garde qu'une position valide et non nulle : une erreur au démarrage ne doit pas effacer la reprise. */
+  const keepTime = (t: unknown) => {
+    const n = Number(t);
+    if (kind !== 'live' && Number.isFinite(n) && n > 1) lastT.current = n;
+  };
+
   const setViewBoth = (v: View) => {
     viewRef.current = v;
     setView(v);
@@ -149,7 +136,6 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
     watchdog.current = null;
   };
 
-  // Iframe du Player : fixée à l'ouverture, au « Réessayer » ou au retour depuis le mode hébergeur.
   const frameSrc = useMemo(() => {
     const s = list[playerIdx];
     return s && playable(s.url) ? buildPlayerUrl({ src: s.url, title, sub: sub || s.label, t: lastT.current, kind }) : '';
@@ -164,7 +150,6 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
 
   const armWatchdog = useCallback(() => {
     clearWatchdog();
-    // Le direct laisse au Player le temps de tenter seul le relais.
     const delay = kind === 'live' ? START_TIMEOUT + 10000 : START_TIMEOUT;
     watchdog.current = window.setTimeout(() => nextRef.current(), delay);
   }, [kind]);
@@ -242,6 +227,7 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
         case 'playing':
           playerAlive.current = true;
           clearWatchdog();
+          keepTime(m.t);
           if (m.netfly === 'ready') pushSources();
           break;
         case 'pick': {
@@ -253,17 +239,21 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
           onWatchParty?.();
           break;
         case 'progress':
-          lastT.current = Number(m.t) || 0;
-          onProgress?.(lastT.current, (m.d as number | null) ?? null);
+          keepTime(m.t);
+          onProgress?.(Number(m.t) || 0, (m.d as number | null) ?? null);
+          break;
+        case 'seeked':
+        case 'pause':
+          keepTime(m.t);
           break;
         case 'ended':
           onEnded?.();
           break;
         case 'error':
+          keepTime(m.t);
           if (viewRef.current === 'player') next();
           break;
         case 'needs-relay':
-          // Le Player tente seul le relais ; le chien de garde prendra le relais s'il échoue.
           break;
         case 'close':
           onClose();
@@ -272,6 +262,7 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
     };
     window.addEventListener('message', onMsg);
     return () => window.removeEventListener('message', onMsg);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [go, list.length, next, onClose, onEnded, onMessage, onProgress, onWatchParty, pushSources]);
 
   useEffect(() => {
@@ -295,8 +286,6 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
   const windowed = !inline && !cinema;
   const hosterMode = view === 'embed' && !!cur && !failed;
 
-  // Le menu n'a de sens qu'en mode hébergeur : on le referme si on bascule
-  // sur un flux direct (le Player a alors son propre menu) ou en cas d'échec.
   useEffect(() => {
     if (!hosterMode) setMenu(false);
   }, [hosterMode]);
@@ -372,7 +361,6 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
 
   const sourceMenu = menuOpen && (
     <>
-      {/* Voile : neutralise l'iframe de l'hébergeur et ferme le menu au clic à côté. */}
       <div
         className="pb-veil"
         aria-hidden="true"
