@@ -8,10 +8,6 @@ import {
   clearRoomSecrets,
 } from './watch-party-secrets';
 
-/**
- * Appel RPC non typé : les types générés (integrations/supabase/types.ts) ne
- * déclarent pas encore les fonctions wp_*. On garde un seul point d'entrée.
- */
 async function rpc<T = unknown>(fn: string, args: Record<string, unknown>): Promise<{ data: T | null; error: unknown }> {
   const res = await (supabase.rpc as unknown as (f: string, a: Record<string, unknown>) => Promise<{ data: T | null; error: unknown }>)(fn, args);
   return { data: res.data, error: res.error };
@@ -41,6 +37,8 @@ export function generateRoomCode(): string {
   return code;
 }
 
+export type ExpiryMode = 'timed' | 'indefinite';
+
 export interface WatchRoom {
   id: string;
   code: string;
@@ -53,8 +51,8 @@ export interface WatchRoom {
   playback_time: number;
   is_playing: boolean;
   playback_rate: number;
-  /** Contrôle partagé : tout participant peut piloter la lecture. */
   shared_control?: boolean;
+  expiry_mode?: ExpiryMode;
   created_at: string;
   updated_at: string;
   expires_at: string;
@@ -106,7 +104,6 @@ export interface LiveReaction {
 
 const VIEWER_PERMS = { canControl: false, canKick: false, canChangeMedia: false };
 
-/** True si ce navigateur a prouvé son identité pour cette salle (secret présent). */
 export function hasIdentity(roomId: string): boolean {
   return !!getParticipantSecret(roomId);
 }
@@ -140,13 +137,6 @@ export async function createRoom(
   return data.room;
 }
 
-/**
- * Rejoint une salle par son code via wp_join_room.
- * La base renvoie un secret d'identité la première fois ; on le renvoie
- * ensuite pour prouver qu'on est bien le même navigateur. Si l'identité a été
- * revendiquée par un autre appareil, `identity_locked` est vrai et ce client
- * reste en lecture seule (aucun droit d'administration).
- */
 export async function joinRoom(code: string, participantName: string): Promise<WatchRoom | null> {
   const participantId = getParticipantId();
   try { localStorage.setItem('watch_party_name', participantName); } catch { /* ignore */ }
@@ -156,6 +146,7 @@ export async function joinRoom(code: string, participantName: string): Promise<W
     participant_secret: string | null;
     host_secret: string | null;
     identity_locked?: boolean;
+    reason?: string;
   }>('wp_join_room', {
     p_code: code.toUpperCase(),
     p_participant_id: participantId,
@@ -163,8 +154,17 @@ export async function joinRoom(code: string, participantName: string): Promise<W
     p_secret: getParticipantSecretByCode(code),
   });
 
-  if (error || !data || !data.room) {
-    console.error('Room not found:', error);
+  if (error) {
+    console.error('Room error:', error);
+    return null;
+  }
+
+  if (!data || !data.room) {
+    // La base renvoie `reason` pour distinguer not_found et expired.
+    const reason = data?.reason as string | undefined;
+    if (reason === 'expired') {
+      throw Object.assign(new Error('expired'), { code: 'expired' });
+    }
     return null;
   }
 
@@ -206,11 +206,7 @@ export async function updatePlaybackState(roomId: string, state: PlaybackState):
     .from('watch_rooms')
     .update({ playback_time: state.playback_time, is_playing: state.is_playing, playback_rate: state.playback_rate })
     .eq('id', roomId);
-
-  if (error) {
-    console.error('Error updating playback state:', error);
-    return false;
-  }
+  if (error) { console.error('Error updating playback state:', error); return false; }
   return true;
 }
 
@@ -225,24 +221,16 @@ export async function updateRoomMedia(
     .from('watch_rooms')
     .update({ title, media_url: mediaUrl, media_type: mediaType, cover_url: coverUrl || null, playback_time: 0, is_playing: false })
     .eq('id', roomId);
-
-  if (error) {
-    console.error('Error updating room media:', error);
-    return false;
-  }
+  if (error) { console.error('Error updating room media:', error); return false; }
   return true;
 }
 
-/** Active ou désactive le contrôle partagé de la salle. */
 export async function setSharedControl(roomId: string, on: boolean): Promise<boolean> {
   const { error } = await supabase
     .from('watch_rooms')
     .update({ shared_control: on } as never)
     .eq('id', roomId);
-  if (error) {
-    console.error('Error updating shared control:', error);
-    return false;
-  }
+  if (error) { console.error('Error updating shared control:', error); return false; }
   return true;
 }
 
@@ -253,10 +241,7 @@ export async function updateParticipantRole(
   permissions: ParticipantPermissions
 ): Promise<boolean> {
   const secret = getParticipantSecret(roomId);
-  if (!secret) {
-    console.error('[watch-party] Pas de jeton d’identité : changement de rôle refusé.');
-    return false;
-  }
+  if (!secret) { console.error('[watch-party] Pas de jeton : changement de rôle refusé.'); return false; }
   const { data, error } = await rpc<boolean>('wp_set_role', {
     p_room: roomId,
     p_actor_id: getParticipantId(),
@@ -265,29 +250,20 @@ export async function updateParticipantRole(
     p_role: role,
     p_perms: JSON.parse(JSON.stringify(permissions)),
   });
-  if (error || data !== true) {
-    console.error('Error updating participant role:', error || 'refusé');
-    return false;
-  }
+  if (error || data !== true) { console.error('Error updating role:', error || 'refusé'); return false; }
   return true;
 }
 
 export async function kickParticipant(roomId: string, participantId: string): Promise<boolean> {
   const secret = getParticipantSecret(roomId);
   if (!secret) return false;
-
   const { data, error } = await rpc<boolean>('wp_kick', {
     p_room: roomId,
     p_actor_id: getParticipantId(),
     p_actor_secret: secret,
     p_target_id: participantId,
   });
-  if (error || data !== true) {
-    console.error('Error kicking participant:', error || 'refusé');
-    return false;
-  }
-
-  // l'expulsion est enregistrée : on prévient l'expulsé en temps réel
+  if (error || data !== true) { console.error('Error kicking:', error || 'refusé'); return false; }
   const channel = supabase.channel(`kick-${roomId}`, { config: { broadcast: { self: false } } });
   await channel.subscribe();
   await channel.send({ type: 'broadcast', event: 'force_leave', payload: { kicked_participant_id: participantId } });
@@ -307,11 +283,6 @@ export function subscribeToKickEvents(roomId: string, onKicked: () => void): () 
   return () => { supabase.removeChannel(channel); };
 }
 
-/**
- * Quitter une salle via wp_leave.
- * Côté serveur, seuls les spectateurs sont retirés ; l'hôte et les admins
- * gardent leur ligne (sinon ils reviendraient en « Spectateur »).
- */
 export async function leaveRoom(roomId: string): Promise<void> {
   const secret = getParticipantSecret(roomId);
   if (!secret) return;
@@ -320,15 +291,11 @@ export async function leaveRoom(roomId: string): Promise<void> {
 
 export async function deleteRoom(roomId: string, code?: string): Promise<void> {
   const secret = getHostSecret(roomId);
-  if (!secret) {
-    console.error('[watch-party] Pas de secret d’hôte : suppression refusée.');
-    return;
-  }
+  if (!secret) { console.error('[watch-party] Pas de secret d’hôte.'); return; }
   await rpc('wp_delete_room', { p_room: roomId, p_host_secret: secret });
   clearRoomSecrets(roomId, code);
 }
 
-/** Envoie un message système centré dans le chat (style WhatsApp). */
 export async function sendSystemMessage(roomId: string, text: string): Promise<void> {
   await supabase.from('watch_room_messages').insert({
     room_id: roomId,
@@ -350,52 +317,26 @@ export async function sendMessage(
 ): Promise<ChatMessage | null> {
   const participantId = getParticipantId();
   const participantName = localStorage.getItem('watch_party_name') || 'Anonymous';
-
   const { data, error } = await supabase
     .from('watch_room_messages')
-    .insert({
-      room_id: roomId,
-      participant_id: participantId,
-      participant_name: participantName,
-      message_type: messageType,
-      content,
-      sticker_id: messageType === 'sticker' ? stickerId : null,
-      reply_to_id: replyToId || null,
-    })
-    .select()
-    .single();
-
-  if (error) {
-    console.error('Error sending message:', error);
-    return null;
-  }
+    .insert({ room_id: roomId, participant_id: participantId, participant_name: participantName, message_type: messageType, content, sticker_id: messageType === 'sticker' ? stickerId : null, reply_to_id: replyToId || null })
+    .select().single();
+  if (error) { console.error('Error sending message:', error); return null; }
   return data as ChatMessage;
 }
 
 export async function getRoomMessages(roomId: string, limit = 50): Promise<ChatMessage[]> {
   const { data, error } = await supabase
-    .from('watch_room_messages')
-    .select('*')
-    .eq('room_id', roomId)
-    .order('created_at', { ascending: true })
-    .limit(limit);
-
-  if (error) {
-    console.error('Error fetching messages:', error);
-    return [];
-  }
+    .from('watch_room_messages').select('*').eq('room_id', roomId)
+    .order('created_at', { ascending: true }).limit(limit);
+  if (error) { console.error('Error fetching messages:', error); return []; }
   return (data || []) as ChatMessage[];
 }
 
 export async function sendReaction(roomId: string, emojiId: string): Promise<void> {
   const participantId = getParticipantId();
   const participantName = localStorage.getItem('watch_party_name') || 'Anonymous';
-  await supabase.from('watch_room_reactions').insert({
-    room_id: roomId,
-    participant_id: participantId,
-    participant_name: participantName,
-    emoji_id: emojiId,
-  });
+  await supabase.from('watch_room_reactions').insert({ room_id: roomId, participant_id: participantId, participant_name: participantName, emoji_id: emojiId });
 }
 
 export function subscribeToRoom(
@@ -419,26 +360,19 @@ export function subscribeToRoom(
       onParticipantsChange(await getRoomParticipants(roomId));
     })
     .subscribe();
-
   return () => { supabase.removeChannel(channel); };
 }
 
 export function subscribeToMessages(roomId: string, onMessage: (message: ChatMessage) => void) {
-  const channel = supabase
-    .channel(`chat-${roomId}`)
-    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'watch_room_messages', filter: `room_id=eq.${roomId}` }, (payload) => {
-      onMessage(payload.new as ChatMessage);
-    })
+  const channel = supabase.channel(`chat-${roomId}`)
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'watch_room_messages', filter: `room_id=eq.${roomId}` }, (payload) => { onMessage(payload.new as ChatMessage); })
     .subscribe();
   return () => { supabase.removeChannel(channel); };
 }
 
 export function subscribeToReactions(roomId: string, onReaction: (reaction: LiveReaction) => void) {
-  const channel = supabase
-    .channel(`reactions-${roomId}`)
-    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'watch_room_reactions', filter: `room_id=eq.${roomId}` }, (payload) => {
-      onReaction(payload.new as LiveReaction);
-    })
+  const channel = supabase.channel(`reactions-${roomId}`)
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'watch_room_reactions', filter: `room_id=eq.${roomId}` }, (payload) => { onReaction(payload.new as LiveReaction); })
     .subscribe();
   return () => { supabase.removeChannel(channel); };
 }

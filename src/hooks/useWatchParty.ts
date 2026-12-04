@@ -10,6 +10,7 @@ import {
   getParticipantId,
   sendSystemMessage,
 } from '@/lib/watch-party';
+import { systemMessage } from '@/lib/watch-party-system';
 import { supabase } from '@/integrations/supabase/client';
 
 interface UseWatchPartyOptions {
@@ -39,13 +40,6 @@ function fmtTime(s: number): string {
   return `${m}:${String(sec).padStart(2, '0')}`;
 }
 
-/**
- * Synchro Watch Party.
- * - Le droit de contrôler vient du rôle réel (hôte, admin avec canControl) ou du contrôle partagé.
- * - request_sync est envoyé dès SUBSCRIBED (le rejoignant se recale immédiatement).
- * - La latence réseau est compensée côté destinataire.
- * - Les messages système sont postés dans le chat à chaque action de contrôle.
- */
 export function useWatchParty({ room, onSync, onRoomUpdate }: UseWatchPartyOptions) {
   const [participants, setParticipants] = useState<RoomParticipant[]>([]);
   const [playbackState, setPlaybackState] = useState<PlaybackState>({
@@ -90,7 +84,6 @@ export function useWatchParty({ room, onSync, onRoomUpdate }: UseWatchPartyOptio
     ch.on('broadcast', { event: 'sync_action' }, ({ payload }) => {
       const data = payload as BroadcastPayload;
       if (data.senderId === participantId) return;
-
       if (data.type === 'request_sync') {
         if (canControlRef.current) {
           const s = stateRef.current;
@@ -98,23 +91,17 @@ export function useWatchParty({ room, onSync, onRoomUpdate }: UseWatchPartyOptio
         }
         return;
       }
-      // En contrôle partagé, plusieurs personnes contrôlent : on applique quand même
-      // les actions explicites des autres (play/pause/seek), jamais les « state » de recalage.
       if (canControlRef.current && data.type === 'state') return;
-
-      // Compense la latence réseau quand la lecture tourne.
       const latency = Math.max(0, Math.min(3, (Date.now() - data.timestamp) / 1000));
       const playing = data.type === 'play' ? true : data.type === 'pause' ? false : data.playing ?? stateRef.current.is_playing;
       const t = data.time + (playing && data.type !== 'pause' ? latency : 0);
       const action = data.type === 'state' ? (playing ? 'play' : 'pause') : data.type;
-
       if (data.type !== 'seek' || Math.abs(t - lastSyncRef.current) > SYNC_THRESHOLD) {
         onSyncRef.current?.(t, action);
         lastSyncRef.current = t;
       }
       setPlaybackState((prev) => ({ ...prev, is_playing: playing, playback_time: t }));
     }).subscribe((status) => {
-      // Le rejoignant se recale immédiatement dès que le canal est ouvert.
       if (status === 'SUBSCRIBED' && !canControlRef.current) send({ type: 'request_sync', time: 0 });
     });
     channelRef.current = ch;
@@ -143,11 +130,11 @@ export function useWatchParty({ room, onSync, onRoomUpdate }: UseWatchPartyOptio
     if (!canControlRef.current) return;
     lastSyncRef.current = time;
     send({ type, time, playing: type === 'play' ? true : type === 'pause' ? false : stateRef.current.is_playing });
-    // Message système dans le chat.
+    // Messages système avec icônes SVG Netfly (format [[icon:xxx]])
     const name = myNameRef.current;
-    if (type === 'play') void sendSystemMessage(room.id, `▶ ${name} a repris la lecture`);
-    else if (type === 'pause') void sendSystemMessage(room.id, `⏸ ${name} a mis en pause`);
-    else if (type === 'seek') void sendSystemMessage(room.id, `⏩ ${name} a déplacé la lecture à ${fmtTime(time)}`);
+    if (type === 'play') void sendSystemMessage(room.id, systemMessage('play', `${name} a repris la lecture`));
+    else if (type === 'pause') void sendSystemMessage(room.id, systemMessage('pause', `${name} a mis en pause`));
+    else if (type === 'seek') void sendSystemMessage(room.id, systemMessage('forward', `${name} a déplacé la lecture à ${fmtTime(time)}`));
   }, [send, room.id]);
 
   const syncPlayback = useCallback(async (state: Partial<PlaybackState>, force = false) => {
@@ -173,19 +160,5 @@ export function useWatchParty({ room, onSync, onRoomUpdate }: UseWatchPartyOptio
   const seek = useCallback((time: number) => syncPlayback({ playback_time: time }, true), [syncPlayback]);
   const setPlaybackRate = useCallback((rate: number) => syncPlayback({ playback_rate: rate }, true), [syncPlayback]);
 
-  return {
-    participants,
-    playbackState,
-    isConnected,
-    isHost: isHostUser,
-    canControl,
-    participantId,
-    play,
-    pause,
-    seek,
-    setPlaybackRate,
-    syncPlayback,
-    broadcastAction,
-    requestSync,
-  };
+  return { participants, playbackState, isConnected, isHost: isHostUser, canControl, participantId, play, pause, seek, setPlaybackRate, syncPlayback, broadcastAction, requestSync };
 }
