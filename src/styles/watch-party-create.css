@@ -1,0 +1,85 @@
+/* ==========================================================================
+   Watch Party — pop-up « Créer une salle ».
+   Disposition d'origine (contenu / pseudo / code unique), palette actuelle.
+   ========================================================================== */
+
+.wp-sheet.wp-create { max-width: 430px; padding: 0; }
+
+.wp-create-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 18px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+.wp-create-head h2 { margin: 0; font-size: 17px; font-weight: 700; line-height: 1.2; }
+.wp-create-head p { margin: 2px 0 0; font-size: 12.5px; color: rgba(255, 255, 255, 0.5); }
+
+.wp-create-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  flex: none;
+  border-radius: 50%;
+  color: #070707;
+  background: linear-gradient(135deg, #8f6b2a, #f0d28f 45%, #b98c3e 70%, #e6c47e);
+}
+
+.wp-create-media {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 16px 18px 0;
+  padding: 10px;
+  border-radius: 16px;
+  background: #121212;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+.wp-create-media img {
+  width: 42px;
+  height: 60px;
+  flex: none;
+  border-radius: 8px;
+  object-fit: cover;
+}
+.wp-create-media-ph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 60px;
+  flex: none;
+  border-radius: 8px;
+  color: rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.05);
+}
+.wp-create-media strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wp-create-media small { font-size: 11.5px; color: rgba(255, 255, 255, 0.45); }
+
+.wp-create-form { display: flex; flex-direction: column; gap: 9px; padding: 16px 18px 20px; }
+.wp-create-form label {
+  margin-left: 2px;
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.55);
+}
+.wp-create-form .wp-input { height: 46px; }
+.wp-create-form .wp-input.readonly { height: 62px; }
+
+.wp-create-row { display: flex; gap: 9px; }
+.wp-create-row > * { flex: 1 1 0; min-height: 42px; justify-content: center; font-size: 12.5px; }
+
+.wp-create-cta { width: 100%; height: 48px; margin-top: 3px; font-size: 15px; }
+
+@media (max-width: 420px) {
+  .wp-create-row { flex-direction: column; }
+}
