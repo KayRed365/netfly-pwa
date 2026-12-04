@@ -57,29 +57,22 @@ export type PlayerMessage =
   | { netfly: 'pick'; i: number }
   | { netfly: 'skip'; kind: 'intro'; t: number }
   | { netfly: 'next-episode'; t: number }
-  | { netfly: 'error'; detail?: string }
-  | { netfly: 'needs-relay'; url?: string }
-  | { netfly: 'state'; t: number; playing: boolean };
+  | { netfly: 'error'; code: string; detail?: string }
+  | { netfly: 'state'; t: number; paused: boolean; rate: number; d: number | null };
 
+/** Messages envoyés par la PWA au Player (sens inverse). */
 export type HostMessage =
   | { netfly: 'play' | 'pause' }
   | { netfly: 'seek'; t: number }
-  | { netfly: 'rate'; rate: number }
-  | { netfly: 'mute'; on: boolean }
   | { netfly: 'volume'; v: number }
   | { netfly: 'lock'; on: boolean }
-  | { netfly: 'load'; src: string; title?: string; t?: number; fresh?: boolean }
-  | { netfly: 'sources'; current: number; list: Array<{ label?: string; lang?: string; quality?: string }> }
-  | { netfly: 'state' };
+  | { netfly: 'sources'; list: BridgeSource[]; current: number };
 
-export function isPlayerMessage(event: MessageEvent): boolean {
-  if (!PLAYER_ORIGIN || event.origin !== PLAYER_ORIGIN) return false;
-  const d = event.data as { netfly?: unknown } | null;
-  return !!d && typeof d === 'object' && typeof d.netfly === 'string';
+export function isPlayerMessage(e: MessageEvent): e is MessageEvent<PlayerMessage> {
+  return !!PLAYER_ORIGIN && e.origin === PLAYER_ORIGIN && !!e.data && typeof e.data === 'object' && typeof (e.data as { netfly?: unknown }).netfly === 'string';
 }
 
-export function postToPlayer(frame: HTMLIFrameElement | null, msg: HostMessage | Record<string, unknown>) {
-  const win = frame?.contentWindow;
-  if (!win || !PLAYER_ORIGIN) return;
-  try { win.postMessage(msg, PLAYER_ORIGIN); } catch { /* iframe pas encore prête */ }
+export function postToPlayer(frame: HTMLIFrameElement | null, msg: Record<string, unknown> & { netfly: string }) {
+  if (!frame?.contentWindow || !PLAYER_ORIGIN) return;
+  frame.contentWindow.postMessage(msg, PLAYER_ORIGIN);
 }
