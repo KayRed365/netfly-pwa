@@ -16,17 +16,19 @@ export interface BridgeSource {
 }
 
 /**
- * Identifiants du titre pour le moteur Skip Intro / Outro du Player
- * (AniSkip pour les animes, TheIntroDB + SkipDB pour films et séries).
- * Tout est facultatif : sans identifiant, aucune requête n'est faite et aucun
- * bouton n'apparaît.
+ * Contexte Skip Intro / Outro.
+ *
+ * `titleToken` reste côté PWA et BFF : il n'est jamais écrit dans l'URL de
+ * l'iframe. Dans l'URL, seul `skip=1` indique au Player de demander les
+ * segments à la PWA par postMessage. Celle-ci résout le jeton nf_ via son BFF.
+ *
+ * Les champs imdb/mal ne servent qu'au Player autonome (compatibilité avec la
+ * première version du moteur) et ne sont jamais alimentés par la PWA catalogue.
  */
 export interface SkipIds {
-  /** Identifiant IMDb du titre, ex. tt1865718. */
+  titleToken?: string;
   imdb?: string;
-  /** Identifiant MyAnimeList, pour AniSkip. */
   mal?: string | number;
-  /** Force la route AniSkip (anime). */
   anime?: boolean;
   season?: number;
   episode?: number;
@@ -39,7 +41,8 @@ export function buildPlayerUrl(p: { src: string; title?: string; sub?: string; t
   if (p.title) q.set('title', p.title);
   if (p.sub) q.set('sub', p.sub);
   if (p.t && p.t > 5) q.set('t', String(Math.floor(p.t)));
-  // Skip Intro / Outro : le Player n'interroge les API que si un identifiant arrive.
+  if (p.titleToken) q.set('skip', '1');
+  // Compatibilité Player autonome (la PWA catalogue ne passe jamais ces IDs).
   if (p.imdb) q.set('imdb', p.imdb);
   if (p.mal) { q.set('mal', String(p.mal)); if (p.anime !== false) q.set('anime', '1'); }
   if (p.season) q.set('season', String(p.season));
@@ -56,6 +59,7 @@ export type PlayerMessage =
   | { netfly: 'rate'; rate: number }
   | { netfly: 'pick'; i: number }
   | { netfly: 'skip'; kind: 'intro'; t: number }
+  | { netfly: 'skip-need'; d: number }
   | { netfly: 'next-episode'; t: number }
   | { netfly: 'error'; code: string; detail?: string }
   | { netfly: 'state'; t: number; paused: boolean; rate: number; d: number | null };
@@ -66,6 +70,7 @@ export type HostMessage =
   | { netfly: 'seek'; t: number }
   | { netfly: 'volume'; v: number }
   | { netfly: 'lock'; on: boolean }
+  | { netfly: 'skip-data'; intro: { start: number; end: number } | null; outro: { start: number; end: number } | null; sources?: string[] }
   | { netfly: 'sources'; list: BridgeSource[]; current: number };
 
 export function isPlayerMessage(e: MessageEvent): e is MessageEvent<PlayerMessage> {
