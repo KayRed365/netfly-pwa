@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { X, Users, Copy, Check, Loader2, Play } from 'lucide-react';
+import { X, Users, Copy, Check, Loader2, Play, Link2 } from 'lucide-react';
 import { createRoom, WatchRoom } from '@/lib/watch-party';
 import { toast } from 'sonner';
 
@@ -13,6 +13,17 @@ interface CreateRoomModalProps {
   coverUrl?: string;
 }
 
+const TYPE_LABEL: Record<CreateRoomModalProps['mediaType'], string> = {
+  movie: 'Film',
+  series: 'Série',
+  live: 'Direct',
+};
+
+/**
+ * Pop-up « Créer une Watch Party ».
+ * Disposition reprise de la première version (commit bebb899) : contenu en
+ * haut, pseudo en bas, puis UN seul champ de code partageable.
+ */
 export default function CreateRoomModal({
   isOpen,
   onClose,
@@ -31,9 +42,15 @@ export default function CreateRoomModal({
   });
   const [isCreating, setIsCreating] = useState(false);
   const [createdRoom, setCreatedRoom] = useState<WatchRoom | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'none' | 'code' | 'link'>('none');
 
   if (!isOpen) return null;
+
+  const close = () => {
+    setCreatedRoom(null);
+    setCopied('none');
+    onClose();
+  };
 
   const handleCreate = async () => {
     const name = hostName.trim();
@@ -46,66 +63,77 @@ export default function CreateRoomModal({
     setCreatedRoom(room);
   };
 
-  const copy = async () => {
+  const copy = async (what: 'code' | 'link') => {
     if (!createdRoom) return;
-    await navigator.clipboard.writeText(createdRoom.code);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+    const value = what === 'code' ? createdRoom.code : `${window.location.origin}/watch-party/${createdRoom.code}`;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(what);
+      setTimeout(() => setCopied('none'), 1800);
+    } catch {
+      toast.error('Copie impossible');
+    }
   };
 
   return (
-    <div className="wp-modal" onClick={onClose}>
-      <div className="wp-sheet" onClick={(e) => e.stopPropagation()}>
-        <div className="relative h-28 overflow-hidden">
-          {coverUrl && <img src={coverUrl} alt="" className="h-full w-full object-cover opacity-50 blur-[2px] scale-110" />}
-          <div className="absolute inset-0 bg-gradient-to-t from-[#0c0c0c] to-transparent" />
-          <button onClick={onClose} className="glass-icon absolute right-3 top-3 !h-9 !w-9" aria-label="Fermer">
-            <X className="h-4 w-4" />
-          </button>
-          <div className="absolute bottom-3 left-5 right-5">
-            <p className="text-[11px] font-semibold uppercase tracking-[.14em] text-[var(--gold-bright)]">Watch Party</p>
-            <h2 className="line-clamp-1 text-lg font-bold">{mediaTitle || 'Nouvelle salle'}</h2>
+    <div className="wp-modal" onClick={close}>
+      <div className="wp-sheet wp-create" onClick={(e) => e.stopPropagation()}>
+        <div className="wp-create-head">
+          <span className="wp-create-ico"><Users className="h-5 w-5" /></span>
+          <div className="min-w-0 flex-1">
+            <h2>Watch Party</h2>
+            <p>{createdRoom ? 'Partage ce code avec tes amis' : 'Regarder ensemble, en même temps'}</p>
+          </div>
+          <button onClick={close} className="wp-tool" aria-label="Fermer"><X className="h-4 w-4" /></button>
+        </div>
+
+        <div className="wp-create-media">
+          {coverUrl ? <img src={coverUrl} alt="" /> : <span className="wp-create-media-ph"><Play className="h-5 w-5" /></span>}
+          <div className="min-w-0">
+            <strong>{mediaTitle || 'Nouvelle salle'}</strong>
+            <small>{TYPE_LABEL[mediaType]}</small>
           </div>
         </div>
 
-        <div className="space-y-4 p-5">
-          {!createdRoom ? (
-            <>
-              <label className="block text-[13px] text-white/60">
-                Ton pseudo
-                <input
-                  autoFocus
-                  className="wp-field mt-1.5"
-                  value={hostName}
-                  maxLength={24}
-                  onChange={(e) => setHostName(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && handleCreate()}
-                  placeholder="Ex. Ming"
-                />
-              </label>
-              <button onClick={handleCreate} disabled={isCreating} className="glass-button-primary h-12 w-full">
-                {isCreating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Users className="h-4 w-4" />}
-                Créer la salle
+        {!createdRoom ? (
+          <div className="wp-create-form">
+            <label htmlFor="wp-host-name">Ton pseudo</label>
+            <input
+              id="wp-host-name"
+              autoFocus
+              className="wp-input"
+              value={hostName}
+              maxLength={24}
+              onChange={(e) => setHostName(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && void handleCreate()}
+              placeholder="Ex. Ming"
+            />
+            <button onClick={() => void handleCreate()} disabled={isCreating || !hostName.trim()} className="glass-button-primary wp-create-cta">
+              {isCreating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Users className="h-4 w-4" />}
+              Créer la salle
+            </button>
+          </div>
+        ) : (
+          <div className="wp-create-form animate-scale-in">
+            <label>Code de la salle</label>
+            <button type="button" className="wp-input readonly" onClick={() => void copy('code')} title="Copier le code">
+              {createdRoom.code}
+            </button>
+            <div className="wp-create-row">
+              <button className="glass-button" onClick={() => void copy('code')}>
+                {copied === 'code' ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                {copied === 'code' ? 'Copié' : 'Copier le code'}
               </button>
-            </>
-          ) : (
-            <div className="animate-scale-in space-y-4 text-center">
-              <p className="text-[13px] text-white/60">Partage ce code avec tes amis</p>
-              <button onClick={copy} className="glass w-full rounded-2xl py-4 transition-transform active:scale-[.98]">
-                <span className="text-gold-gradient block text-3xl font-bold tracking-[.35em]" style={{ background: 'var(--gradient-gold)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>
-                  {createdRoom.code}
-                </span>
-                <span className="mt-1 inline-flex items-center gap-1.5 text-xs text-white/50">
-                  {copied ? <Check className="h-3.5 w-3.5 text-[var(--live-green)]" /> : <Copy className="h-3.5 w-3.5" />}
-                  {copied ? 'Copié' : 'Appuie pour copier'}
-                </span>
-              </button>
-              <button onClick={() => onRoomCreated(createdRoom)} className="glass-button-primary h-12 w-full">
-                <Play className="h-4 w-4 fill-current" /> Entrer dans la salle
+              <button className="glass-button" onClick={() => void copy('link')}>
+                {copied === 'link' ? <Check className="h-4 w-4" /> : <Link2 className="h-4 w-4" />}
+                {copied === 'link' ? 'Lien copié' : "Lien d'invitation"}
               </button>
             </div>
-          )}
-        </div>
+            <button onClick={() => onRoomCreated(createdRoom)} className="glass-button-primary wp-create-cta">
+              <Play className="h-4 w-4 fill-current" /> Entrer dans la salle
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

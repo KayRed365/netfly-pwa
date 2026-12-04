@@ -10,6 +10,8 @@ import "./styles/watch-party-chat.css";
 import "./styles/watch-party-picker.css";
 import "./styles/watch-party-room.css";
 import "./styles/watch-party-timer.css";
+import "./styles/watch-party-fields.css";
+import "./styles/watch-party-create.css";
 import "./styles/title-parity.css";
 import "./styles/search.css";
 import "./styles/history-episodes.css";

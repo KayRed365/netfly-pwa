@@ -1,0 +1,89 @@
+/* ==========================================================================
+   Watch Party — champs de saisie et sur-couches cliquables.
+   Chargé après watch-party.css / -chat.css / -timer.css : corrige deux
+   régressions visibles en production.
+   ========================================================================== */
+
+/* ---------- 1. Champs de saisie ----------
+   `.wp-input` n'était stylé que par le sélecteur `.wp-composer input`. Tous les
+   champs portant la classe hors du composer (import de pack Telegram dans le
+   tray, code et pseudo de la modale Rejoindre) retombaient sur le style par
+   défaut du navigateur : fond blanc, texte noir invisible sur le thème sombre.
+   La règle est désormais portée par la classe elle-même. */
+.wp-input,
+input.wp-input,
+textarea.wp-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: #141414;
+  color: #fafafa;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  font: inherit;
+  font-size: 14px;
+  outline: none;
+  -webkit-appearance: none;
+  appearance: none;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+}
+.wp-input::placeholder { color: rgba(255, 255, 255, 0.34); }
+.wp-input:focus {
+  border-color: rgba(210, 174, 109, 0.6);
+  box-shadow: 0 0 0 3px rgba(210, 174, 109, 0.14);
+  background: #181818;
+}
+.wp-input:disabled { opacity: 0.55; }
+
+/* Dans la modale (code, pseudo) : coins moins ronds, plus haut. */
+.wp-sheet .wp-input { border-radius: 14px; }
+
+/* Champ en lecture seule : le code de la salle. */
+.wp-input.readonly,
+.wp-field.readonly {
+  cursor: pointer;
+  color: #f0d28f;
+  letter-spacing: 0.34em;
+  text-indent: 0.34em;
+  text-align: center;
+  font-weight: 700;
+  font-size: 24px;
+  background: #0e0e0e;
+}
+.wp-input.readonly:hover,
+.wp-field.readonly:hover { border-color: rgba(210, 174, 109, 0.5); }
+.wp-input.readonly.empty,
+.wp-field.readonly.empty { color: rgba(240, 210, 143, 0.28); cursor: default; }
+
+/* ---------- 2. Sur-couches cliquables ----------
+   Le lecteur (iframe) et son calque de contrôle montent haut dans la pile. Le
+   menu de durée, ancré dans l'en-tête (z-index 2), passait dessous : ses
+   boutons ne recevaient plus le clic et paraissaient grisés. */
+.wp-room-head { z-index: 40 !important; }
+.wp-timer-wrap { z-index: 41; }
+.wp-timer,
+.wp-timer-menu,
+.wp-timer-opt {
+  pointer-events: auto;
+  position: relative;
+}
+.wp-timer-menu { z-index: 9050 !important; }
+.wp-members, .wp-sources { z-index: 9040 !important; }
+
+/* L'état « occupé » ne doit jamais ressembler à un bouton mort. */
+.wp-timer-opt:disabled { opacity: 0.6; cursor: progress; }
+
+/* ---------- 3. Messages système : icône + texte alignés ---------- */
+.wp-system {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-style: normal;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+.wp-system-ico { flex: none; color: #d2ae6d; }
