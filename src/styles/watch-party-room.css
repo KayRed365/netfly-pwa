@@ -1,65 +1,85 @@
-/* ==========================================================================
-   Watch Party : intérieur de la salle au thème du Player.
-   WatchPartyPlayer.tsx garde ses classes Tailwind historiques ; on les habille
-   ici plutôt que de réécrire 37 Ko de composant en une fois.
-   ========================================================================== */
+/* Watch Party : écrans de création / jonction (modales légères). */
 
-/* Badge « Development · Beta Feature » écrit en dur (seule classe z-[1000000]) */
-.z-\[1000000\]{display:none !important}
+.wp-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.72);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  animation: wp-modal-in 0.2s ease both;
+}
+@keyframes wp-modal-in { from { opacity: 0 } to { opacity: 1 } }
 
-/* ---------- Barre du haut ---------- */
-.z-\[100\].bg-black > .absolute.top-0.z-30 > div{
-  background:linear-gradient(180deg,rgba(7,7,7,.92) 0%,rgba(7,7,7,.55) 60%,transparent 100%);
-  padding:14px clamp(12px,2.5vw,28px) 28px;
-  gap:12px;
-}
-.z-\[100\].bg-black > .absolute.top-0.z-30 h3{font-weight:600;letter-spacing:-.01em}
-.z-\[100\].bg-black > .absolute.top-0.z-30 .glass-button{
-  height:40px;min-width:40px;border-radius:999px;
-  background:rgba(22,22,22,.52);
-  -webkit-backdrop-filter:blur(18px) saturate(160%);backdrop-filter:blur(18px) saturate(160%);
-  border:1px solid rgba(255,255,255,.12);
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.1),0 8px 24px rgba(0,0,0,.35);
-}
-.z-\[100\].bg-black > .absolute.top-0.z-30 .glass-button.bg-primary\/20{
-  color:#f0d28f;background:rgba(210,174,109,.18);border-color:rgba(210,174,109,.5);
+.wp-sheet {
+  width: min(430px, 100%);
+  padding: clamp(18px, 4vw, 24px);
+  border-radius: 22px;
+  background: #0d0d0d;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 24px 60px rgba(0, 0, 0, 0.6);
 }
 
-/* Menu des sources : même matériau que .sheet du Player */
-.z-\[100\].bg-black .animate-scale-in[style]{
-  background:rgba(18,18,18,.92) !important;
-  border-radius:18px !important;
-  border:1px solid rgba(255,255,255,.1) !important;
+.wp-input {
+  width: 100%;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 12px;
+  background: #181818;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #fafafa;
+  font: inherit;
+  font-size: 14px;
+  outline: none;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
+.wp-input:focus {
+  border-color: rgba(210, 174, 109, 0.6);
+  box-shadow: 0 0 0 3px rgba(210, 174, 109, 0.14);
+}
+.wp-input::placeholder { color: rgba(255, 255, 255, 0.34); }
+/* Croix native du navigateur masquée : une seule croix, blanche */
+.wp-input::-webkit-search-cancel-button { -webkit-appearance: none; display: none; }
+.wp-input::-ms-clear { display: none; }
 
-/* ---------- Panneaux chat et participants ---------- */
-.z-\[9999\] > .bg-background\/95,
-.z-\[9998\] > .bg-background\/95{
-  background:linear-gradient(180deg,rgba(14,14,14,.95),rgba(9,9,9,.98)) !important;
-  -webkit-backdrop-filter:blur(22px) saturate(150%);backdrop-filter:blur(22px) saturate(150%);
-  border-left:1px solid rgba(255,255,255,.08) !important;
-  box-shadow:-24px 0 60px rgba(0,0,0,.45);
+/* Bandeau d'explication quand la jonction échoue (expirée / introuvable) */
+.wp-join-problem {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, 0.68);
 }
-.z-\[9999\] > .bg-background\/95 > .h-16{
-  background:none;border-bottom:1px solid rgba(255,255,255,.07);
-  font-size:15px;
+.wp-join-problem strong { display: block; color: #fafafa; font-weight: 600; margin-bottom: 2px; }
+.wp-join-problem.expired {
+  color: #f0d28f;
+  background: rgba(210, 174, 109, 0.1);
+  border-color: rgba(210, 174, 109, 0.35);
 }
-.z-\[9998\] .bg-glass-hover{
-  background:#141414;border:1px solid rgba(255,255,255,.06);border-radius:14px;
-  transition:background .2s ease,border-color .2s ease;
-}
-.z-\[9998\] .bg-glass-hover:hover{background:#1a1a1a;border-color:rgba(210,174,109,.3)}
-.z-\[9998\] .bg-glass-hover .rounded-full{
-  color:#111;background:linear-gradient(135deg,#f0d28f,#d2ae6d);font-weight:700;
-}
-.z-\[9999\],.z-\[9998\]{transition-timing-function:cubic-bezier(.22,.9,.25,1) !important}
-@media (max-width:640px){
-  .z-\[9999\].w-80{width:100% !important}
-}
+.wp-join-problem.expired strong { color: #f0d28f; }
+.wp-join-problem.expired span { color: rgba(255, 255, 255, 0.62); }
 
-/* Écran « En attente de contenu » et calque « Activer le lecteur » */
-.video-overlay .rounded-2xl[style]{
-  background:rgba(18,18,18,.72) !important;
-  border:1px solid rgba(255,255,255,.12) !important;
-  border-radius:22px !important;
+.wp-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  width: 34px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  color: rgba(255, 255, 255, 0.7);
+  background: transparent;
+  border: 1px solid transparent;
+  transition: background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease;
 }
+.wp-tool:hover { color: #fff; background: rgba(255, 255, 255, 0.07); border-color: rgba(255, 255, 255, 0.1); }
+.wp-tool.on { color: #f0d28f; background: rgba(210, 174, 109, 0.14); border-color: rgba(210, 174, 109, 0.4); }
+.wp-tool:disabled { opacity: 0.4; }
