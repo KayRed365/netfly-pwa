@@ -4,6 +4,7 @@ import { buildPlayerUrl, isPlayerMessage, postToPlayer, type BridgeKind, type Br
 import { getSkipSegments } from '@/lib/skip-segments';
 import { getSubtitleTracks, subtitleContentUrl } from '@/lib/subtitle-tracks';
 import { externalAudioFor } from '@/lib/audio-sources';
+import { declaredHeight, hosterOf, knownAlive, measuredHeight, pingAll, recordMeasuredHeight } from '@/lib/source-meta';
 import '@/styles/player-bridge.css';
 
 /**
@@ -14,6 +15,10 @@ import '@/styles/player-bridge.css';
  * fourni, le Player demande `skip-need` / `subtitle-need`. `audio-need` est
  * indépendant du catalogue : il utilise les autres sources MP4 du même titre
  * (par exemple la VF Uqload sur une vidéo VO 1080p).
+ *
+ * Menu Qualité « Par source » : chaque source part avec hoster / height / ok.
+ * La hauteur réelle arrive du Player (`source-resolution`) dès qu'une source a
+ * été lue ; les autres affichent la qualité déclarée ou le résultat du ping.
  */
 const START_TIMEOUT = 15000;
 
@@ -33,8 +38,23 @@ const REDIRECTORS = /(^|\.)(jmp2\.uk|tinyurl\.com|bit\.ly|is\.gd|rb\.gy|cutt\.ly
 function isRedirector(url: string) { try { return REDIRECTORS.test(new URL(url).hostname); } catch { return false; } }
 export function isDirectStream(url: string) { return /\.m3u8|\.mp4(\?|#|$)|mpegurl|\/player\/stream\?|\.ts(\?|$)/i.test(url) || isRedirector(url); }
 function expand(list: BridgeSource[]): BridgeSource[] { const seen=new Set<string>(),out:BridgeSource[]=[];for(const s of list){const url=stripRelay(s.url);if(seen.has(url))continue;seen.add(url);out.push({...s,url});}return out; }
-function describe(list: BridgeSource[]) { return list.map(s=>({label:s.label,lang:s.lang,quality:(s as {quality?:string}).quality,type:/\.m3u8|mpegurl/i.test(s.url)?'hls':/\.mp4/i.test(s.url)?'mp4':'embed'})); }
-function hosterName(url: string) { try { return new URL(url).hostname.replace(/^www\./,'').split('.').slice(-2,-1)[0]||'hébergeur'; } catch { return 'hébergeur'; } }
+const failedUrls = new Set<string>();
+function describe(list: BridgeSource[]) {
+  return list.map(s => {
+    const quality = (s as { quality?: string }).quality;
+    const alive = failedUrls.has(s.url) ? false : knownAlive(s.url);
+    return {
+      label: s.label,
+      lang: s.lang,
+      quality,
+      type: /\.m3u8|mpegurl/i.test(s.url) ? 'hls' : /\.mp4/i.test(s.url) ? 'mp4' : 'embed',
+      hoster: hosterOf(s.url),
+      height: measuredHeight(s.url) ?? declaredHeight(quality, s.label),
+      ok: alive,
+    };
+  });
+}
+function hosterName(url: string) { return hosterOf(url); }
 
 interface Props {
   sources: BridgeSource[]; title: string; sub?: string; kind?: BridgeKind; startAt?: number; description?: string; poster?: string;
@@ -58,24 +78,27 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[list,playerIdx,nonce]);
   const pushSources=useCallback(()=>postToPlayer(ref.current,{netfly:'sources',current:idxRef.current,list:describe(list)}),[list,ref]);
+  // Ping léger des sources directes, une fois par liste ; puis renvoi au Player.
+  const pinged=useRef<BridgeSource[]|null>(null);
+  const pingThenPush=useCallback(()=>{if(kind==='live'||pinged.current===list)return;pinged.current=list;void pingAll(list.map(s=>s.url)).then(()=>pushSources());},[kind,list,pushSources]);
   const answerSkip=useCallback((durationMs:number)=>{if(!skipToken)return;getSkipSegments(skipToken,{season:season??1,episode:episode??1,durationMs}).then(seg=>postToPlayer(ref.current,{netfly:'skip-data',intro:seg.intro,outro:seg.outro,sources:seg.sources}));},[skipToken,season,episode,ref]);
   const answerSubtitles=useCallback(()=>{if(!skipToken)return;getSubtitleTracks(skipToken,{season:season??1,episode:episode??1}).then(tracks=>{if(tracks.length)postToPlayer(ref.current,{netfly:'subtitle-tracks',list:tracks.map(t=>({id:t.id,url:subtitleContentUrl(t.id),label:t.label,lang:t.lang,score:t.score,provider:t.provider}))});});},[skipToken,season,episode,ref]);
   const answerAudio=useCallback(()=>{const audio=externalAudioFor(list,idxRef.current);postToPlayer(ref.current,{netfly:'audio-tracks',list:audio});},[list,ref]);
   const nextRef=useRef<()=>void>(()=>{});
   const armWatchdog=useCallback(()=>{clearWatchdog();watchdog.current=window.setTimeout(()=>nextRef.current(),kind==='live'?START_TIMEOUT+10000:START_TIMEOUT);},[kind]);
   const go=useCallback((i:number)=>{const s=list[i];if(!s)return;idxRef.current=i;setIdx(i);setFailed(false);setMenu(false);if(!playable(s.url)){clearWatchdog();setViewBoth('embed');return;}if(viewRef.current==='player'&&playerAlive.current){postToPlayer(ref.current,{netfly:'load',src:s.url,title,sub:sub||s.label||'',kind:playerKind,t:lastT.current});postToPlayer(ref.current,{netfly:'sources',current:i,list:describe(list)});postToPlayer(ref.current,{netfly:'audio-tracks',list:externalAudioFor(list,i)});}else{playerAlive.current=false;setPlayerIdx(i);setNonce(n=>n+1);setViewBoth('player');}armWatchdog();},[list,ref,title,sub,playerKind,armWatchdog,playable]);
-  const next=useCallback(()=>{clearWatchdog();const i=idxRef.current+1;i<list.length?go(i):setFailed(true);},[go,list.length]);
+  const next=useCallback(()=>{clearWatchdog();const cur=list[idxRef.current];if(cur)failedUrls.add(cur.url);const i=idxRef.current+1;i<list.length?go(i):setFailed(true);},[go,list]);
   useEffect(()=>{nextRef.current=next;},[next]);
   useEffect(()=>{clearWatchdog();idxRef.current=0;setIdx(0);setFailed(false);playerAlive.current=false;const first=list[0];if(first&&!playable(first.url))setViewBoth('embed');else{setPlayerIdx(0);setViewBoth('player');if(first)armWatchdog();}return clearWatchdog;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[list]);
-  useEffect(()=>{const onMsg=(e:MessageEvent)=>{if(!isPlayerMessage(e))return;const m=e.data as unknown as Record<string,unknown>&{netfly:string};onMessage?.(m);switch(m.netfly){case'mounted':case'ui-ready':playerAlive.current=true;pushSources();break;case'ready':case'playing':playerAlive.current=true;clearWatchdog();keepTime(m.t);if(m.netfly==='ready')pushSources();break;case'pick':{const i=Number(m.i);if(Number.isFinite(i)&&i>=0&&i<list.length)go(i);break;}case'skip-need':answerSkip(Number(m.d)||0);break;case'subtitle-need':answerSubtitles();break;case'audio-need':answerAudio();break;case'next-episode':onNextEpisode?.();break;case'watchparty':onWatchParty?.();break;case'progress':keepTime(m.t);onProgress?.(Number(m.t)||0,(m.d as number|null)??null);break;case'seeked':case'pause':keepTime(m.t);break;case'ended':onEnded?.();break;case'error':keepTime(m.t);if(viewRef.current==='player')next();break;case'close':onClose();break;}};window.addEventListener('message',onMsg);return()=>window.removeEventListener('message',onMsg);
+  useEffect(()=>{const onMsg=(e:MessageEvent)=>{if(!isPlayerMessage(e))return;const m=e.data as unknown as Record<string,unknown>&{netfly:string};onMessage?.(m);switch(m.netfly){case'mounted':case'ui-ready':playerAlive.current=true;pushSources();pingThenPush();break;case'ready':case'playing':playerAlive.current=true;clearWatchdog();keepTime(m.t);if(m.netfly==='ready')pushSources();{const cur=list[idxRef.current];if(cur)failedUrls.delete(cur.url);}break;case'source-resolution':{const cur=list[idxRef.current];const h=Number(m.height);if(cur&&h>0){recordMeasuredHeight(cur.url,h);failedUrls.delete(cur.url);pushSources();}break;}case'pick':{const i=Number(m.i);if(Number.isFinite(i)&&i>=0&&i<list.length)go(i);break;}case'skip-need':answerSkip(Number(m.d)||0);break;case'subtitle-need':answerSubtitles();break;case'audio-need':answerAudio();break;case'next-episode':onNextEpisode?.();break;case'watchparty':onWatchParty?.();break;case'progress':keepTime(m.t);onProgress?.(Number(m.t)||0,(m.d as number|null)??null);break;case'seeked':case'pause':keepTime(m.t);break;case'ended':onEnded?.();break;case'error':keepTime(m.t);if(viewRef.current==='player')next();break;case'close':onClose();break;}};window.addEventListener('message',onMsg);return()=>window.removeEventListener('message',onMsg);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  },[go,list.length,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,answerSkip,answerSubtitles,answerAudio,onNextEpisode]);
+  },[go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,pingThenPush,answerSkip,answerSubtitles,answerAudio,onNextEpisode]);
   useEffect(()=>{if(inline)return;const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!document.fullscreenElement){if(menu)setMenu(false);else onClose();}};window.addEventListener('keydown',onKey);const prev=document.body.style.overflow;document.body.style.overflow='hidden';return()=>{window.removeEventListener('keydown',onKey);document.body.style.overflow=prev;};},[inline,onClose,menu]);
   const cur=list[idx],windowed=!inline&&!cinema,hosterMode=view==='embed'&&!!cur&&!failed;
   useEffect(()=>{if(!hosterMode)setMenu(false);},[hosterMode]);
-  const retry=()=>{clearWatchdog();idxRef.current=0;setIdx(0);setFailed(false);playerAlive.current=false;const first=list[0];if(first&&!playable(first.url))setViewBoth('embed');else{setPlayerIdx(0);setNonce(n=>n+1);setViewBoth('player');armWatchdog();}};
+  const retry=()=>{clearWatchdog();failedUrls.clear();idxRef.current=0;setIdx(0);setFailed(false);playerAlive.current=false;const first=list[0];if(first&&!playable(first.url))setViewBoth('embed');else{setPlayerIdx(0);setNonce(n=>n+1);setViewBoth('player');armWatchdog();}};
   const frame=<>{view==='player'&&frameSrc&&!failed&&<iframe key={`${frameSrc}#${nonce}`} ref={ref} src={frameSrc} title={title} className="pb-frame" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="origin"/>}{hosterMode&&<iframe key={`embed#${idx}`} src={cur.url} title={`${title} · ${cur.label||'lecteur'}`} className="pb-frame" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="no-referrer"/>}{(failed||!cur)&&<div className="pb-fail"><div className="pb-fail-card glass"><CalendarClock className="pb-fail-ico" strokeWidth={1.6}/><h3>{cur?'Aucune source ne répond':'Bientôt disponible sur Netfly'}</h3><p>{cur?`Les ${list.length} sources de ce titre ne répondent pas pour l'instant. Réessaie dans un moment.`:'Ce titre n’a pas encore de source sur Netfly.'}</p><div className="pb-fail-actions">{cur&&<button className="glass-button glass-gold" onClick={retry}>Réessayer</button>}<button className="glass-button" onClick={onClose}>Fermer</button></div></div></div>}</>;
   const menuOpen=menu&&hosterMode&&list.length>1;
   const sourceMenu=menuOpen&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setMenu(false);}}/><div className="pb-srcmenu glass" role="menu" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Sources <small>{list.length}</small></h4>{list.map((s,i)=><button key={`${s.url}-${i}`} type="button" role="menuitem" className={i===idx?'on':''} onMouseDown={e=>e.preventDefault()} onClick={()=>go(i)}><span>{s.label||`Source ${i+1}`}<small>{playable(s.url)?'Flux direct':`Lecteur ${hosterName(s.url)}`}</small></span>{i===idx&&<Check className="h-4 w-4" strokeWidth={2.2}/>}</button>)}</div></>;
