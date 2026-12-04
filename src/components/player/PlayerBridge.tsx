@@ -2,27 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X, Maximize2, Minimize2, CalendarClock, ListVideo, Check } from 'lucide-react';
 import { buildPlayerUrl, isPlayerMessage, postToPlayer, type BridgeKind, type BridgeSource } from '@/lib/player-bridge';
 import { getSkipSegments } from '@/lib/skip-segments';
+import { getSubtitleTracks, subtitleContentUrl } from '@/lib/subtitle-tracks';
 import '@/styles/player-bridge.css';
 
 /**
  * Pont unique vers le Netfly Player (service séparé). Utilisé partout :
  * films, épisodes, bande-annonce, Live TV, Watch Party (via frameRef).
  *
- * Deux modes de lecture :
- *  - flux direct (.m3u8 / .mp4) -> Netfly Player en iframe, piloté par postMessage ;
- *  - page d'hébergeur (Uqload, Vidzy, Dood, Voe, Filemoon… sans flux extrait) -> iframe de
- *    l'hébergeur lui-même.
- *
- * Temps indépendant de la source : `lastT` est mis à jour sur progress, seeked,
- * pause et erreur (le Player renvoie sa dernière position). Il n'est jamais remis
- * à 0 lors d'un changement de source : la nouvelle source reprend au même endroit.
- * Seule limite : une page d'hébergeur en iframe ne nous donne pas son temps.
- *
- * Skip Intro / Outro : si `titleToken` est fourni, l'URL du Player porte
- * `skip=1`. Le Player envoie alors `skip-need` (avec la durée) et la PWA lui
- * répond `skip-data`, obtenu du BFF. Le jeton nf_ ne quitte jamais la PWA.
- *
- * Relais : on transmet toujours l'URL d'origine au Player, il relaie lui-même.
+ * Skip Intro / Outro et sous-titres externes : si `titleToken` est fourni, le
+ * Player demande `skip-need` / `subtitle-need` et la PWA répond après appel au
+ * BFF. Le jeton nf_ ne quitte jamais la PWA : aucun ID IMDb côté navigateur.
  */
 const START_TIMEOUT = 15000;
 
@@ -100,7 +89,7 @@ interface Props {
   frameRef?: React.MutableRefObject<HTMLIFrameElement | null>;
   onMessage?: (m: Record<string, unknown>) => void;
   inline?: boolean;
-  /** Jeton nf_ de la fiche : active Skip Intro / Outro via le BFF. */
+  /** Jeton nf_ de la fiche : active Skip Intro / Outro et sous-titres externes. */
   titleToken?: string;
   season?: number;
   episode?: number;
@@ -131,7 +120,7 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
   const lastT = useRef(startAt);
   const watchdog = useRef<number | null>(null);
   const playerKind = kind === 'trailer' ? 'movie' : kind;
-  // Le Skip n'a de sens ni pour le direct ni pour une bande-annonce.
+  // Ni le direct ni une bande-annonce n'ont de segments ou de sous-titres externes.
   const skipToken = kind === 'live' || kind === 'trailer' ? undefined : titleToken;
 
   /** Ne garde qu'une position valide et non nulle : une erreur au démarrage ne doit pas effacer la reprise. */
@@ -182,6 +171,29 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
     },
     [skipToken, season, episode, ref]
   );
+
+  /**
+   * Sous-titres externes : le BFF agrège et note les pistes, la PWA ne reçoit
+   * que des identifiants signés. Les URL de contenu passent par le proxy, donc
+   * le navigateur ne voit jamais un lien fournisseur brut.
+   */
+  const answerSubtitles = useCallback(() => {
+    if (!skipToken) return;
+    getSubtitleTracks(skipToken, { season: season ?? 1, episode: episode ?? 1 }).then((tracks) => {
+      if (!tracks.length) return;
+      postToPlayer(ref.current, {
+        netfly: 'subtitle-tracks',
+        list: tracks.map((t) => ({
+          id: t.id,
+          url: subtitleContentUrl(t.id),
+          label: t.label,
+          lang: t.lang,
+          score: t.score,
+          provider: t.provider,
+        })),
+      });
+    });
+  }, [skipToken, season, episode, ref]);
 
   const nextRef = useRef<() => void>(() => {});
 
@@ -275,6 +287,9 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
         case 'skip-need':
           answerSkip(Number(m.d) || 0);
           break;
+        case 'subtitle-need':
+          answerSubtitles();
+          break;
         case 'next-episode':
           onNextEpisode?.();
           break;
@@ -306,7 +321,7 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
     window.addEventListener('message', onMsg);
     return () => window.removeEventListener('message', onMsg);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [go, list.length, next, onClose, onEnded, onMessage, onProgress, onWatchParty, pushSources, answerSkip, onNextEpisode]);
+  }, [go, list.length, next, onClose, onEnded, onMessage, onProgress, onWatchParty, pushSources, answerSkip, answerSubtitles, onNextEpisode]);
 
   useEffect(() => {
     if (inline) return;
