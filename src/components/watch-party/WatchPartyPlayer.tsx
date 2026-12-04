@@ -10,11 +10,14 @@ import {
   WatchRoom, RoomParticipant, leaveRoom, canPerformAction, getCurrentParticipant,
   updateRoomMedia, subscribeToKickEvents, isHost as isRoomHost, sendSystemMessage,
 } from '@/lib/watch-party';
+import { systemMessage } from '@/lib/watch-party-system';
+import type { ExpiryMode } from '@/lib/watch-party-expiry';
 import { PLAYER_URL, PLAYER_ORIGIN, isPlayerMessage } from '@/lib/player-bridge';
 import ChatPanel from './ChatPanel';
 import OverlayChat from './OverlayChat';
 import PermissionsModal from './PermissionsModal';
 import ContentSelectorModal from './ContentSelectorModal';
+import RoomTimer from './RoomTimer';
 import '@/styles/player-bridge.css';
 import '@/styles/watch-party-room-v2.css';
 import '@/styles/watch-party-mobile.css';
@@ -302,8 +305,12 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
     if (error) { toast.error('Impossible de changer le contrôle'); return; }
     setCurrentRoom((r) => ({ ...r, shared_control: next }));
     const name = localStorage.getItem('watch_party_name') || "L'hôte";
-    void sendSystemMessage(currentRoom.id, next ? `🤝 ${name} a partagé le contrôle de la lecture` : `🔒 ${name} a repris le contrôle de la lecture`);
+    void sendSystemMessage(currentRoom.id, next ? systemMessage('shared', `${name} a partagé le contrôle de la lecture`) : systemMessage('lock', `${name} a repris le contrôle de la lecture`));
   }
+
+  const onExpiryChanged = useCallback((mode: ExpiryMode, expiresAt: string) => {
+    setCurrentRoom((r) => ({ ...r, expiry_mode: mode, expires_at: expiresAt }));
+  }, []);
 
   const kindLabel = isLive ? 'En direct' : currentRoom.media_type === 'series' ? 'Série' : 'Film';
   const roleLabel = (p: RoomParticipant) => (p.role === 'host' ? 'Hôte' : p.role === 'admin' ? 'Admin' : 'Spectateur');
@@ -329,6 +336,7 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
       <button onClick={quit} className="glass-icon" aria-label="Quitter la salle" title="Quitter la salle"><X className="h-5 w-5" strokeWidth={1.9} /></button>
       {currentRoom.cover_url && <img src={currentRoom.cover_url} alt="" className={`wp-room-cover ${isLive ? 'logo' : ''}`} />}
       <div className="min-w-0 flex-1"><p className="truncate text-[var(--fs-body)] font-semibold">{currentRoom.title || 'Aucun contenu'}</p><p className="flex items-center gap-2 text-[11px] text-white/55">{isLive ? <Radio className="h-3 w-3" /> : <Film className="h-3 w-3" />}{kindLabel}{!isLive && <span className={`wp-sync ${synced ? 'ok' : 'off'}`}>{synced ? 'Synchronisé' : 'Resynchronisation…'}</span>}{sharedControl && <span className="wp-sync ok">Contrôle partagé</span>}</p></div>
+      <RoomTimer roomId={currentRoom.id} mode={currentRoom.expiry_mode} expiresAt={currentRoom.expires_at} canConfigure={amHost} onChanged={onExpiryChanged} />
       <button onClick={copyCode} className={`glass-button !py-1.5 !text-xs ${copied ? 'glass-gold' : ''}`} title="Copier le code">{copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}{currentRoom.code}</button>
       <button className="wp-avatars" onClick={() => setShowMembers((v) => !v)} aria-expanded={showMembers} aria-label="Participants">{participants.slice(0, 5).map((p) => <span key={p.id} className={`wp-avatar ${p.role === 'host' ? 'host' : ''}`} title={`${p.participant_name} · ${roleLabel(p)}`}>{p.role === 'host' ? <Crown className="h-3 w-3" /> : p.role === 'admin' ? <Shield className="h-3 w-3" /> : initials(p.participant_name)}</span>)}{participants.length > 5 && <span className="wp-avatar more">+{participants.length - 5}</span>}</button>
       {sources.length > 1 && <button onClick={() => setShowSources((v) => !v)} className="glass-icon" title="Sources"><List className="h-4 w-4" /></button>}
@@ -383,7 +391,7 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
       setSourceIndex(0); setTryIndex(0); setDead(false); readyRef.current = false; attemptRef.current = -1; switchedAtRef.current = Date.now();
       await updateRoomMedia(currentRoom.id, content.title, content.mediaUrl, content.mediaType, content.coverUrl);
       setCurrentRoom((r) => ({ ...r, title: content.title, media_url: content.mediaUrl, media_type: content.mediaType, cover_url: content.coverUrl || null, playback_time: 0, is_playing: false }));
-      void sendSystemMessage(currentRoom.id, `🎬 ${localStorage.getItem('watch_party_name') || 'Quelqu\'un'} a lancé « ${content.title} »`);
+      void sendSystemMessage(currentRoom.id, systemMessage('clap', `${localStorage.getItem('watch_party_name') || 'Quelqu\'un'} a lancé « ${content.title} »`));
     }} />
     {permTarget && <PermissionsModal isOpen onClose={() => setPermTarget(null)} participant={permTarget} roomId={currentRoom.id} isCurrentUserHost={amHost} />}
   </div>;
