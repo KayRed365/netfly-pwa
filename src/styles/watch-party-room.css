@@ -63,3 +63,19 @@
   border:1px solid rgba(255,255,255,.12) !important;
   border-radius:22px !important;
 }
+
+/* ---------- Jonction : salle expirée vs introuvable ---------- */
+.wp-join-problem {
+  display:flex;align-items:flex-start;gap:10px;
+  padding:12px 14px;border-radius:14px;
+  background:rgba(255,255,255,.04);
+  border:1px solid rgba(255,255,255,.1);
+  font-size:12.5px;line-height:1.45;color:rgba(255,255,255,.68);
+}
+.wp-join-problem strong{display:block;color:#fafafa;font-weight:600;margin-bottom:2px}
+.wp-join-problem span{display:block}
+.wp-join-problem.expired{
+  color:#f0d28f;background:rgba(210,174,109,.1);border-color:rgba(210,174,109,.35);
+}
+.wp-join-problem.expired strong{color:#f0d28f}
+.wp-join-problem.expired span{color:rgba(255,255,255,.62)}

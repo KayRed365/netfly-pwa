@@ -4,6 +4,8 @@ import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
 import { getParticipantId, type LiveReaction } from '@/lib/watch-party';
 import { uploadChatImage } from '@/lib/watch-party-storage';
+import { parseSystemMessage } from '@/lib/watch-party-system';
+import { NfIcon } from '@/components/ui/netfly-icons';
 import { downloadPack, fetchPack, listSavedPackNames, prefetchPreviews, TELEGRAM_PACKS, type RemoteSticker } from '@/lib/stickers-api';
 import EmojiReactionPicker from './EmojiReactionPicker';
 import LiveEmojiOverlay from './LiveEmojiOverlay';
@@ -240,7 +242,10 @@ export default function ChatPanel({ roomId, onReaction, onCycleMobileSize }: Cha
       {messages.length === 0 && <div className="wp-empty"><img src={stickerUrl('1f37f')} alt="" width={56} height={56} decoding="async" /><p>Aucun message. Lance la discussion.</p></div>}
       {rows.map(({ m, newDay, first, last }) => {
         const mine = m.participant_id === me; const day = newDay ? <div className="wp-day"><span>{dayLabel(m.created_at)}</span></div> : null;
-        if (m.message_type === 'system') return <Fragment key={m.id}>{day}<div className="wp-system">{m.content}</div></Fragment>;
+        if (m.message_type === 'system') {
+          const sys = parseSystemMessage(m.content);
+          return <Fragment key={m.id}>{day}<div className="wp-system">{sys.icon && <NfIcon name={sys.icon} size={13} className="wp-system-ico" />}<span>{sys.text}</span></div></Fragment>;
+        }
         let body: React.ReactNode; let kind = '';
         if (m.message_type === 'sticker') { kind = 'sticker'; const src = stickerSrc(m.sticker_id) || stickerSrc(m.content); body = src ? <StickerImage src={src} size={112} /> : <span className="opacity-60">Sticker</span>; }
         else if (m.message_type === 'image' || m.sticker_id === 'image') { kind = 'media'; body = <><a href={m.content || '#'} target="_blank" rel="noreferrer"><img src={m.content || ''} alt="Image partagée" loading="lazy" decoding="async" onError={(e) => { e.currentTarget.style.opacity = '.35'; }} /></a>{m.caption && <div className="cap">{linkify(m.caption)}</div>}</>; }

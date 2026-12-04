@@ -3,8 +3,10 @@
 
    PC  : vidéo et chat côte à côte, la vidéo se redimensionne quand le chat s'ouvre.
    Mobile portrait : la vidéo se REPLIE EN HAUT (16:9) et le chat prend le dessous.
-       Le redimensionnement se fait sur l'axe VERTICAL (haut/bas), jamais gauche/droite,
-       et le chat ne recouvre JAMAIS la vidéo (plus d'effet pop-up).
+       Le redimensionnement se fait sur l'axe VERTICAL (haut/bas).
+       En portrait mobile : AUCUN bouton agrandir/réduire haut-bas, le bouton
+       cycle de taille est masqué. Le bouton "Forcer la synchro" est retiré du
+       Player côté spectateur (jamais affiché en permanence).
    Mobile paysage : retour au côte à côte, le chat reste étroit.
    ========================================================================== */
 
@@ -38,78 +40,98 @@
     border-top: 1px solid rgba(255, 255, 255, 0.08);
   }
 
-  /* Poignée de redimensionnement VERTICALE (haut/bas) à la jonction. */
+  /* Poignée de redimensionnement verticale : conservée */
   .wp-grip-v {
     display: flex;
+    align-self: stretch;
+    width: 100%;
+    height: 14px;
+    flex-shrink: 0;
     align-items: center;
     justify-content: center;
-    height: 16px;
-    flex: 0 0 16px;
     cursor: row-resize;
+    background: transparent;
     touch-action: none;
-    background: rgba(255, 255, 255, 0.02);
   }
   .wp-grip-v::before {
     content: '';
-    width: 42px;
+    width: 36px;
     height: 4px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.22);
+    background: rgba(255, 255, 255, 0.18);
   }
-  .wp-grip-v:active::before { background: #d2ae6d; }
 
-  /* La poignée horizontale PC n'a aucun sens en portrait. */
-  .wp-grip { display: none !important; }
+  /* En portrait mobile : MASQUE les boutons cycle de taille (ChevronsUpDown)
+     et le bouton Forcer la synchro côté spectateur. */
+  .wp-size-mobile {
+    display: none !important;
+  }
 
-  /* Taille compacte : la vidéo reste visible même chat ouvert en grand. */
-  .wp-stack.chat-tall .wp-stage { max-height: 30vh; }
-  .wp-stack.chat-short .wp-stage { max-height: 60vh; }
+  /* Bouton Synchro : jamais affiché en permanence sur le player en portrait mobile */
+  .wp-resync {
+    display: none !important;
+  }
+
+  /* Poignée PC : cachée */
+  .wp-resize {
+    display: none;
+  }
+
+  /* Overlay chat : toujours désactivé en portrait mobile */
+  .wp-ov-toggle {
+    display: none;
+  }
 }
 
 /* ----------------------------- Mobile paysage ----------------------------- */
 @media (max-width: 950px) and (orientation: landscape) {
-  .wp-side { width: min(320px, 42vw) !important; }
-  .wp-grip-v { display: none !important; }
+  .wp-stack {
+    flex-direction: row !important;
+    height: 100%;
+  }
+
+  .wp-stage {
+    flex: 1 1 auto !important;
+    width: auto !important;
+    aspect-ratio: unset;
+    max-height: unset;
+    height: 100% !important;
+  }
+
+  .wp-side {
+    width: min(300px, 42vw) !important;
+    flex: 0 0 auto !important;
+    height: auto !important;
+    border-left: 1px solid rgba(255, 255, 255, 0.08) !important;
+    border-top: 0 !important;
+  }
+
+  /* Poignée : cachée en paysage mobile */
+  .wp-grip-v {
+    display: none;
+  }
+
+  /* Bouton Synchro OK en paysage (pas portrait) */
+  .wp-resync {
+    display: inline-flex !important;
+  }
 }
 
-/* -------------------------- Scrollbar au thème ---------------------------- */
-/* Sur PC la scrollbar blanche native tranchait avec la DA sombre/or. */
-.wp-msgs,
-.wp-side,
-.wp-tray,
-.wp-sticker-grid,
-.wp-list {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(210, 174, 109, 0.42) transparent;
+/* ------------ Variables de taille mobile-portrait (chat-short / normal / tall) --- */
+@media (max-width: 767px) and (orientation: portrait) {
+  .wp-stack.chat-short .wp-stage  { max-height: 60vh; }
+  .wp-stack.chat-normal .wp-stage { max-height: 46vh; }
+  .wp-stack.chat-tall .wp-stage   { max-height: 32vh; }
 }
-.wp-msgs::-webkit-scrollbar,
-.wp-side::-webkit-scrollbar,
-.wp-tray::-webkit-scrollbar,
-.wp-sticker-grid::-webkit-scrollbar,
-.wp-list::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-.wp-msgs::-webkit-scrollbar-track,
-.wp-side::-webkit-scrollbar-track,
-.wp-tray::-webkit-scrollbar-track,
-.wp-sticker-grid::-webkit-scrollbar-track,
-.wp-list::-webkit-scrollbar-track {
-  background: transparent;
-}
-.wp-msgs::-webkit-scrollbar-thumb,
-.wp-side::-webkit-scrollbar-thumb,
-.wp-tray::-webkit-scrollbar-thumb,
-.wp-sticker-grid::-webkit-scrollbar-thumb,
-.wp-list::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background: rgba(210, 174, 109, 0.35);
-  border: 2px solid transparent;
-  background-clip: content-box;
-}
-.wp-msgs::-webkit-scrollbar-thumb:hover,
-.wp-side::-webkit-scrollbar-thumb:hover,
-.wp-tray::-webkit-scrollbar-thumb:hover {
-  background: rgba(240, 210, 143, 0.6);
-  background-clip: content-box;
+
+/* ----------------------------- Desktop ----------------------------------- */
+@media (min-width: 768px) {
+  .wp-grip-v {
+    display: none;
+  }
+
+  /* Bouton cycle de taille : caché sur desktop */
+  .wp-size-mobile {
+    display: none !important;
+  }
 }

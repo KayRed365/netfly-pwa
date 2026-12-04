@@ -15,11 +15,36 @@ export interface BridgeSource {
   quality?: string;
 }
 
-export function buildPlayerUrl(p: { src: string; title?: string; sub?: string; t?: number; kind?: BridgeKind }): string {
+/**
+ * Identifiants du titre pour le moteur Skip Intro / Outro du Player
+ * (AniSkip pour les animes, TheIntroDB + SkipDB pour films et séries).
+ * Tout est facultatif : sans identifiant, aucune requête n'est faite et aucun
+ * bouton n'apparaît.
+ */
+export interface SkipIds {
+  /** Identifiant IMDb du titre, ex. tt1865718. */
+  imdb?: string;
+  /** Identifiant MyAnimeList, pour AniSkip. */
+  mal?: string | number;
+  /** Force la route AniSkip (anime). */
+  anime?: boolean;
+  season?: number;
+  episode?: number;
+  /** Un épisode suivant existe : active le bouton « Prochain épisode ». */
+  hasNext?: boolean;
+}
+
+export function buildPlayerUrl(p: { src: string; title?: string; sub?: string; t?: number; kind?: BridgeKind } & SkipIds): string {
   const q = new URLSearchParams({ embed: 'player', src: p.src, kind: p.kind === 'trailer' ? 'movie' : (p.kind || 'movie') });
   if (p.title) q.set('title', p.title);
   if (p.sub) q.set('sub', p.sub);
   if (p.t && p.t > 5) q.set('t', String(Math.floor(p.t)));
+  // Skip Intro / Outro : le Player n'interroge les API que si un identifiant arrive.
+  if (p.imdb) q.set('imdb', p.imdb);
+  if (p.mal) { q.set('mal', String(p.mal)); if (p.anime !== false) q.set('anime', '1'); }
+  if (p.season) q.set('season', String(p.season));
+  if (p.episode) q.set('episode', String(p.episode));
+  if (p.hasNext) q.set('next', '1');
   return `${PLAYER_URL}/?${q.toString()}`;
 }
 
@@ -30,6 +55,8 @@ export type PlayerMessage =
   | { netfly: 'progress'; t: number; d: number | null }
   | { netfly: 'rate'; rate: number }
   | { netfly: 'pick'; i: number }
+  | { netfly: 'skip'; kind: 'intro'; t: number }
+  | { netfly: 'next-episode'; t: number }
   | { netfly: 'error'; code: string; detail?: string }
   | { netfly: 'state'; t: number; paused: boolean; rate: number; d: number | null };
 

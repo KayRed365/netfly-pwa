@@ -10,6 +10,7 @@ import {
   getParticipantId,
   sendSystemMessage,
 } from '@/lib/watch-party';
+import { systemMessage } from '@/lib/watch-party-system';
 import { supabase } from '@/integrations/supabase/client';
 
 interface UseWatchPartyOptions {
@@ -27,7 +28,14 @@ interface BroadcastPayload {
   timestamp: number;
 }
 
-const SYNC_THRESHOLD = 2;
+/**
+ * Une correction dure (seek) n'est utile que sur une vraie derive. Sous ce
+ * seuil le buffer HLS et l'horloge du navigateur se recalent naturellement ;
+ * forcer la position a chaque update etait la cause des saccades en boucle.
+ */
+const HARD_SYNC_THRESHOLD = 8;
+const DB_FALLBACK_THRESHOLD = 12;
+const CORRECTION_COOLDOWN_MS = 8000;
 const DB_WRITE_MS = 2500;
 
 function fmtTime(s: number): string {
@@ -39,13 +47,6 @@ function fmtTime(s: number): string {
   return `${m}:${String(sec).padStart(2, '0')}`;
 }
 
-/**
- * Synchro Watch Party.
- * - Le droit de contrôler vient du rôle réel (hôte, admin avec canControl) ou du contrôle partagé.
- * - request_sync est envoyé dès SUBSCRIBED (le rejoignant se recale immédiatement).
- * - La latence réseau est compensée côté destinataire.
- * - Les messages système sont postés dans le chat à chaque action de contrôle.
- */
 export function useWatchParty({ room, onSync, onRoomUpdate }: UseWatchPartyOptions) {
   const [participants, setParticipants] = useState<RoomParticipant[]>([]);
   const [playbackState, setPlaybackState] = useState<PlaybackState>({
@@ -63,7 +64,8 @@ export function useWatchParty({ room, onSync, onRoomUpdate }: UseWatchPartyOptio
     !!(me?.role === 'admin' && me.permissions?.canControl) ||
     (!!room.shared_control && !!me);
 
-  const lastSyncRef = useRef(0);
+  const lastTargetRef = useRef(Number(room.playback_time) || 0);
+  const lastCorrectionRef = useRef(0);
   const lastDbWriteRef = useRef(0);
   const stateRef = useRef(playbackState);
   const canControlRef = useRef(canControl);
@@ -85,12 +87,21 @@ export function useWatchParty({ room, onSync, onRoomUpdate }: UseWatchPartyOptio
     });
   }, [participantId]);
 
+  const applyCorrection = useCallback((time: number, action: string | undefined, force: boolean) => {
+    const now = Date.now();
+    const drift = Math.abs(time - lastTargetRef.current);
+    const explicit = action === 'play' || action === 'pause' || action === 'seek';
+    if (!force && !explicit && (drift < HARD_SYNC_THRESHOLD || now - lastCorrectionRef.current < CORRECTION_COOLDOWN_MS)) return;
+    onSyncRef.current?.(time, action);
+    lastTargetRef.current = time;
+    lastCorrectionRef.current = now;
+  }, []);
+
   useEffect(() => {
     const ch = supabase.channel(`broadcast-${room.id}`, { config: { broadcast: { self: false } } });
     ch.on('broadcast', { event: 'sync_action' }, ({ payload }) => {
       const data = payload as BroadcastPayload;
       if (data.senderId === participantId) return;
-
       if (data.type === 'request_sync') {
         if (canControlRef.current) {
           const s = stateRef.current;
@@ -98,28 +109,21 @@ export function useWatchParty({ room, onSync, onRoomUpdate }: UseWatchPartyOptio
         }
         return;
       }
-      // En contrôle partagé, plusieurs personnes contrôlent : on applique quand même
-      // les actions explicites des autres (play/pause/seek), jamais les « state » de recalage.
       if (canControlRef.current && data.type === 'state') return;
-
-      // Compense la latence réseau quand la lecture tourne.
       const latency = Math.max(0, Math.min(3, (Date.now() - data.timestamp) / 1000));
       const playing = data.type === 'play' ? true : data.type === 'pause' ? false : data.playing ?? stateRef.current.is_playing;
       const t = data.time + (playing && data.type !== 'pause' ? latency : 0);
-      const action = data.type === 'state' ? (playing ? 'play' : 'pause') : data.type;
-
-      if (data.type !== 'seek' || Math.abs(t - lastSyncRef.current) > SYNC_THRESHOLD) {
-        onSyncRef.current?.(t, action);
-        lastSyncRef.current = t;
-      }
+      const action = data.type === 'state' ? (playing !== stateRef.current.is_playing ? (playing ? 'play' : 'pause') : undefined) : data.type;
+      // Une action humaine explicite est immediate. Un etat periodique ne seek
+      // que si la derive est vraiment perceptible, avec cooldown anti-boucle.
+      applyCorrection(t, action, data.type === 'seek');
       setPlaybackState((prev) => ({ ...prev, is_playing: playing, playback_time: t }));
     }).subscribe((status) => {
-      // Le rejoignant se recale immédiatement dès que le canal est ouvert.
       if (status === 'SUBSCRIBED' && !canControlRef.current) send({ type: 'request_sync', time: 0 });
     });
     channelRef.current = ch;
     return () => { supabase.removeChannel(ch); channelRef.current = null; };
-  }, [room.id, participantId, send]);
+  }, [room.id, participantId, send, applyCorrection]);
 
   useEffect(() => {
     getRoomParticipants(room.id).then(setParticipants);
@@ -127,9 +131,10 @@ export function useWatchParty({ room, onSync, onRoomUpdate }: UseWatchPartyOptio
       room.id,
       (next) => {
         setPlaybackState(next);
-        if (!canControlRef.current && Math.abs(next.playback_time - lastSyncRef.current) > SYNC_THRESHOLD * 2) {
-          onSyncRef.current?.(next.playback_time, next.is_playing ? 'play' : 'pause');
-          lastSyncRef.current = next.playback_time;
+        // PostgreSQL n'est qu'un filet de securite (reconnexion / broadcast
+        // perdu), jamais la boucle primaire de synchronisation.
+        if (!canControlRef.current && Math.abs(next.playback_time - lastTargetRef.current) > DB_FALLBACK_THRESHOLD) {
+          applyCorrection(next.playback_time, next.is_playing !== stateRef.current.is_playing ? (next.is_playing ? 'play' : 'pause') : undefined, false);
         }
       },
       setParticipants,
@@ -137,23 +142,23 @@ export function useWatchParty({ room, onSync, onRoomUpdate }: UseWatchPartyOptio
     );
     setIsConnected(true);
     return () => { unsubscribe(); setIsConnected(false); };
-  }, [room.id]);
+  }, [room.id, applyCorrection]);
 
   const broadcastAction = useCallback((type: 'play' | 'pause' | 'seek', time: number) => {
     if (!canControlRef.current) return;
-    lastSyncRef.current = time;
+    lastTargetRef.current = time;
     send({ type, time, playing: type === 'play' ? true : type === 'pause' ? false : stateRef.current.is_playing });
-    // Message système dans le chat.
     const name = myNameRef.current;
-    if (type === 'play') void sendSystemMessage(room.id, `▶ ${name} a repris la lecture`);
-    else if (type === 'pause') void sendSystemMessage(room.id, `⏸ ${name} a mis en pause`);
-    else if (type === 'seek') void sendSystemMessage(room.id, `⏩ ${name} a déplacé la lecture à ${fmtTime(time)}`);
+    if (type === 'play') void sendSystemMessage(room.id, systemMessage('play', `${name} a repris la lecture`));
+    else if (type === 'pause') void sendSystemMessage(room.id, systemMessage('pause', `${name} a mis en pause`));
+    else if (type === 'seek') void sendSystemMessage(room.id, systemMessage('forward', `${name} a déplacé la lecture à ${fmtTime(time)}`));
   }, [send, room.id]);
 
   const syncPlayback = useCallback(async (state: Partial<PlaybackState>, force = false) => {
     if (!canControlRef.current) return;
     const next = { ...stateRef.current, ...state };
     stateRef.current = next;
+    lastTargetRef.current = next.playback_time;
     setPlaybackState(next);
     const now = Date.now();
     const important = force || state.is_playing !== undefined;
@@ -163,9 +168,9 @@ export function useWatchParty({ room, onSync, onRoomUpdate }: UseWatchPartyOptio
   }, [room.id]);
 
   const requestSync = useCallback(() => {
+    // Ne jamais appliquer ici l'etat local : il peut dater de plusieurs
+    // secondes. On attend la reponse temps reel du host/admin.
     send({ type: 'request_sync', time: 0 });
-    const s = stateRef.current;
-    onSyncRef.current?.(s.playback_time, s.is_playing ? 'play' : 'pause');
   }, [send]);
 
   const play = useCallback(() => syncPlayback({ is_playing: true }, true), [syncPlayback]);
@@ -173,19 +178,5 @@ export function useWatchParty({ room, onSync, onRoomUpdate }: UseWatchPartyOptio
   const seek = useCallback((time: number) => syncPlayback({ playback_time: time }, true), [syncPlayback]);
   const setPlaybackRate = useCallback((rate: number) => syncPlayback({ playback_rate: rate }, true), [syncPlayback]);
 
-  return {
-    participants,
-    playbackState,
-    isConnected,
-    isHost: isHostUser,
-    canControl,
-    participantId,
-    play,
-    pause,
-    seek,
-    setPlaybackRate,
-    syncPlayback,
-    broadcastAction,
-    requestSync,
-  };
+  return { participants, playbackState, isConnected, isHost: isHostUser, canControl, participantId, play, pause, seek, setPlaybackRate, syncPlayback, broadcastAction, requestSync };
 }

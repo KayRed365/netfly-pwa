@@ -1,8 +1,6 @@
 /* ==========================================================================
    Watch Party : sélecteur de contenu (écran « Créer une salle »).
-   ContentSelectorModal utilisait ces classes sans qu'aucune règle n'existe :
-   l'écran s'affichait en HTML brut. Palette du Player : #070707, #121212,
-   or #d2ae6d / #f0d28f.
+   Palette du Player : #070707, #121212, or #d2ae6d / #f0d28f.
    ========================================================================== */
 
 .wp-sheet.wp-sheet-lg{
@@ -15,29 +13,50 @@
 .wp-pick-head{
   flex:0 0 auto;display:flex;flex-direction:column;gap:12px;
   padding:16px 18px 12px;
-  background:rgba(12,12,12,.96);
+  /* Harmonisé : même ton que le fond de la feuille (#121212 / #0d0d0d),
+     plus de "carré plus noir que le fond". */
+  background:#0d0d0d;
   border-bottom:1px solid rgba(255,255,255,.07);
   position:relative;z-index:2;
 }
 .wp-pick-body{
   flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;
   padding:16px 18px 22px;
+  /* Scrollbar or — même style que le chat */
   scrollbar-width:thin;
+  scrollbar-color:rgba(210,174,109,.5) transparent;
 }
+.wp-pick-body::-webkit-scrollbar{width:6px}
+.wp-pick-body::-webkit-scrollbar-thumb{background:rgba(210,174,109,.5);border-radius:3px}
+.wp-pick-body::-webkit-scrollbar-track{background:transparent}
 
 .wp-tabs{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}
 .wp-tabs::-webkit-scrollbar{display:none}
 .wp-tabs .filter-button{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .wp-pick-body > .wp-tabs{margin-bottom:14px}
 
+/* Encadré de la barre de recherche :
+   avant : border solid très sombre (« carré plus noir que le fond »).
+   après : fond légèrement éclairé + bordure cohérente + croix blanche uniquement. */
 .wp-search{
   display:flex;align-items:center;gap:10px;height:42px;padding:0 14px;
-  border-radius:999px;background:#0e0e0e;border:1px solid rgba(255,255,255,.1);
+  border-radius:12px;
+  /* même teinte que le fond, juste une surface distincte */
+  background:#181818;
+  border:1px solid rgba(255,255,255,.1);
   transition:border-color .22s ease,box-shadow .22s ease;
 }
 .wp-search:focus-within{border-color:rgba(210,174,109,.6);box-shadow:0 0 0 3px rgba(210,174,109,.14)}
 .wp-search input{flex:1;min-width:0;height:100%;background:none;border:0;outline:none;color:#fafafa;font:inherit;font-size:14px}
 .wp-search input::placeholder{color:rgba(255,255,255,.35)}
+/* Masque la croix native bleue/native du navigateur — ne laisser que la croix blanche manuelle */
+.wp-search input::-webkit-search-cancel-button{-webkit-appearance:none;display:none}
+.wp-search input::-ms-clear{display:none}
+
+/* Titre « Choisir un contenu » : couleur cohérente */
+.wp-pick-head-title{
+  font-size:17px;font-weight:700;color:#fafafa;letter-spacing:-.01em;
+}
 
 .wp-pick-head .flag-bar{margin:0;padding:0;overflow-x:auto;scrollbar-width:none}
 .wp-pick-head .flag-bar::-webkit-scrollbar{display:none}
