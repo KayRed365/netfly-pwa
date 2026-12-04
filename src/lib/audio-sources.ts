@@ -4,12 +4,11 @@ import type { BridgeSource } from './player-bridge';
  * Pistes audio externes tirées des AUTRES sources du même titre/épisode.
  *
  * Cas d'usage : la vidéo en VO 1080p (HLS, torrent MKV…) et la voix française
- * qui n'existe que sur une autre source (Uqload, MP4 en VF). Le Player lit le
- * MP4 dans un <audio> séparé (le navigateur n'en garde que le son) et le cale
- * sur la vidéo avec un décalage réglable et une synchro automatique.
+ * qui n'existe que sur une autre source MP4 en VF. Le Player lit le MP4 dans
+ * un <audio> séparé et le cale sur la vidéo avec un décalage réglable.
  *
- * Limite assumée : un <audio> ne lit pas un HLS hors Safari. Seuls les MP4
- * (Uqload et assimilés) sont donc proposés comme piste audio.
+ * Une page embed Uqload n'est PAS une piste audio. Seule l'URL média finale
+ * avec un chemin .mp4 explicite est acceptée.
  */
 export interface ExternalAudioTrack {
   url: string;
@@ -33,7 +32,15 @@ export function langKey(lang?: string): string {
   return k;
 }
 
-const isMp4 = (url: string) => /\.mp4(\?|#|$)|uqload|\/v\.mp4/i.test(url) && !/\.m3u8|mpegurl/i.test(url);
+/** Accepte uniquement une URL de média MP4 finale, jamais une page embed. */
+const isMp4 = (raw: string): boolean => {
+  try {
+    const u = new URL(raw);
+    return /^https?:$/.test(u.protocol) && /\.mp4$/i.test(u.pathname);
+  } catch {
+    return false;
+  }
+};
 
 function hoster(url: string): string {
   try {
@@ -57,7 +64,7 @@ export function externalAudioFor(list: BridgeSource[], current: number): Externa
   list.forEach((s, i) => {
     if (i === current || !s?.url || !isMp4(s.url)) return;
     const key = langKey(s.lang) || 'und';
-    const dedupe = `${key}:${hoster(s.url)}`;
+    const dedupe = `${key}:${s.url}`;
     if (seen.has(dedupe)) return;
     seen.add(dedupe);
     const tag = LANG_LABEL[key] || (s.lang ? s.lang.toUpperCase() : 'Audio');
