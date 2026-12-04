@@ -35,6 +35,12 @@ interface PlayerModalProps {
   backdrop?: string;
   sub?: string;
   live?: boolean;
+  /** Jeton nf_ de la fiche, utilisé uniquement par le BFF Skip. */
+  titleToken?: string;
+  season?: number;
+  episode?: number;
+  hasNext?: boolean;
+  onNextEpisode?: () => void;
 }
 
 function normalize(url?: string): string {
@@ -58,7 +64,7 @@ function episodeLabel(...texts: Array<string | undefined>): string | undefined {
   return undefined;
 }
 
-export default function PlayerModal({ isOpen, onClose, title, streamingOptions, initialPlayer = 0, trailerUrl, trackingKey, initialTimeSeconds, onWatchParty, description, poster, backdrop, sub, live }: PlayerModalProps) {
+export default function PlayerModal({ isOpen, onClose, title, streamingOptions, initialPlayer = 0, trailerUrl, trackingKey, initialTimeSeconds, onWatchParty, description, poster, backdrop, sub, live, titleToken, season, episode, hasNext, onNextEpisode }: PlayerModalProps) {
   const sources = useMemo(() => {
     const list = streamingOptions
       .map((o) => ({ url: normalize(o.url), label: [o.player, o.version].filter(Boolean).join(' · '), lang: o.version }))
@@ -77,6 +83,13 @@ export default function PlayerModal({ isOpen, onClose, title, streamingOptions, 
     if (typeof window !== 'undefined' && window.location.pathname.startsWith('/t/')) return window.location.pathname;
     return undefined;
   }, [trackingKey]);
+
+  // Sur les nouvelles fiches, la clé /t/nf_… permet aussi d'activer Skip Intro.
+  const token = useMemo(() => {
+    if (titleToken) return titleToken;
+    const fromKey = (key || '').match(/\/t\/(nf_[A-Za-z0-9_-]+)/);
+    return fromKey?.[1];
+  }, [titleToken, key]);
 
   const ep = episodeLabel(sub, title);
 
@@ -104,11 +117,16 @@ export default function PlayerModal({ isOpen, onClose, title, streamingOptions, 
       sub={sub}
       description={description}
       poster={poster}
-      kind={live ? 'live' : isTrailer ? 'trailer' : 'movie'}
+      kind={live ? 'live' : isTrailer ? 'trailer' : episode ? 'episode' : 'movie'}
       startAt={Number(initialTimeSeconds) || 0}
       onClose={onClose}
       onWatchParty={onWatchParty}
       onProgress={track}
+      titleToken={token}
+      season={season}
+      episode={episode}
+      hasNext={hasNext}
+      onNextEpisode={onNextEpisode}
     />
   );
 }
