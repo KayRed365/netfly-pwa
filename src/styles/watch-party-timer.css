@@ -1,0 +1,99 @@
+/* ==========================================================================
+   Watch Party — compte à rebours de salle et réglage de la durée.
+   Palette : fond #070707, surface #121212, or #d2ae6d / #f0d28f.
+   ========================================================================== */
+
+.wp-timer-wrap { position: relative; display: inline-flex; flex: none; }
+
+.wp-timer {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.72);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  cursor: default;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+.wp-timer.can { cursor: pointer; }
+.wp-timer.can:hover {
+  color: #f0d28f;
+  background: rgba(210, 174, 109, 0.14);
+  border-color: rgba(210, 174, 109, 0.42);
+}
+.wp-timer:focus-visible { outline: 2px solid #f0d28f; outline-offset: 2px; }
+
+.wp-timer.urgent {
+  color: #f0d28f;
+  background: rgba(210, 174, 109, 0.16);
+  border-color: rgba(210, 174, 109, 0.5);
+}
+.wp-timer.expired {
+  color: #ff6b68;
+  background: rgba(229, 35, 31, 0.14);
+  border-color: rgba(229, 35, 31, 0.42);
+}
+
+.wp-timer-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 20;
+  width: min(304px, calc(100vw - 24px));
+  padding: 14px;
+  border-radius: 18px;
+  background: rgba(20, 20, 20, 0.94);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  backdrop-filter: blur(18px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 18px 44px rgba(0, 0, 0, 0.55);
+  animation: wp-timer-in 0.2s cubic-bezier(0.22, 0.9, 0.25, 1) both;
+}
+@keyframes wp-timer-in {
+  from { opacity: 0; transform: translateY(-6px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+
+.wp-timer-menu h4 { margin: 0 2px 4px; font-size: 13px; font-weight: 600; color: #fff; }
+.wp-timer-hint { margin: 0 2px 11px; font-size: 11.5px; line-height: 1.45; color: rgba(255, 255, 255, 0.5); }
+
+.wp-timer-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.wp-timer-opt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.86);
+  background: #121212;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+.wp-timer-opt:hover:not(:disabled) {
+  color: #f0d28f;
+  background: rgba(210, 174, 109, 0.12);
+  border-color: rgba(210, 174, 109, 0.45);
+}
+.wp-timer-opt:disabled { opacity: 0.45; }
+.wp-timer-opt.inf { grid-column: 1 / -1; color: #f0d28f; border-color: rgba(210, 174, 109, 0.3); }
+
+@media (max-width: 767px) {
+  .wp-timer span { display: none; }
+  .wp-timer { padding: 0 8px; }
+  .wp-timer.urgent span, .wp-timer.expired span { display: inline; }
+  .wp-timer-menu { right: -8px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wp-timer-menu { animation: none; }
+}
