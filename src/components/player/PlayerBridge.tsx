@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X, Maximize2, Minimize2, CalendarClock, ListVideo, Check } from 'lucide-react';
 import { buildPlayerUrl, isPlayerMessage, postToPlayer, type BridgeKind, type BridgeSource } from '@/lib/player-bridge';
+import { getSkipSegments } from '@/lib/skip-segments';
 import '@/styles/player-bridge.css';
 
 /**
@@ -16,6 +17,10 @@ import '@/styles/player-bridge.css';
  * pause et erreur (le Player renvoie sa dernière position). Il n'est jamais remis
  * à 0 lors d'un changement de source : la nouvelle source reprend au même endroit.
  * Seule limite : une page d'hébergeur en iframe ne nous donne pas son temps.
+ *
+ * Skip Intro / Outro : si `titleToken` est fourni, l'URL du Player porte
+ * `skip=1`. Le Player envoie alors `skip-need` (avec la durée) et la PWA lui
+ * répond `skip-data`, obtenu du BFF. Le jeton nf_ ne quitte jamais la PWA.
  *
  * Relais : on transmet toujours l'URL d'origine au Player, il relaie lui-même.
  */
@@ -95,11 +100,18 @@ interface Props {
   frameRef?: React.MutableRefObject<HTMLIFrameElement | null>;
   onMessage?: (m: Record<string, unknown>) => void;
   inline?: boolean;
+  /** Jeton nf_ de la fiche : active Skip Intro / Outro via le BFF. */
+  titleToken?: string;
+  season?: number;
+  episode?: number;
+  /** Un épisode suivant existe : le Player affiche « Prochain épisode ». */
+  hasNext?: boolean;
+  onNextEpisode?: () => void;
 }
 
 type View = 'player' | 'embed';
 
-export default function PlayerBridge({ sources, title, sub, kind = 'movie', startAt = 0, description, poster, onClose, onProgress, onEnded, onWatchParty, frameRef, onMessage, inline }: Props) {
+export default function PlayerBridge({ sources, title, sub, kind = 'movie', startAt = 0, description, poster, onClose, onProgress, onEnded, onWatchParty, frameRef, onMessage, inline, titleToken, season, episode, hasNext, onNextEpisode }: Props) {
   const ownRef = useRef<HTMLIFrameElement | null>(null);
   const ref = frameRef ?? ownRef;
   const list = useMemo(() => expand(sources.filter((s) => s && /^https?:\/\//i.test(s.url))), [sources]);
@@ -119,6 +131,8 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
   const lastT = useRef(startAt);
   const watchdog = useRef<number | null>(null);
   const playerKind = kind === 'trailer' ? 'movie' : kind;
+  // Le Skip n'a de sens ni pour le direct ni pour une bande-annonce.
+  const skipToken = kind === 'live' || kind === 'trailer' ? undefined : titleToken;
 
   /** Ne garde qu'une position valide et non nulle : une erreur au démarrage ne doit pas effacer la reprise. */
   const keepTime = (t: unknown) => {
@@ -138,13 +152,36 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
 
   const frameSrc = useMemo(() => {
     const s = list[playerIdx];
-    return s && playable(s.url) ? buildPlayerUrl({ src: s.url, title, sub: sub || s.label, t: lastT.current, kind }) : '';
+    return s && playable(s.url)
+      ? buildPlayerUrl({
+          src: s.url,
+          title,
+          sub: sub || s.label,
+          t: lastT.current,
+          kind,
+          titleToken: skipToken,
+          season: skipToken ? season : undefined,
+          episode: skipToken ? episode : undefined,
+          hasNext: !!(skipToken && hasNext && onNextEpisode),
+        })
+      : '';
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [list, playerIdx, nonce]);
 
   const pushSources = useCallback(() => {
     postToPlayer(ref.current, { netfly: 'sources', current: idxRef.current, list: describe(list) });
   }, [list, ref]);
+
+  /** Le Player connaît la durée : on lui envoie les segments fusionnés par le BFF. */
+  const answerSkip = useCallback(
+    (durationMs: number) => {
+      if (!skipToken) return;
+      getSkipSegments(skipToken, { season: season ?? 1, episode: episode ?? 1, durationMs }).then((seg) => {
+        postToPlayer(ref.current, { netfly: 'skip-data', intro: seg.intro, outro: seg.outro, sources: seg.sources });
+      });
+    },
+    [skipToken, season, episode, ref]
+  );
 
   const nextRef = useRef<() => void>(() => {});
 
@@ -235,6 +272,12 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
           if (Number.isFinite(i) && i >= 0 && i < list.length) go(i);
           break;
         }
+        case 'skip-need':
+          answerSkip(Number(m.d) || 0);
+          break;
+        case 'next-episode':
+          onNextEpisode?.();
+          break;
         case 'watchparty':
           onWatchParty?.();
           break;
@@ -263,7 +306,7 @@ export default function PlayerBridge({ sources, title, sub, kind = 'movie', star
     window.addEventListener('message', onMsg);
     return () => window.removeEventListener('message', onMsg);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [go, list.length, next, onClose, onEnded, onMessage, onProgress, onWatchParty, pushSources]);
+  }, [go, list.length, next, onClose, onEnded, onMessage, onProgress, onWatchParty, pushSources, answerSkip, onNextEpisode]);
 
   useEffect(() => {
     if (inline) return;
