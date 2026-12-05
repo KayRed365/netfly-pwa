@@ -1,4 +1,5 @@
-import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { loadTLottieReact, type ReactAdapter } from '@/lib/tlottie-cdn';
 
 /**
  * Sticker Telegram animé (.tgs = JSON Lottie compressé gzip).
@@ -7,20 +8,12 @@ import { Suspense, lazy, useEffect, useRef, useState } from 'react';
  * Web Workers qui dessinent dans un OffscreenCanvas, donc le thread principal
  * ne bloque jamais, même avec 30 stickers animés dans la grille. La
  * décompression gzip du .tgs se fait dans le worker avec DecompressionStream
- * natif (pas de pako). Le moteur WASM et le worker sont chargés à la demande :
- * tant qu'aucun .tgs n'est affiché, rien n'est téléchargé.
+ * natif (pas de pako). Le moteur est chargé depuis le CDN à la demande : tant
+ * qu'aucun .tgs n'est affiché, rien n'est téléchargé.
  *
- * Repli : si le worker ou le WASM échoue (CSP, navigateur ancien, asset
- * manquant), on retombe sur lottie_light + pako sur le thread principal.
+ * Repli : si le CDN, le worker ou le WASM échoue (CSP, hors ligne, navigateur
+ * ancien), on retombe sur lottie_light + pako sur le thread principal.
  */
-
-const TLottiePlayer = lazy(async () => {
-  const [mod] = await Promise.all([
-    import('tlottie/react'),
-    import('tlottie/react/style.css'),
-  ]);
-  return { default: mod.LottiePlayer };
-});
 
 /* ---------- Repli : lottie_light + pako ---------- */
 
@@ -116,6 +109,10 @@ function LegacyTgs({ src, size, alt }: { src: string; size: number; alt: string 
 
 /* ---------- Composant exporté ---------- */
 
+// Une seule bascule pour toute la session : si tlottie casse une fois (CDN
+// injoignable, CSP, WASM refusé), on ne réessaie pas sticker par sticker.
+let tlottieBroken = false;
+
 export default function TgsSticker({
   src,
   size = 64,
@@ -125,9 +122,19 @@ export default function TgsSticker({
   size?: number;
   alt?: string;
 }) {
-  // Une seule bascule pour toute la session : si tlottie casse une fois
-  // (CSP, WASM absent, worker refusé), on ne réessaie pas sticker par sticker.
-  const [fallback, setFallback] = useState(false);
+  const [adapter, setAdapter] = useState<ReactAdapter | null>(null);
+  const [failed, setFailed] = useState(tlottieBroken);
+
+  useEffect(() => {
+    if (failed) return;
+    let alive = true;
+    loadTLottieReact()
+      .then((mod) => { if (alive) setAdapter(mod); })
+      .catch(() => { tlottieBroken = true; if (alive) setFailed(true); });
+    return () => { alive = false; };
+  }, [failed]);
+
+  if (failed) return <LegacyTgs src={src} size={size} alt={alt} />;
 
   const box = {
     width: size,
@@ -137,20 +144,19 @@ export default function TgsSticker({
     containIntrinsicSize: `${size}px ${size}px`,
   };
 
-  if (fallback) return <LegacyTgs src={src} size={size} alt={alt} />;
+  if (!adapter) return <div className="tgs-sticker" style={box} role="img" aria-label={alt} />;
 
+  const Player = adapter.LottiePlayer;
   return (
     <div className="tgs-sticker" style={box} role="img" aria-label={alt}>
-      <Suspense fallback={<div style={{ width: size, height: size }} />}>
-        <TLottiePlayer
-          src={src}
-          loop
-          autoplay
-          className="tlottie-player"
-          style={{ width: size, height: size }}
-          onError={() => setFallback(true)}
-        />
-      </Suspense>
+      <Player
+        src={src}
+        loop
+        autoplay
+        className="tlottie-player"
+        style={{ width: size, height: size }}
+        onError={() => { tlottieBroken = true; setFailed(true); }}
+      />
     </div>
   );
 }
