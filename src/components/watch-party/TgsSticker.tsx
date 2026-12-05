@@ -1,11 +1,28 @@
-import { useEffect, useRef } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 
 /**
  * Sticker Telegram animé (.tgs = JSON Lottie compressé gzip).
- * lottie-web (build light, rendu canvas) et pako sont importés à la demande :
- * rien n'est ajouté au bundle tant qu'aucun sticker .tgs n'est affiché.
- * L'animation ne tourne que lorsque le sticker est visible.
+ *
+ * Rendu principal : tlottie. Le parsing et le rendu tournent dans un pool de
+ * Web Workers qui dessinent dans un OffscreenCanvas, donc le thread principal
+ * ne bloque jamais, même avec 30 stickers animés dans la grille. La
+ * décompression gzip du .tgs se fait dans le worker avec DecompressionStream
+ * natif (pas de pako). Le moteur WASM et le worker sont chargés à la demande :
+ * tant qu'aucun .tgs n'est affiché, rien n'est téléchargé.
+ *
+ * Repli : si le worker ou le WASM échoue (CSP, navigateur ancien, asset
+ * manquant), on retombe sur lottie_light + pako sur le thread principal.
  */
+
+const TLottiePlayer = lazy(async () => {
+  const [mod] = await Promise.all([
+    import('tlottie/react'),
+    import('tlottie/react/style.css'),
+  ]);
+  return { default: mod.LottiePlayer };
+});
+
+/* ---------- Repli : lottie_light + pako ---------- */
 
 const jsonCache = new Map<string, Promise<unknown>>();
 
@@ -17,7 +34,10 @@ function loadTgs(url: string): Promise<unknown> {
       if (!res.ok) throw new Error(`tgs ${res.status}`);
       const buf = new Uint8Array(await res.arrayBuffer());
       // Certains CDN renvoient déjà le JSON décompressé : on gère les deux cas.
-      const text = buf[0] === 0x1f && buf[1] === 0x8b ? inflate(buf, { to: 'string' }) : new TextDecoder().decode(buf);
+      const text =
+        buf[0] === 0x1f && buf[1] === 0x8b
+          ? inflate(buf, { to: 'string' })
+          : new TextDecoder().decode(buf);
       return JSON.parse(text);
     })();
     p.catch(() => jsonCache.delete(url));
@@ -28,7 +48,7 @@ function loadTgs(url: string): Promise<unknown> {
 
 type Anim = { play: () => void; pause: () => void; destroy: () => void };
 
-export default function TgsSticker({ src, size = 64, alt = 'sticker' }: { src: string; size?: number; alt?: string }) {
+function LegacyTgs({ src, size, alt }: { src: string; size: number; alt: string }) {
   const boxRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -42,7 +62,10 @@ export default function TgsSticker({ src, size = 64, alt = 'sticker' }: { src: s
     const start = async () => {
       started = true;
       try {
-        const [data, mod] = await Promise.all([loadTgs(src), import('lottie-web/build/player/lottie_light')]);
+        const [data, mod] = await Promise.all([
+          loadTgs(src),
+          import('lottie-web/build/player/lottie_light'),
+        ]);
         if (dead || !el) return;
         const lottie = (mod as { default: { loadAnimation: (o: unknown) => Anim } }).default;
         anim = lottie.loadAnimation({
@@ -80,7 +103,54 @@ export default function TgsSticker({ src, size = 64, alt = 'sticker' }: { src: s
       role="img"
       aria-label={alt}
       className="tgs-sticker"
-      style={{ width: size, height: size, contain: 'strict', contentVisibility: 'auto', containIntrinsicSize: `${size}px ${size}px` }}
+      style={{
+        width: size,
+        height: size,
+        contain: 'strict',
+        contentVisibility: 'auto',
+        containIntrinsicSize: `${size}px ${size}px`,
+      }}
     />
+  );
+}
+
+/* ---------- Composant exporté ---------- */
+
+export default function TgsSticker({
+  src,
+  size = 64,
+  alt = 'sticker',
+}: {
+  src: string;
+  size?: number;
+  alt?: string;
+}) {
+  // Une seule bascule pour toute la session : si tlottie casse une fois
+  // (CSP, WASM absent, worker refusé), on ne réessaie pas sticker par sticker.
+  const [fallback, setFallback] = useState(false);
+
+  const box = {
+    width: size,
+    height: size,
+    contain: 'strict' as const,
+    contentVisibility: 'auto' as const,
+    containIntrinsicSize: `${size}px ${size}px`,
+  };
+
+  if (fallback) return <LegacyTgs src={src} size={size} alt={alt} />;
+
+  return (
+    <div className="tgs-sticker" style={box} role="img" aria-label={alt}>
+      <Suspense fallback={<div style={{ width: size, height: size }} />}>
+        <TLottiePlayer
+          src={src}
+          loop
+          autoplay
+          className="tlottie-player"
+          style={{ width: size, height: size }}
+          onError={() => setFallback(true)}
+        />
+      </Suspense>
+    </div>
   );
 }
