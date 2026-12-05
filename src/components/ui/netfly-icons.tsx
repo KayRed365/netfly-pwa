@@ -43,7 +43,7 @@ export function NfPlay({ size = 16, className, strokeWidth = 1.8 }: NfIconProps)
 }
 
 /** Pause : deux barres verticales arrondies. */
-export function NfPause({ size = 16, className, strokeWidth = 1.8 }: NfIconProps) {
+export function NfPause({ size = 16, className }: NfIconProps) {
   return (
     <svg {...base(size, className)}>
       <rect x="7" y="5" width="3.4" height="14" rx="1.6" fill="currentColor" />
@@ -83,7 +83,7 @@ export function NfClap({ size = 16, className, strokeWidth = 1.8 }: NfIconProps)
   );
 }
 
-/** Contrôle partagé : deux mains / deux arcs qui se rejoignent. */
+/** Contrôle partagé : deux arcs qui se rejoignent. */
 export function NfShared({ size = 16, className, strokeWidth = 1.8 }: NfIconProps) {
   return (
     <svg {...base(size, className)}>
@@ -105,7 +105,7 @@ export function NfLock({ size = 16, className, strokeWidth = 1.8 }: NfIconProps)
   );
 }
 
-/** Sablier / minuteur : expiration de salle. */
+/** Minuteur : expiration de salle. */
 export function NfTimer({ size = 16, className, strokeWidth = 1.8 }: NfIconProps) {
   return (
     <svg {...base(size, className)}>
@@ -116,16 +116,16 @@ export function NfTimer({ size = 16, className, strokeWidth = 1.8 }: NfIconProps
   );
 }
 
-/** Infini : salle sans expiration. */
+/** Infini : salle sans expiration. Deux boucles symétriques croisées au centre (12,12). */
 export function NfInfinity({ size = 16, className, strokeWidth = 1.8 }: NfIconProps) {
   return (
     <svg {...base(size, className)}>
       <path
-        d="M8.2 8.6a3.4 3.4 0 1 0 0 6.8c2.6 0 4-3.4 7.6-3.4a3.4 3.4 0 1 1 0 6.8c-3.6 0-5-3.4-7.6-3.4"
+        d="M12 12c-1.7-2.3-3.3-3.7-5.2-3.7a3.7 3.7 0 0 0 0 7.4c1.9 0 3.5-1.4 5.2-3.7Zm0 0c1.7 2.3 3.3 3.7 5.2 3.7a3.7 3.7 0 0 0 0-7.4c-1.9 0-3.5 1.4-5.2 3.7Z"
         stroke="currentColor"
         strokeWidth={strokeWidth}
         strokeLinecap="round"
-        transform="translate(0 -1)"
+        strokeLinejoin="round"
       />
     </svg>
   );

@@ -116,7 +116,7 @@ export default function CreateRoomModal({
         ) : (
           <div className="wp-create-form animate-scale-in">
             <label>Code de la salle</label>
-            <button type="button" className="wp-input readonly" onClick={() => void copy('code')} title="Copier le code">
+            <button type="button" className="wp-input wp-code-input readonly" onClick={() => void copy('code')} title="Copier le code">
               {createdRoom.code}
             </button>
             <div className="wp-create-row">
