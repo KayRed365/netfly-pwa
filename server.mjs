@@ -175,29 +175,45 @@ function mp4Height(buf) {
   }
   return undefined;
 }
-async function runProbe(raw, referer) {
-  let cur = await safeUrl(raw); if (!cur) return { ok: false, error: 'url_refusee' };
-  const headers = { 'User-Agent': PROBE_UA, Accept: '*/*' };
-  if (referer && /^https?:\/\//i.test(referer) && referer.length < 300) { headers.Referer = referer; try { headers.Origin = new URL(referer).origin; } catch {} }
+// Un seul aller-retour, avec le jeu d'en-têtes fourni. Renvoie {done, out} ou {done:false, status}.
+async function probeOnce(raw, headersBase) {
+  let cur = await safeUrl(raw); if (!cur) return { done: true, out: { ok: false, error: 'url_refusee' } };
   for (let hop = 0; hop < 4; hop++) {
     const isMp4 = /\.mp4(\?|#|$)/i.test(cur.pathname + cur.search);
-    const r = await fetch(cur, { headers: isMp4 ? { ...headers, Range: `bytes=0-${PROBE_MAX - 1}` } : headers, redirect: 'manual', signal: AbortSignal.timeout(PROBE_TIMEOUT) });
+    const r = await fetch(cur, { headers: isMp4 ? { ...headersBase, Range: `bytes=0-${PROBE_MAX - 1}` } : headersBase, redirect: 'manual', signal: AbortSignal.timeout(PROBE_TIMEOUT) });
     if (r.status >= 300 && r.status < 400 && r.headers.get('location')) {
-      const nx = await safeUrl(new URL(r.headers.get('location'), cur).toString()); if (!nx) return { ok: false, error: 'redirection_refusee' };
+      const nx = await safeUrl(new URL(r.headers.get('location'), cur).toString()); if (!nx) return { done: true, out: { ok: false, error: 'redirection_refusee' } };
       cur = nx; continue;
     }
-    if (!r.ok && r.status !== 206) return { ok: false, status: r.status };
+    if (!r.ok && r.status !== 206) return { done: false, status: r.status };
     const buf = await readCapped(r);
     const head = buf.subarray(0, 64).toString('latin1');
     if (head.includes('#EXTM3U')) {
       const text = buf.toString('utf8'); const heights = hlsHeights(text);
-      if (heights.length) return { ok: true, kind: 'master', heights, height: heights[0] };
-      return { ok: /#EXTINF/.test(text), kind: 'media' };
+      if (heights.length) return { done: true, out: { ok: true, kind: 'master', heights, height: heights[0] } };
+      return { done: true, out: { ok: /#EXTINF/.test(text), kind: 'media' } };
     }
     const h = mp4Height(buf);
-    return h ? { ok: true, kind: 'mp4', height: h, heights: [h] } : { ok: true, kind: 'unknown' };
+    return { done: true, out: h ? { ok: true, kind: 'mp4', height: h, heights: [h] } : { ok: true, kind: 'unknown' } };
   }
-  return { ok: false, error: 'trop_de_redirections' };
+  return { done: true, out: { ok: false, error: 'trop_de_redirections' } };
+}
+async function runProbe(raw, referer) {
+  const base = { 'User-Agent': PROBE_UA, Accept: '*/*' };
+  const withRef = { ...base };
+  if (referer && /^https?:\/\//i.test(referer) && referer.length < 300) {
+    withRef.Referer = referer;
+    try { withRef.Origin = new URL(referer).origin; } catch {}
+  }
+  const first = await probeOnce(raw, withRef);
+  if (first.done) return first.out;
+  // 401/403 avec Referer : certains CDN refusent un Referer étranger. On réessaie sans.
+  if ((first.status === 401 || first.status === 403) && withRef.Referer) {
+    const retry = await probeOnce(raw, base);
+    if (retry.done) return retry.out;
+    return { ok: false, status: retry.status };
+  }
+  return { ok: false, status: first.status };
 }
 async function handleProbe(req, res) {
   const q = new URL(req.url, 'http://x').searchParams;
