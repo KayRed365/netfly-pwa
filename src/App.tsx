@@ -16,6 +16,7 @@ import WatchParty from "./pages/WatchParty";
 import Download from "./pages/Download";
 import NotFound from "./pages/NotFound";
 import AppPromo from "./components/pwa/AppPromo";
+import TitleScans from "./components/ui/title-scans";
 
 const queryClient = new QueryClient();
 
@@ -40,8 +41,18 @@ const App = () => {
             <Route path="/" element={<Index />} />
             <Route path="/browse" element={<Browse />} />
             <Route path="/search" element={<Search />} />
-            {/* Fiche canonique : jeton Netfly opaque, aucune source externe visible */}
-            <Route path="/t/:token" element={<TitleDetail />} />
+            {/* Fiche canonique : jeton Netfly opaque, aucune source externe visible.
+                La section Scans (animes Anime-Sama) se place sous la fiche et ne s'affiche
+                que si le titre a réellement des scans. */}
+            <Route
+              path="/t/:token"
+              element={
+                <>
+                  <TitleDetail />
+                  <div className="bg-background pb-16"><TitleScans /></div>
+                </>
+              }
+            />
             {/* Anciennes routes : conservées le temps que les liens enregistrés
                 côté utilisateur (favoris, reprise de lecture) disparaissent. */}
             <Route path="/movie" element={<MovieDetail />} />
