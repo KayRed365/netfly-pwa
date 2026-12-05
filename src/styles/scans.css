@@ -48,22 +48,31 @@
 }
 /* Colonne de pages : un conteneur en bloc (pas flex), pour qu'aucune image ne soit jamais comprimée. */
 .scan-pages {
-  max-height: min(80vh, 1100px); overflow-y: auto; overscroll-behavior: contain;
-  display: block; text-align: center;
+  max-height: min(82vh, 1200px); overflow-y: auto; overscroll-behavior: contain;
+  display: block; text-align: center; padding: 0 0 4px;
   scrollbar-width: thin; scrollbar-color: rgba(210, 174, 109, .55) transparent;
 }
 .scan-pages::-webkit-scrollbar, .scan-chapters::-webkit-scrollbar { width: 6px; }
 .scan-pages::-webkit-scrollbar-thumb, .scan-chapters::-webkit-scrollbar-thumb { background: rgba(210, 174, 109, .55); border-radius: 999px; }
 .scan-pages::-webkit-scrollbar-track, .scan-chapters::-webkit-scrollbar-track { background: transparent; }
-/* Hauteur toujours naturelle : on garde le ratio de l'image, quelles que soient les règles globales img{}. */
+/*
+ * Taille naturelle : une page de 761 px reste à 761 px (jamais agrandie à 100 % de la largeur, ce qui
+ * la rendait floue et étirée sur grand écran). Elle ne rétrécit que si l'écran est plus étroit.
+ * Les sélecteurs sont doublés (.scan-pages img.scan-page) pour battre les règles globales img{}.
+ */
+.scan-pages img.scan-page,
 .scan-page {
-  display: block; margin: 0 auto;
-  width: 100%; max-width: 900px;
-  height: auto !important; max-height: none !important;
+  display: block !important; margin: 0 auto !important;
+  width: auto !important; max-width: min(100%, 860px) !important;
+  height: auto !important; max-height: none !important; min-height: 0 !important;
   aspect-ratio: auto !important; object-fit: contain !important;
-  flex: none; min-height: 0;
-  background: #151515;
+  flex: none !important; transform: none !important;
+  image-rendering: auto;
+  background: transparent;
 }
-/* Tant qu'une page charge, on réserve de la place sans la déformer (l'attribut data-loading est facultatif). */
-.scan-page[data-loading] { min-height: 320px; }
+/* Sur mobile, la page occupe toute la largeur disponible (lisible sans zoom). */
+@media (max-width: 720px) {
+  .scan-pages img.scan-page, .scan-page { width: 100% !important; max-width: 100% !important; }
+}
+.scan-page[data-loading] { min-height: 320px; background: #151515; }
 .scan-next { margin: 18px auto 22px; }
