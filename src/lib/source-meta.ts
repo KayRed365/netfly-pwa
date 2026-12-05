@@ -10,6 +10,10 @@
  *      d'Ansembed, dont les masters ne renvoient pas d'en-têtes CORS ;
  *   3. en dernier recours, la qualité déclarée par l'API.
  *
+ * Le Referer : celui de la source s'il est connu, sinon celui de l'hébergeur
+ * deviné d'après l'URL (anti-hotlink d'Uqload et d'Ansembed). Le serveur
+ * réessaie sans Referer si l'hébergeur refuse.
+ *
  * Coût réseau borné : 3 sondes en parallèle, cache par URL pour la session.
  */
 
@@ -25,6 +29,19 @@ const KNOWN: [RegExp, string][] = [
   [/ansembed|anime-sama|animesama|vmpx|vmget|fsvid/i, 'Ansembed'],
   [/sibnet/i, 'Sibnet'],
 ];
+
+/** Referer anti-hotlink par hébergeur, utilisé quand la source n'en fournit pas. */
+const REFERERS: [RegExp, string][] = [
+  [/uqload/i, 'https://uqload.cx/'],
+  [/ansembed|vmpx|vmget|fsvid/i, 'https://ansembed.net/'],
+  [/vidzy/i, 'https://vidzy.org/'],
+  [/sibnet/i, 'https://video.sibnet.ru/'],
+];
+
+export function guessReferer(url: string): string | undefined {
+  for (const [re, ref] of REFERERS) if (re.test(url)) return ref;
+  return undefined;
+}
 
 export function hosterOf(url: string): string {
   for (const [re, name] of KNOWN) if (re.test(url)) return name;
@@ -84,7 +101,7 @@ export function probedHeights(url: string): number[] | undefined {
 /* ───────────────────────── Sondes ───────────────────────── */
 
 const TIMEOUT_MS = 1500;
-const SERVER_TIMEOUT_MS = 5000;
+const SERVER_TIMEOUT_MS = 9000;
 const MP4_BYTES = 262143;
 const MAX_PARALLEL = 3;
 
@@ -173,7 +190,7 @@ async function runProbe(url: string, quality?: string, label?: string, referer?:
     out = null; // CORS ou délai : on passe à la sonde serveur
   }
   if (!out?.real) {
-    const srv = await probeServer(url, referer);
+    const srv = await probeServer(url, referer || guessReferer(url));
     if (srv && (srv.real || !out)) out = srv;
   }
   if (!out) out = { ok: true };
