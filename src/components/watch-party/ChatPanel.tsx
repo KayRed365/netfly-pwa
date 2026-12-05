@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState, useCallback, useMemo, Fragment } from 'react';
-import { Send, Smile, Sticker, ImagePlus, X, Loader2, Maximize2, Minimize2, ChevronDown, Download, RefreshCw, ChevronsUpDown } from 'lucide-react';
+import { Send, Smile, Sticker, ImagePlus, X, Loader2, Maximize2, Minimize2, ChevronDown, Download, RefreshCw, ChevronsUpDown, Star } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
 import { getParticipantId, type LiveReaction } from '@/lib/watch-party';
 import { uploadChatImage } from '@/lib/watch-party-storage';
 import { parseSystemMessage } from '@/lib/watch-party-system';
 import { NfIcon } from '@/components/ui/netfly-icons';
-import { downloadPack, fetchPack, listSavedPackNames, prefetchPreviews, TELEGRAM_PACKS, type RemoteSticker } from '@/lib/stickers-api';
+import {
+  downloadPack, fetchPack, listSavedPackNames, prefetchPreviews,
+  listFavoritePacks, setFavoritePack, installPack, packNameFromUrl,
+  TELEGRAM_PACKS, CINE_PACKS, type RemoteSticker,
+} from '@/lib/stickers-api';
 import EmojiReactionPicker from './EmojiReactionPicker';
 import LiveEmojiOverlay from './LiveEmojiOverlay';
 import VoiceChat from './VoiceChat';
@@ -62,6 +66,7 @@ export default function ChatPanel({ roomId, onReaction, onCycleMobileSize }: Cha
   const [tg, setTg] = useState<Record<string, TgState>>({});
   const [previews, setPreviews] = useState<Record<string, RemoteSticker | null>>({});
   const [customPacks, setCustomPacks] = useState<string[]>([]);
+  const [favorites, setFavorites] = useState<string[]>([]);
   const [packInput, setPackInput] = useState('');
   const [importingPack, setImportingPack] = useState(false);
   const [liveReactions, setLiveReactions] = useState<LiveReaction[]>([]);
@@ -111,7 +116,7 @@ export default function ChatPanel({ roomId, onReaction, onCycleMobileSize }: Cha
       .then(({ data }) => data?.participant_name && setMyName(data.participant_name));
   }, [roomId, me]);
 
-  useEffect(() => { listSavedPackNames().then(setCustomPacks); }, []);
+  useEffect(() => { listSavedPackNames().then(setCustomPacks); listFavoritePacks().then(setFavorites); }, []);
 
   useEffect(() => {
     let alive = true;
@@ -154,10 +159,15 @@ export default function ChatPanel({ roomId, onReaction, onCycleMobileSize }: Cha
     window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
   }, [tray]);
 
+  // Onglets Telegram : favoris d'abord, puis packs maison, Ciné, puis packs importés.
   const telegramPacks = useMemo(() => {
-    const known = TELEGRAM_PACKS.map((p) => p.id);
-    return [...TELEGRAM_PACKS, ...customPacks.filter((id) => !known.includes(id)).map((id) => ({ id, label: id.replace(/_/g, ' ') }))];
-  }, [customPacks]);
+    const base = [...TELEGRAM_PACKS, ...CINE_PACKS];
+    const known = base.map((p) => p.id);
+    const extra = customPacks.filter((id) => !known.includes(id)).map((id) => ({ id, label: id.replace(/_/g, ' ') }));
+    const all = [...base, ...extra];
+    const fav = new Set(favorites);
+    return [...all.filter((p) => fav.has(p.id)), ...all.filter((p) => !fav.has(p.id))];
+  }, [customPacks, favorites]);
 
   // Previews visuelles des onglets : chargées une fois à la première ouverture du tray.
   const previewsLoaded = useRef(false);
@@ -188,6 +198,34 @@ export default function ChatPanel({ roomId, onReaction, onCycleMobileSize }: Cha
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Impossible de télécharger ce pack');
     } finally { setImportingPack(false); }
+  };
+
+  const toggleFavorite = async (id: string) => {
+    const on = !favorites.includes(id);
+    await setFavoritePack(id, on);
+    setFavorites(await listFavoritePacks());
+    toast.success(on ? 'Pack ajouté aux favoris' : 'Pack retiré des favoris');
+  };
+
+  /** Click-to-install : un sticker reçu d'un pack qu'on n'a pas → on propose de l'ajouter. */
+  const offerInstall = async (url: string) => {
+    const name = packNameFromUrl(url);
+    if (!name || favorites.includes(name)) return;
+    toast(`Pack « ${name.replace(/_/g, ' ')} »`, {
+      action: {
+        label: 'Ajouter aux favoris',
+        onClick: () => {
+          void installPack(name)
+            .then(async (res) => {
+              setCustomPacks((p) => [res.name, ...p.filter((x) => x !== res.name)]);
+              setTg((s) => ({ ...s, [res.name]: { status: 'ready', items: res.items } }));
+              setFavorites(await listFavoritePacks());
+              toast.success('Pack ajouté');
+            })
+            .catch(() => toast.error('Pack indisponible pour le moment'));
+        },
+      },
+    });
   };
 
   const insert = useCallback(async (row: Partial<Msg>) => {
@@ -247,7 +285,13 @@ export default function ChatPanel({ roomId, onReaction, onCycleMobileSize }: Cha
           return <Fragment key={m.id}>{day}<div className="wp-system">{sys.icon && <NfIcon name={sys.icon} size={13} className="wp-system-ico" />}<span>{sys.text}</span></div></Fragment>;
         }
         let body: React.ReactNode; let kind = '';
-        if (m.message_type === 'sticker') { kind = 'sticker'; const src = stickerSrc(m.sticker_id) || stickerSrc(m.content); body = src ? <StickerImage src={src} size={112} /> : <span className="opacity-60">Sticker</span>; }
+        if (m.message_type === 'sticker') {
+          kind = 'sticker';
+          const src = stickerSrc(m.sticker_id) || stickerSrc(m.content);
+          body = src
+            ? <button type="button" className="wp-sticker-hit" onClick={() => void offerInstall(src)} title="Voir le pack"><StickerImage src={src} size={112} /></button>
+            : <span className="opacity-60">Sticker</span>;
+        }
         else if (m.message_type === 'image' || m.sticker_id === 'image') { kind = 'media'; body = <><a href={m.content || '#'} target="_blank" rel="noreferrer"><img src={m.content || ''} alt="Image partagée" loading="lazy" decoding="async" onError={(e) => { e.currentTarget.style.opacity = '.35'; }} /></a>{m.caption && <div className="cap">{linkify(m.caption)}</div>}</>; }
         else body = linkify(m.content || '');
         return <Fragment key={m.id}>{day}<div className={`wp-row ${mine ? 'me' : 'them'} ${first ? 'first' : ''} ${last ? 'last' : ''}`}>
@@ -263,6 +307,7 @@ export default function ChatPanel({ roomId, onReaction, onCycleMobileSize }: Cha
       <div className="flex gap-2 border-b border-white/10 p-2">
         <input className="wp-input min-w-0 flex-1" value={packInput} onChange={(e) => setPackInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void importPack()} placeholder="Nom ou lien d’un pack Telegram" />
         <button className="wp-tool shrink-0" disabled={importingPack || !packInput.trim()} onClick={() => void importPack()} title="Télécharger le pack">{importingPack ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}</button>
+        {isTgPack && <button className={`wp-tool shrink-0 ${favorites.includes(pack) ? 'on' : ''}`} onClick={() => void toggleFavorite(pack)} title={favorites.includes(pack) ? 'Retirer des favoris' : 'Ajouter aux favoris'}><Star className="h-4 w-4" /></button>}
       </div>
       <div className="wp-tabs">
         {STICKER_PACKS.map((p) => <button key={p.id} onClick={() => setPack(p.id)} className={pack === p.id ? 'on' : ''}>{p.label}</button>)}
@@ -270,7 +315,7 @@ export default function ChatPanel({ roomId, onReaction, onCycleMobileSize }: Cha
       </div>
       {notoPack && <div className="wp-sticker-grid">{notoPack.codes.map((c) => <button key={c} onClick={() => void sendSticker(`noto:${c}`)}><StickerImage src={stickerUrl(c)} size={44} /></button>)}</div>}
       {isTgPack && (!tgState || tgState.status === 'loading') && <div className="wp-tray-state"><Loader2 className="h-4 w-4 animate-spin" /> Chargement du pack…</div>}
-      {isTgPack && tgState?.status === 'empty' && <div className="wp-tray-state flex-col gap-2"><span>Pack introuvable sur Telegram.</span><button className="glass-button !py-1.5" onClick={() => openPack(pack, true)}><RefreshCw className="h-3.5 w-3.5" /> Réessayer</button></div>}
+      {isTgPack && tgState?.status === 'empty' && <div className="wp-tray-state flex-col gap-2"><span>Pack pas encore en cache côté API.</span><button className="glass-button !py-1.5" onClick={() => void importPack0(pack)}><Download className="h-3.5 w-3.5" /> Télécharger</button><button className="glass-button !py-1.5" onClick={() => openPack(pack, true)}><RefreshCw className="h-3.5 w-3.5" /> Réessayer</button></div>}
       {isTgPack && tgState?.status === 'ready' && <div className="wp-sticker-grid">{tgState.items.map((s) => <button key={s.url} onClick={() => void sendSticker(s.url)}><StickerImage src={s.url} size={52} /></button>)}</div>}
     </div>}
     {tray === 'emoji' && <EmojiReactionPicker onSelect={sendLiveReaction} onClose={() => setTray('none')} />}
@@ -286,4 +331,19 @@ export default function ChatPanel({ roomId, onReaction, onCycleMobileSize }: Cha
       </div>
     </div>
   </div>;
+
+  /** Télécharge explicitement un pack connu (onglet vide) via l'API. */
+  async function importPack0(id: string) {
+    setTg((s) => ({ ...s, [id]: { status: 'loading', items: [] } }));
+    try {
+      const res = await downloadPack(id);
+      setTg((s) => ({ ...s, [id]: { status: 'ready', items: res.items } }));
+      setPreviews((p) => ({ ...p, [id]: res.items.find((i) => !i.lottie && !i.video) || res.items[0] || null }));
+      setCustomPacks((p) => [res.name, ...p.filter((x) => x !== res.name)]);
+      toast.success('Pack téléchargé');
+    } catch (e) {
+      setTg((s) => ({ ...s, [id]: { status: 'empty', items: [] } }));
+      toast.error(e instanceof Error ? e.message : 'Pack indisponible');
+    }
+  }
 }

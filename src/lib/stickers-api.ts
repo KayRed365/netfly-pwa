@@ -1,8 +1,17 @@
-const BASE = 'https://telegram-sticker-api.onrender.com';
+// Hôtes de l'API stickers, du plus fiable au secours.
+// telegram-sticker-api.onrender.com ne répond plus : l'instance vivante est -fjgc.
+const ENV_BASE = (import.meta as { env?: Record<string, string> }).env?.VITE_STICKERS_API;
+const HOSTS: string[] = [
+  ...(ENV_BASE ? [ENV_BASE.replace(/\/$/, '')] : []),
+  'https://telegram-sticker-api-fjgc.onrender.com',
+  'https://telegram-sticker-api.onrender.com',
+];
+const HOST_KEY = 'netfly_tg_host';
 const TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const DB_NAME = 'netfly-stickers';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE = 'packs';
+const FAV_STORE = 'favorites';
 const CACHE_PREFIX = 'netfly_tg_pack_v3_';
 
 export interface RemoteSticker {
@@ -26,7 +35,17 @@ export interface PackDownloadResult {
 
 const RENDERABLE = new Set(['webp', 'png', 'gif', 'webm', 'jpg', 'jpeg', 'tgs']);
 
-function normaliseName(input: string): string {
+function orderedHosts(): string[] {
+  let last = '';
+  try { last = localStorage.getItem(HOST_KEY) || ''; } catch { /* stockage indisponible */ }
+  return last && HOSTS.includes(last) ? [last, ...HOSTS.filter((h) => h !== last)] : HOSTS;
+}
+
+function rememberHost(host: string) {
+  try { localStorage.setItem(HOST_KEY, host); } catch { /* ignore */ }
+}
+
+export function normaliseName(input: string): string {
   const value = input.trim();
   const match = value.match(/(?:t\.me|telegram\.me)\/addstickers\/([^/?#]+)/i);
   return decodeURIComponent(match?.[1] || value).replace(/[^a-zA-Z0-9_]/g, '');
@@ -55,7 +74,9 @@ function openDb(): Promise<IDBDatabase | null> {
   return new Promise((resolve) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
-      if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE, { keyPath: 'name' });
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'name' });
+      if (!db.objectStoreNames.contains(FAV_STORE)) db.createObjectStore(FAV_STORE, { keyPath: 'name' });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => resolve(null);
@@ -100,7 +121,12 @@ async function writeCache(name: string, items: RemoteSticker[]): Promise<void> {
   try { localStorage.setItem(CACHE_PREFIX + name, JSON.stringify(row)); } catch { /* IndexedDB reste prioritaire */ }
 }
 
-async function requestJson(url: string, init: RequestInit = {}, timeoutMs = 15000): Promise<unknown> {
+/** Alias explicite demandé : lit uniquement le cache local, sans réseau. */
+export function getStickerFromCache(packName: string): Promise<RemoteSticker[] | null> {
+  return readCache(normaliseName(packName));
+}
+
+async function requestOnce(url: string, init: RequestInit, timeoutMs: number): Promise<unknown> {
   const ctrl = new AbortController();
   const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -113,10 +139,24 @@ async function requestJson(url: string, init: RequestInit = {}, timeoutMs = 1500
   }
 }
 
+/** Essaie chaque hôte dans l'ordre ; mémorise celui qui répond. */
+async function requestJson(path: string, init: RequestInit = {}, timeoutMs = 15000): Promise<unknown> {
+  let lastErr: unknown = new Error('API stickers injoignable');
+  for (const host of orderedHosts()) {
+    try {
+      const data = await requestOnce(host + path, init, timeoutMs);
+      rememberHost(host);
+      return data;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr;
+}
+
 /**
- * Récupère un pack. Cache local d'abord (IndexedDB puis localStorage), réseau ensuite.
- * Un échec réseau isolé est réessayé une fois : c'est ce qui provoquait le faux
- * « Pack indisponible » alors que le pack existait bien côté API.
+ * Récupère un pack. Cache local d'abord (IndexedDB puis localStorage), réseau ensuite
+ * avec bascule d'hôte et une seconde tentative.
  */
 export async function fetchPack(nameInput: string, timeoutMs = 15000, force = false): Promise<RemoteSticker[]> {
   const name = normaliseName(nameInput);
@@ -127,7 +167,7 @@ export async function fetchPack(nameInput: string, timeoutMs = 15000, force = fa
   }
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const data = await requestJson(`${BASE}/get/${encodeURIComponent(name)}`, {}, timeoutMs);
+      const data = await requestJson(`/get/${encodeURIComponent(name)}`, {}, timeoutMs);
       const items = parseFiles(data);
       if (items.length) {
         await writeCache(name, items);
@@ -145,11 +185,10 @@ export async function downloadPack(nameInput: string): Promise<PackDownloadResul
   const name = normaliseName(nameInput);
   if (!name) throw new Error('Saisis un nom de pack Telegram valide.');
 
-  // Le pack est peut-être déjà prêt côté API : on évite un /download de 90 s pour rien.
   const quick = await fetchPack(name, 12000, true);
   if (quick.length) return { name, status: 'cached', items: quick };
 
-  const data = await requestJson(`${BASE}/download`, {
+  const data = await requestJson('/download', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ pack: name }),
@@ -157,7 +196,7 @@ export async function downloadPack(nameInput: string): Promise<PackDownloadResul
 
   let items = parseFiles(data.pack || {});
   if (!items.length) items = await fetchPack(name, 30000, true);
-  if (!items.length) throw new Error('Ce pack ne contient aucun sticker affichable.');
+  if (!items.length) throw new Error('Pack introuvable ou sans sticker affichable.');
   await writeCache(name, items);
   return { name, status: data.status === 'cached' ? 'cached' : 'downloaded', items };
 }
@@ -174,18 +213,61 @@ export async function listSavedPackNames(): Promise<string[]> {
   return rows.filter((row) => row.items?.length).sort((a, b) => b.at - a.at).map((row) => row.name);
 }
 
-/**
- * Vignette d'aperçu d'un pack : la première image non animée si possible
- * (webp/png instantanés), sinon le premier sticker. Sert de libellé visuel
- * aux onglets à la place du simple nom texte.
- */
+/* ---------- Favoris ---------- */
+
+export async function listFavoritePacks(): Promise<string[]> {
+  const db = await openDb();
+  if (!db) return [];
+  const rows = await new Promise<{ name: string; at: number }[]>((resolve) => {
+    const req = db.transaction(FAV_STORE, 'readonly').objectStore(FAV_STORE).getAll();
+    req.onsuccess = () => resolve((req.result as { name: string; at: number }[]) || []);
+    req.onerror = () => resolve([]);
+  });
+  db.close();
+  return rows.sort((a, b) => a.at - b.at).map((r) => r.name);
+}
+
+export async function setFavoritePack(nameInput: string, on: boolean): Promise<void> {
+  const name = normaliseName(nameInput);
+  if (!name) return;
+  const db = await openDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    const tx = db.transaction(FAV_STORE, 'readwrite');
+    const st = tx.objectStore(FAV_STORE);
+    if (on) st.put({ name, at: Date.now() });
+    else st.delete(name);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => resolve();
+    tx.onabort = () => resolve();
+  });
+  db.close();
+}
+
+/** Click-to-install : télécharge le pack (cache local d'abord) et l'ajoute aux favoris. */
+export async function installPack(nameInput: string): Promise<PackDownloadResult> {
+  const name = normaliseName(nameInput);
+  const cached = await readCache(name);
+  const result = cached?.length ? { name, status: 'cached' as const, items: cached } : await downloadPack(name);
+  await setFavoritePack(name, true);
+  return result;
+}
+
+/** Retrouve le nom du pack d'après l'URL Cloudinary d'un sticker (…/telegram_stickers/<Pack>/001.webp). */
+export function packNameFromUrl(url: string): string | null {
+  const m = url.match(/telegram_stickers\/([^/]+)\//);
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
+/* ---------- Aperçus ---------- */
+
+/** Vignette : premier sticker non animé si possible, sinon le premier (index 1). */
 export async function getPackPreview(nameInput: string): Promise<RemoteSticker | null> {
   const items = await fetchPack(nameInput);
   if (!items.length) return null;
   return items.find((i) => !i.lottie && !i.video) || items[0];
 }
 
-/** Précharge les vignettes de plusieurs packs en parallèle (cache compris). */
 export async function prefetchPreviews(names: string[]): Promise<Record<string, RemoteSticker | null>> {
   const entries = await Promise.all(
     names.map(async (n) => [n, await getPackPreview(n)] as const)
@@ -198,4 +280,20 @@ export const TELEGRAM_PACKS: { id: string; label: string }[] = [
   { id: 'Pusheen', label: 'Pusheen' },
   { id: 'Peach_and_Goma', label: 'Peach & Goma' },
   { id: 'Capoo_Bugcat', label: 'Bugcat Capoo' },
+];
+
+/** Packs Ciné par défaut, chargés à la demande (le premier appel les télécharge côté API). */
+export const CINE_PACKS: { id: string; label: string }[] = [
+  { id: 'TarantinoMovie', label: 'Tarantino' },
+  { id: 'BoyWhoLived', label: 'Harry Potter' },
+  { id: 'ComeToTheDarkSide', label: 'Star Wars' },
+  { id: 'TheBestMovie', label: 'Best Movie' },
+  { id: 'TheBestMovie2', label: 'Best Movie 2' },
+  { id: 'Don_Corleone', label: 'Le Parrain' },
+  { id: 'Lord_Voldemort', label: 'Voldemort' },
+  { id: 'TheWallStreet', label: 'Wall Street' },
+  { id: 'SmeaGollum', label: 'Gollum' },
+  { id: 'HisDudeness', label: 'Big Lebowski' },
+  { id: 'MrPennywise', label: 'Pennywise' },
+  { id: 'BobbyTurtle', label: 'Bobby' },
 ];
