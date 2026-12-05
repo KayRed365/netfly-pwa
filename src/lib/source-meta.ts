@@ -2,18 +2,15 @@
  * Métadonnées de source envoyées au menu Qualité du Player :
  * `[1080p] VF · Ansembed`, `[720p - Actif] VO · Vidzy`, pastille rouge si muette.
  *
- * - hoster  : nom lisible de l'hébergeur réel, d'après l'URL.
- * - height  : hauteur RÉELLE, lue dans le manifeste HLS ou la boîte tkhd du MP4
- *             dès le chargement de la liste. Plus besoin de jouer la source
- *             pour voir « 1080p » à la place de « [?] ».
- * - heights : toutes les variantes du master HLS (1080, 720, 480…), pour que le
- *             menu Qualité les propose sans attendre.
- * - ok      : la source répond. Une erreur CORS (réponse opaque) n'est jamais
- *             comptée comme panne : seules les vraies 4xx/5xx ou un délai
- *             dépassé le sont.
+ * Ordre de sonde (dès le chargement de la liste, sans clic) :
+ *   1. lecture directe dans le navigateur (master HLS → RESOLUTION, MP4 → tkhd) ;
+ *   2. si CORS bloque ou qu'aucune hauteur n'est lue : sonde SERVEUR `/probe`
+ *      (même domaine que la PWA, aucune restriction CORS, Referer de
+ *      l'hébergeur transmis). C'est ce qui supprime les « [?] » d'Uqload et
+ *      d'Ansembed, dont les masters ne renvoient pas d'en-têtes CORS ;
+ *   3. en dernier recours, la qualité déclarée par l'API.
  *
- * Coût réseau borné : 3 sondes en parallèle, 1,2 s par source, 256 Ko lus au
- * maximum pour un MP4, embeds ignorés, résultat caché par URL.
+ * Coût réseau borné : 3 sondes en parallèle, cache par URL pour la session.
  */
 
 const KNOWN: [RegExp, string][] = [
@@ -52,7 +49,6 @@ export function declaredHeight(quality?: string, label?: string): number | undef
 
 /* ───────────────────────── Hauteurs connues ───────────────────────── */
 
-/** Hauteur mesurée par le Player sur la source réellement jouée (prioritaire). */
 const measured = new Map<string, number>();
 export function recordMeasuredHeight(url: string, height: number) {
   if (url && Number.isFinite(height) && height > 0) measured.set(url, Math.round(height));
@@ -61,11 +57,12 @@ export function measuredHeight(url: string) {
   return measured.get(url);
 }
 
-/** Résultat de la sonde : hauteur max + toutes les variantes. */
 export interface Probe {
   height?: number;
   heights?: number[];
   ok: boolean;
+  /** true = hauteur réellement lue dans le flux (pas devinée). */
+  real?: boolean;
 }
 const probes = new Map<string, Probe>();
 const inflight = new Map<string, Promise<Probe>>();
@@ -76,7 +73,7 @@ export function knownProbe(url: string): Probe | undefined {
 export function knownAlive(url: string): boolean | undefined {
   return probes.get(url)?.ok;
 }
-/** Hauteur la plus fiable connue pour une URL, sans réseau. */
+/** Hauteur la plus fiable : mesurée en lecture > lue dans le flux > rien. */
 export function probedHeight(url: string): number | undefined {
   return measured.get(url) ?? probes.get(url)?.height;
 }
@@ -86,17 +83,18 @@ export function probedHeights(url: string): number[] | undefined {
 
 /* ───────────────────────── Sondes ───────────────────────── */
 
-const TIMEOUT_MS = 1200;
-const MP4_BYTES = 262143; // 256 Ko : assez pour un moov en tête de fichier
+const TIMEOUT_MS = 1500;
+const SERVER_TIMEOUT_MS = 5000;
+const MP4_BYTES = 262143;
 const MAX_PARALLEL = 3;
 
 const isHls = (u: string) => /\.m3u8(\?|#|$)|mpegurl/i.test(u);
 const isMp4 = (u: string) => /\.mp4(\?|#|$)/i.test(u);
 const isProbeable = (u: string) => isHls(u) || isMp4(u);
 
-async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+async function fetchWithTimeout(url: string, init: RequestInit, ms = TIMEOUT_MS): Promise<Response> {
   const ctrl = new AbortController();
-  const t = window.setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+  const t = window.setTimeout(() => ctrl.abort(), ms);
   try {
     return await fetch(url, { ...init, signal: ctrl.signal, cache: 'no-store', credentials: 'omit' });
   } finally {
@@ -104,7 +102,6 @@ async function fetchWithTimeout(url: string, init: RequestInit): Promise<Respons
   }
 }
 
-/** Toutes les hauteurs déclarées par un master HLS, de la plus grande à la plus petite. */
 export function parseHlsHeights(manifest: string): number[] {
   const out = new Set<number>();
   const re = /#EXT-X-STREAM-INF:[^\n]*RESOLUTION=(\d+)x(\d+)/gi;
@@ -116,19 +113,16 @@ export function parseHlsHeights(manifest: string): number[] {
   return [...out].sort((a, b) => b - a);
 }
 
-/** Hauteur réelle depuis la boîte tkhd d'un MP4 (version 0 et version 1). */
 export function parseMp4Height(buf: ArrayBuffer): number | undefined {
   const view = new DataView(buf);
   const len = view.byteLength;
   for (let i = 0; i + 8 < len; i++) {
-    // "tkhd"
     if (view.getUint8(i) !== 0x74 || view.getUint8(i + 1) !== 0x6b) continue;
     if (view.getUint8(i + 2) !== 0x68 || view.getUint8(i + 3) !== 0x64) continue;
     const version = view.getUint8(i + 4);
-    // tkhd : version(1) flags(3) [times] trackId reserved duration ... matrix(36) width height
     const headerSize = version === 1 ? 32 : 20;
     const afterTimes = i + 4 + 4 + headerSize;
-    const matrixEnd = afterTimes + 2 + 2 + 2 + 2 + 36; // layer, altGroup, volume, reserved, matrix
+    const matrixEnd = afterTimes + 2 + 2 + 2 + 2 + 36;
     if (matrixEnd + 8 > len) continue;
     const width = view.getUint32(matrixEnd) / 65536;
     const height = view.getUint32(matrixEnd + 4) / 65536;
@@ -142,48 +136,47 @@ async function probeHls(url: string): Promise<Probe> {
   if (!res.ok && res.status !== 206) return { ok: false };
   const text = await res.text();
   const heights = parseHlsHeights(text);
-  if (heights.length) return { ok: true, height: heights[0], heights };
-  // Playlist de média (pas un master) : le flux répond, mais sans variante déclarée.
+  if (heights.length) return { ok: true, height: heights[0], heights, real: true };
   return { ok: /#EXTINF|#EXT-X-TARGETDURATION/i.test(text) };
 }
 
 async function probeMp4(url: string): Promise<Probe> {
-  const res = await fetchWithTimeout(url, {
-    method: 'GET',
-    mode: 'cors',
-    headers: { Range: `bytes=0-${MP4_BYTES}` },
-  });
+  const res = await fetchWithTimeout(url, { method: 'GET', mode: 'cors', headers: { Range: `bytes=0-${MP4_BYTES}` } });
   if (!res.ok && res.status !== 206) return { ok: false };
-  const buf = await res.arrayBuffer();
-  const height = parseMp4Height(buf);
-  return height ? { ok: true, height } : { ok: true };
+  const height = parseMp4Height(await res.arrayBuffer());
+  return height ? { ok: true, height, heights: [height], real: true } : { ok: true };
 }
 
-/** Dernier recours quand CORS interdit la lecture : la source répond-elle ? */
-async function probeAlive(url: string): Promise<Probe> {
+/** Sonde serveur : même domaine, pas de CORS, Referer de l'hébergeur transmis. */
+async function probeServer(url: string, referer?: string): Promise<Probe | null> {
   try {
-    const res = await fetchWithTimeout(url, { method: 'HEAD', mode: 'cors' });
-    if (res.type === 'opaque') return { ok: true };
-    return { ok: res.ok || res.status === 206 || res.status === 405 };
-  } catch (e) {
-    if ((e as Error)?.name === 'AbortError') return { ok: false };
-    try {
-      await fetchWithTimeout(url, { method: 'GET', mode: 'no-cors', headers: { Range: 'bytes=0-1' } });
-      return { ok: true }; // réponse opaque : le serveur a répondu
-    } catch (e2) {
-      return { ok: (e2 as Error)?.name !== 'AbortError' };
-    }
-  }
-}
-
-async function runProbe(url: string, quality?: string, label?: string): Promise<Probe> {
-  let out: Probe = { ok: true };
-  try {
-    out = isHls(url) ? await probeHls(url) : isMp4(url) ? await probeMp4(url) : await probeAlive(url);
+    const qs = new URLSearchParams({ u: url });
+    if (referer) qs.set('r', referer);
+    const res = await fetchWithTimeout(`/probe?${qs}`, { method: 'GET' }, SERVER_TIMEOUT_MS);
+    if (!res.ok) return null;
+    const j = (await res.json()) as { ok?: boolean; height?: number; heights?: number[]; status?: number };
+    if (j.heights?.length) return { ok: true, height: j.heights[0], heights: j.heights, real: true };
+    if (j.height) return { ok: true, height: j.height, heights: [j.height], real: true };
+    // 4xx/5xx explicites seulement = source muette ; une erreur réseau n'est pas une preuve.
+    if (j.ok === false && typeof j.status === 'number' && j.status >= 400) return { ok: false };
+    return { ok: j.ok !== false };
   } catch {
-    out = await probeAlive(url).catch(() => ({ ok: true }));
+    return null;
   }
-  // Pas de hauteur lue (CORS, moov en fin de fichier…) : on garde la déclarée.
+}
+
+async function runProbe(url: string, quality?: string, label?: string, referer?: string): Promise<Probe> {
+  let out: Probe | null = null;
+  try {
+    out = isHls(url) ? await probeHls(url) : isMp4(url) ? await probeMp4(url) : null;
+  } catch {
+    out = null; // CORS ou délai : on passe à la sonde serveur
+  }
+  if (!out?.real) {
+    const srv = await probeServer(url, referer);
+    if (srv && (srv.real || !out)) out = srv;
+  }
+  if (!out) out = { ok: true };
   if (!out.height) {
     const fallback = declaredHeight(quality, label);
     if (fallback) out = { ...out, height: fallback };
@@ -191,12 +184,12 @@ async function runProbe(url: string, quality?: string, label?: string): Promise<
   return out;
 }
 
-export function probeSource(url: string, quality?: string, label?: string): Promise<Probe> {
+export function probeSource(url: string, quality?: string, label?: string, referer?: string): Promise<Probe> {
   const known = probes.get(url);
   if (known) return Promise.resolve(known);
   const running = inflight.get(url);
   if (running) return running;
-  const p = runProbe(url, quality, label)
+  const p = runProbe(url, quality, label, referer)
     .then((r) => {
       probes.set(url, r);
       return r;
@@ -206,7 +199,6 @@ export function probeSource(url: string, quality?: string, label?: string): Prom
   return p;
 }
 
-/** Marque une source comme muette après un échec réel de lecture. */
 export function markDead(url: string) {
   const prev = probes.get(url) || { ok: false };
   probes.set(url, { ...prev, ok: false });
@@ -216,29 +208,22 @@ export function markAlive(url: string) {
   if (prev && !prev.ok) probes.set(url, { ...prev, ok: true });
 }
 
-/** Compat : ancien nom, utilisé ailleurs dans le code. */
 export function pingSource(url: string): Promise<boolean> {
   return probeSource(url).then((p) => p.ok);
 }
 
-/**
- * Sonde toutes les sources directes, au plus MAX_PARALLEL à la fois.
- * `onBatch` est appelé après chaque lot pour rafraîchir le menu au fil de l'eau
- * au lieu d'attendre la dernière source.
- */
 export async function probeAll(
-  list: { url: string; quality?: string; label?: string }[],
+  list: { url: string; quality?: string; label?: string; referer?: string }[],
   onBatch?: () => void,
 ): Promise<void> {
   const todo = list.filter((s) => s?.url && isProbeable(s.url) && !probes.has(s.url));
   for (let i = 0; i < todo.length; i += MAX_PARALLEL) {
     const batch = todo.slice(i, i + MAX_PARALLEL);
-    await Promise.all(batch.map((s) => probeSource(s.url, s.quality, s.label).catch(() => ({ ok: true }))));
+    await Promise.all(batch.map((s) => probeSource(s.url, s.quality, s.label, s.referer).catch(() => ({ ok: true }))));
     onBatch?.();
   }
 }
 
-/** Compat : ancien nom. */
 export async function pingAll(urls: string[]): Promise<void> {
   await probeAll(urls.map((url) => ({ url })));
 }
