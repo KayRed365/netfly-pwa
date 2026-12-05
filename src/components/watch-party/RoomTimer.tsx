@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { NfTimer, NfInfinity } from '@/components/ui/netfly-icons';
 import {
@@ -22,18 +22,21 @@ interface RoomTimerProps {
 /**
  * Compte à rebours en direct de la salle + réglage de la durée.
  *
- * Tic à la seconde sous l'heure, à la minute au-delà : pas de timer inutile
- * qui tourne à 1 Hz pendant 7 jours. Quand la salle n'expire pas, la pastille
- * affiche simplement l'icône « infini ».
+ * Le menu s'ouvre vers le bas par défaut et bascule VERS LE HAUT quand il
+ * n'y a pas la place sous la pastille (mobile, barre de salle en bas). La
+ * position est mesurée à l'ouverture et à chaque redimensionnement.
+ * Fermeture au clic extérieur sur `pointerdown` (souris ET tactile).
  */
 export default function RoomTimer({ roomId, mode, expiresAt, canConfigure, onChanged }: RoomTimerProps) {
   const [open, setOpen] = useState(false);
+  const [up, setUp] = useState(false);
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const boxRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   const left = useMemo(() => {
-    void now; // relance le calcul à chaque tic
+    void now;
     return msRemaining(mode, expiresAt);
   }, [mode, expiresAt, now]);
 
@@ -44,16 +47,35 @@ export default function RoomTimer({ roomId, mode, expiresAt, canConfigure, onCha
     return () => window.clearInterval(id);
   }, [left]);
 
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const box = boxRef.current?.getBoundingClientRect();
+      const menuH = menuRef.current?.offsetHeight || 260;
+      if (!box) return;
+      const below = window.innerHeight - box.bottom;
+      const above = box.top;
+      setUp(below < menuH + 16 && above > below);
+    };
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
-    const away = (e: MouseEvent) => {
+    const away = (e: PointerEvent) => {
       if (boxRef.current && !boxRef.current.contains(e.target as Node)) setOpen(false);
     };
     const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
-    document.addEventListener('mousedown', away);
+    document.addEventListener('pointerdown', away);
     window.addEventListener('keydown', esc);
     return () => {
-      document.removeEventListener('mousedown', away);
+      document.removeEventListener('pointerdown', away);
       window.removeEventListener('keydown', esc);
     };
   }, [open]);
@@ -92,12 +114,18 @@ export default function RoomTimer({ roomId, mode, expiresAt, canConfigure, onCha
               : 'Temps restant avant expiration'
         }
       >
-        {left === null ? <NfInfinity size={13} /> : <NfTimer size={13} />}
+        {left === null ? <NfInfinity size={14} /> : <NfTimer size={13} />}
         <span>{formatCountdown(left)}</span>
       </button>
 
       {open && canConfigure && (
-        <div className="wp-timer-menu" role="dialog" aria-label="Durée de la salle">
+        <div
+          ref={menuRef}
+          className={`wp-timer-menu ${up ? 'up' : ''}`}
+          role="dialog"
+          aria-label="Durée de la salle"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
           <h4>Durée de la salle</h4>
           <p className="wp-timer-hint">
             Passé ce délai, plus personne ne peut rejoindre. « Indéfiniment » garde la salle ouverte
@@ -112,7 +140,7 @@ export default function RoomTimer({ roomId, mode, expiresAt, canConfigure, onCha
                 className={`wp-timer-opt ${p.minutes === null ? 'inf' : ''}`}
                 onClick={() => void apply(p.minutes)}
               >
-                {p.minutes === null ? <NfInfinity size={13} /> : null}
+                {p.minutes === null ? <NfInfinity size={15} /> : null}
                 {p.label}
               </button>
             ))}
