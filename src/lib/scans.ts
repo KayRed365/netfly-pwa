@@ -1,5 +1,4 @@
 import { PLAYER_URL } from './player-bridge';
-import { normTitle } from './extractors';
 
 /**
  * Scans Anime-Sama, via le proxy /api du Player (la clé Onyx reste côté serveur).
@@ -13,6 +12,10 @@ export interface ScanChapter { n: number; pages: string[] }
 
 const API = `${PLAYER_URL}/api`;
 const cache = new Map<string, unknown>();
+
+const norm = (t: string) =>
+  String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
 
 async function getJson<T>(url: string, ms = 20000): Promise<T | null> {
   if (cache.has(url)) return cache.get(url) as T;
@@ -33,12 +36,13 @@ async function getJson<T>(url: string, ms = 20000): Promise<T | null> {
 
 export async function findScanSlug(title: string, originalTitle?: string): Promise<string | null> {
   if (!PLAYER_URL) return null;
-  const wanted = [title, originalTitle].filter(Boolean).map((t) => normTitle(t as string));
-  for (const q of [title, originalTitle].filter(Boolean) as string[]) {
+  const queries = [title, originalTitle].filter(Boolean) as string[];
+  const wanted = queries.map(norm).filter(Boolean);
+  for (const q of queries) {
     const s = await getJson<{ entries?: any[] }>(`${API}/catalog/search?group=anime&q=${encodeURIComponent(q)}`);
     for (const e of s?.entries || []) {
-      const name = normTitle(e?.title || '');
-      if (!wanted.some((w) => w && (name === w || ` ${name} `.includes(` ${w} `) || ` ${w} `.includes(` ${name} `)))) continue;
+      const name = norm(e?.title || '');
+      if (!name || !wanted.some((w) => name === w || ` ${name} `.includes(` ${w} `) || ` ${w} `.includes(` ${name} `))) continue;
       const ref = (e?.refs || []).find((r: any) => r?.provider === 'anime-sama' && r?.id);
       if (ref) return String(ref.id);
     }
@@ -48,7 +52,7 @@ export async function findScanSlug(title: string, originalTitle?: string): Promi
 
 export async function getScanPanels(slug: string): Promise<ScanPanel[]> {
   const r = await getJson<{ panels?: ScanPanel[] }>(`${API}/catalog/scans?slug=${encodeURIComponent(slug)}`);
-  return Array.isArray(r?.panels) ? r!.panels! : [];
+  return Array.isArray(r?.panels) ? (r!.panels as ScanPanel[]) : [];
 }
 
 export async function getScanChapters(slug: string, path: string): Promise<ScanChapter[]> {
@@ -56,7 +60,7 @@ export async function getScanChapters(slug: string, path: string): Promise<ScanC
     `${API}/catalog/scan-chapters?slug=${encodeURIComponent(slug)}&path=${encodeURIComponent(path)}`,
     30000
   );
-  const list = Array.isArray(r?.chapters) ? r!.chapters! : [];
-  // /catalog/scan-img?u=… -> ${PLAYER_URL}/api/catalog/scan-img?u=…
+  const list = Array.isArray(r?.chapters) ? (r!.chapters as ScanChapter[]) : [];
+  // /catalog/scan-img?u=… -> ${PLAYER_URL}/api/catalog/scan-img?u=… (le proxy ajoute la clé côté serveur)
   return list.map((c) => ({ n: c.n, pages: c.pages.map((p) => (p.startsWith('/') ? `${API}${p}` : p)) }));
 }
