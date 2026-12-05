@@ -1,0 +1,58 @@
+/* Section Scans : liste des chapitres + lecteur intégré à la page (pas de pop-up). */
+.scan-chapters {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+  max-height: 340px;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(210, 174, 109, .55) transparent;
+}
+.scan-chapter {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  padding: 10px 12px; border-radius: 12px;
+  background: rgba(255, 255, 255, .04); border: 1px solid rgba(255, 255, 255, .08);
+  text-align: left; transition: border-color .2s, background .2s;
+}
+.scan-chapter:hover { border-color: rgba(210, 174, 109, .5); background: rgba(210, 174, 109, .08); }
+.scan-chapter-n { font-size: 13px; font-weight: 600; color: #fff; }
+.scan-chapter-p { font-size: 11px; color: rgba(255, 255, 255, .5); }
+
+.scan-reader {
+  border: 1px solid rgba(255, 255, 255, .08); border-radius: 16px; overflow: hidden;
+  background: #101010;
+}
+.scan-bar {
+  position: sticky; top: 0; z-index: 2;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 10px 12px; background: rgba(16, 16, 16, .92); backdrop-filter: blur(12px);
+  border-bottom: 1px solid rgba(255, 255, 255, .08);
+}
+.scan-title { font-size: 14px; font-weight: 600; color: #fff; }
+.scan-count {
+  font-size: 12px; font-variant-numeric: tabular-nums; color: var(--gold-bright, #f0d28f);
+  padding: 2px 8px; border-radius: 999px; background: rgba(210, 174, 109, .14);
+}
+.scan-sep { flex: 1; }
+.scan-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 32px; height: 32px; border-radius: 10px;
+  background: rgba(255, 255, 255, .06); color: #fff; border: 1px solid rgba(255, 255, 255, .08);
+}
+.scan-btn:disabled { opacity: .35; }
+.scan-btn.on { background: rgba(210, 174, 109, .22); border-color: rgba(210, 174, 109, .55); color: var(--gold-bright, #f0d28f); }
+.scan-speed {
+  height: 32px; padding: 0 8px; border-radius: 10px; font-size: 12px;
+  background: #1a1a1a; color: #fff; border: 1px solid rgba(255, 255, 255, .1);
+}
+.scan-pages {
+  max-height: min(80vh, 1100px); overflow-y: auto; overscroll-behavior: contain;
+  display: flex; flex-direction: column; align-items: center; gap: 0;
+  scrollbar-width: thin; scrollbar-color: rgba(210, 174, 109, .55) transparent;
+}
+.scan-pages::-webkit-scrollbar, .scan-chapters::-webkit-scrollbar { width: 6px; }
+.scan-pages::-webkit-scrollbar-thumb, .scan-chapters::-webkit-scrollbar-thumb { background: rgba(210, 174, 109, .55); border-radius: 999px; }
+.scan-pages::-webkit-scrollbar-track, .scan-chapters::-webkit-scrollbar-track { background: transparent; }
+.scan-page { width: 100%; max-width: 900px; height: auto; display: block; background: #151515; min-height: 200px; }
+.scan-next { margin: 18px auto 22px; }
