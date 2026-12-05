@@ -46,13 +46,24 @@
   height: 32px; padding: 0 8px; border-radius: 10px; font-size: 12px;
   background: #1a1a1a; color: #fff; border: 1px solid rgba(255, 255, 255, .1);
 }
+/* Colonne de pages : un conteneur en bloc (pas flex), pour qu'aucune image ne soit jamais comprimée. */
 .scan-pages {
   max-height: min(80vh, 1100px); overflow-y: auto; overscroll-behavior: contain;
-  display: flex; flex-direction: column; align-items: center; gap: 0;
+  display: block; text-align: center;
   scrollbar-width: thin; scrollbar-color: rgba(210, 174, 109, .55) transparent;
 }
 .scan-pages::-webkit-scrollbar, .scan-chapters::-webkit-scrollbar { width: 6px; }
 .scan-pages::-webkit-scrollbar-thumb, .scan-chapters::-webkit-scrollbar-thumb { background: rgba(210, 174, 109, .55); border-radius: 999px; }
 .scan-pages::-webkit-scrollbar-track, .scan-chapters::-webkit-scrollbar-track { background: transparent; }
-.scan-page { width: 100%; max-width: 900px; height: auto; display: block; background: #151515; min-height: 200px; }
+/* Hauteur toujours naturelle : on garde le ratio de l'image, quelles que soient les règles globales img{}. */
+.scan-page {
+  display: block; margin: 0 auto;
+  width: 100%; max-width: 900px;
+  height: auto !important; max-height: none !important;
+  aspect-ratio: auto !important; object-fit: contain !important;
+  flex: none; min-height: 0;
+  background: #151515;
+}
+/* Tant qu'une page charge, on réserve de la place sans la déformer (l'attribut data-loading est facultatif). */
+.scan-page[data-loading] { min-height: 320px; }
 .scan-next { margin: 18px auto 22px; }
