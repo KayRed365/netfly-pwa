@@ -69,9 +69,13 @@ export default function JoinRoomModal({ isOpen, onClose, onRoomJoined, initialCo
 
         <div className="flex flex-col gap-3">
           <input
-            className="wp-input !h-12 text-center text-lg font-semibold tracking-[.3em] uppercase"
+            className="wp-input wp-code-input"
             value={code}
             maxLength={8}
+            inputMode="text"
+            autoCapitalize="characters"
+            autoComplete="off"
+            spellCheck={false}
             onChange={(e) => {
               setCode(e.target.value.toUpperCase());
               setProblem('none');
