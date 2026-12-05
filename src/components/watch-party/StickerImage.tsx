@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import TgsSticker from './TgsSticker';
+import { useCachedSticker } from '@/lib/sticker-blobs';
 
 /**
  * Affiche un sticker d'après son URL, avec le bon élément selon l'extension :
- * - .tgs  -> TgsSticker (Lottie canvas, chargé à la demande)
+ * - .tgs  -> TgsSticker (tlottie en Web Worker, repli lottie_light)
  * - .webm -> <video> muet en boucle, lu seulement quand visible
  * - sinon -> <img> décodé en async
  *
- * Perf : content-visibility:auto laisse le navigateur sauter le décodage des
- * stickers hors écran dans la grille ; aucune animation ne tourne hors champ.
+ * Cache : chaque fichier est gardé en Blob dans IndexedDB ; après le premier
+ * affichage il est servi depuis une URL blob: locale, sans réseau.
+ * Le type est déterminé sur l'URL d'origine (une URL blob: n'a pas d'extension).
  */
 export default function StickerImage({
   src,
@@ -21,6 +23,7 @@ export default function StickerImage({
 }) {
   const isTgs = /\.tgs(\?|$)/i.test(src);
   const isVideo = /\.webm(\?|$)/i.test(src);
+  const local = useCachedSticker(src);
   const vidRef = useRef<HTMLVideoElement>(null);
   const [visible, setVisible] = useState(false);
 
@@ -40,7 +43,7 @@ export default function StickerImage({
     return () => io.disconnect();
   }, [isVideo]);
 
-  if (isTgs) return <TgsSticker src={src} size={size} alt={alt} />;
+  if (isTgs) return <TgsSticker src={local} size={size} alt={alt} />;
 
   const box = {
     width: size,
@@ -53,7 +56,7 @@ export default function StickerImage({
     return (
       <video
         ref={vidRef}
-        src={src}
+        src={local}
         muted
         loop
         playsInline
@@ -64,5 +67,5 @@ export default function StickerImage({
     );
   }
 
-  return <img src={src} alt={alt} loading="lazy" decoding="async" style={{ ...box, objectFit: 'contain' }} />;
+  return <img src={local} alt={alt} loading="lazy" decoding="async" style={{ ...box, objectFit: 'contain' }} />;
 }
