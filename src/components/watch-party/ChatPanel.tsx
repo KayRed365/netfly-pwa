@@ -7,10 +7,11 @@ import { uploadChatImage } from '@/lib/watch-party-storage';
 import { parseSystemMessage } from '@/lib/watch-party-system';
 import { NfIcon } from '@/components/ui/netfly-icons';
 import {
-  downloadPack, fetchPack, listSavedPackNames, prefetchPreviews,
+  downloadPack, listSavedPackNames, prefetchPreviews,
   listFavoritePacks, setFavoritePack, installPack, packNameFromUrl,
   TELEGRAM_PACKS, CINE_PACKS, type RemoteSticker,
 } from '@/lib/stickers-api';
+import { startStickerP2P, getPackPreferPeers } from '@/lib/sticker-p2p';
 import EmojiReactionPicker from './EmojiReactionPicker';
 import LiveEmojiOverlay from './LiveEmojiOverlay';
 import VoiceChat from './VoiceChat';
@@ -79,6 +80,9 @@ export default function ChatPanel({ roomId, onReaction, onCycleMobileSize }: Cha
   const listRef = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  // Partage P2P des packs entre participants de la salle (repli API si personne ne l'a).
+  useEffect(() => startStickerP2P(roomId, me), [roomId, me]);
 
   const mergeMessages = useCallback((incoming: Msg[]) => {
     setMessages((prev) => {
@@ -182,7 +186,11 @@ export default function ChatPanel({ roomId, onReaction, onCycleMobileSize }: Cha
     if (!telegramPacks.some((p) => p.id === id)) return;
     if (!force && tg[id] && tg[id].status !== 'idle' && tg[id].status !== 'empty') return;
     setTg((s) => ({ ...s, [id]: { status: 'loading', items: [] } }));
-    fetchPack(id, 20000, force).then((items) => setTg((s) => ({ ...s, [id]: { status: items.length ? 'ready' : 'empty', items } })));
+    // Cache local -> pairs de la salle -> API.
+    getPackPreferPeers(id, force).then(({ items, via }) => {
+      setTg((s) => ({ ...s, [id]: { status: items.length ? 'ready' : 'empty', items } }));
+      if (via === 'p2p' && items.length) toast.success('Pack reçu d’un autre participant');
+    });
   }, [telegramPacks, tg]);
 
   const importPack = async () => {
@@ -215,14 +223,20 @@ export default function ChatPanel({ roomId, onReaction, onCycleMobileSize }: Cha
       action: {
         label: 'Ajouter aux favoris',
         onClick: () => {
-          void installPack(name)
-            .then(async (res) => {
+          void (async () => {
+            try {
+              // Pairs de la salle d'abord : le pack vient souvent de celui qui l'a envoyé.
+              const peer = await getPackPreferPeers(name);
+              const res = peer.items.length ? { name, items: peer.items } : await installPack(name);
+              await setFavoritePack(name, true);
               setCustomPacks((p) => [res.name, ...p.filter((x) => x !== res.name)]);
               setTg((s) => ({ ...s, [res.name]: { status: 'ready', items: res.items } }));
               setFavorites(await listFavoritePacks());
-              toast.success('Pack ajouté');
-            })
-            .catch(() => toast.error('Pack indisponible pour le moment'));
+              toast.success(peer.via === 'p2p' ? 'Pack ajouté (reçu d’un participant)' : 'Pack ajouté');
+            } catch {
+              toast.error('Pack indisponible pour le moment');
+            }
+          })();
         },
       },
     });
