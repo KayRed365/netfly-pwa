@@ -1,30 +1,18 @@
 /**
  * Chargement de tlottie depuis le CDN, à l'exécution.
  *
+ * On utilise l'adaptateur Web Component (`tlottie/webcomponent`) et NON
+ * l'adaptateur React : esm.sh/tlottie/react embarque sa propre copie de React,
+ * et deux instances de React dans la page provoquent « Invalid hook call » au
+ * premier rendu. Le Web Component ne dépend d'aucun framework.
+ *
  * Pourquoi pas une dépendance npm : la CI et Railway installent avec `npm ci`,
  * qui refuse un package.json dont le lockfile n'a pas été régénéré ; et tlottie
- * dépend de @neplex/vectorizer, un binaire natif qui ne sert qu'à sa CLI Node.
- * L'import dynamique est marqué @vite-ignore pour que Vite laisse l'URL telle
- * quelle au lieu d'essayer de la résoudre au build.
+ * dépend de @neplex/vectorizer, un binaire natif qui ne sert qu'à sa CLI.
  */
 
 export const TLOTTIE_VERSION = '0.4.0';
 const BASE = `https://esm.sh/tlottie@${TLOTTIE_VERSION}`;
-
-type LottiePlayerProps = {
-  src: string;
-  loop?: boolean;
-  autoplay?: boolean;
-  className?: string;
-  style?: React.CSSProperties;
-  onError?: (payload: unknown) => void;
-  onLoad?: (payload: unknown) => void;
-};
-
-type ReactAdapter = {
-  LottiePlayer: (props: LottiePlayerProps) => JSX.Element;
-  configureTLottie?: (config: Record<string, unknown>) => void;
-};
 
 let cssInjected = false;
 function injectCss() {
@@ -32,30 +20,33 @@ function injectCss() {
   cssInjected = true;
   const link = document.createElement('link');
   link.rel = 'stylesheet';
-  link.href = `${BASE}/react/style.css`;
+  link.href = `${BASE}/webcomponent/style.css`;
   link.crossOrigin = 'anonymous';
   document.head.appendChild(link);
 }
 
-let modPromise: Promise<ReactAdapter> | null = null;
+let ready: Promise<void> | null = null;
 
-export function loadTLottieReact(): Promise<ReactAdapter> {
-  if (!modPromise) {
-    injectCss();
-    modPromise = (import(/* @vite-ignore */ `${BASE}/react`) as Promise<ReactAdapter>).then((mod) => {
-      // Le WASM doit venir du même CDN que le worker, sinon le worker le cherche
-      // sur notre origine où il n'existe pas.
-      try {
-        mod.configureTLottie?.({ wasmUrl: `${BASE}/wasm` });
-      } catch {
-        /* l'adaptateur sait se débrouiller seul */
-      }
-      if (typeof mod?.LottiePlayer !== 'function') throw new Error('tlottie: adaptateur React absent');
-      return mod;
-    });
-    modPromise.catch(() => { modPromise = null; });
+/** Résout quand <tlottie-player> est défini ; rejette si le CDN est injoignable. */
+export function loadTLottieElement(): Promise<void> {
+  if (typeof window === 'undefined' || !('customElements' in window)) {
+    return Promise.reject(new Error('tlottie: customElements indisponible'));
   }
-  return modPromise;
+  if (customElements.get('tlottie-player')) return Promise.resolve();
+  if (!ready) {
+    injectCss();
+    ready = (import(/* @vite-ignore */ `${BASE}/webcomponent`) as Promise<Record<string, unknown>>)
+      .then(async (mod) => {
+        if (!customElements.get('tlottie-player')) {
+          const reg = (mod.registerTLottiePlayerElement ?? mod.register) as undefined | (() => void);
+          reg?.();
+        }
+        await Promise.race([
+          customElements.whenDefined('tlottie-player'),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('tlottie: élément non défini')), 6000)),
+        ]);
+      });
+    ready.catch(() => { ready = null; });
+  }
+  return ready;
 }
-
-export type { LottiePlayerProps, ReactAdapter };
