@@ -4,6 +4,8 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'dist');
@@ -122,6 +124,97 @@ async function proxyApi(req, res, originalUrl) {
   }
 }
 
+// === Sonde de résolution côté serveur ===================================
+// GET /probe?u=<url>[&r=<referer>]  ->  { ok, heights:[1080,720,…], height, kind }
+// Ne renvoie JAMAIS le contenu distant, seulement des nombres. Sert à remplir
+// le menu Qualité quand l'hébergeur refuse le CORS au navigateur.
+const PROBE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+const PROBE_MAX = 262144, PROBE_TIMEOUT = 4000;
+const probeCache = new Map();
+
+function privateIp(ip) {
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  }
+  const v = ip.toLowerCase();
+  return v === '::1' || v === '::' || v.startsWith('fc') || v.startsWith('fd') || v.startsWith('fe80') || v.startsWith('::ffff:127.') || v.startsWith('::ffff:10.') || v.startsWith('::ffff:192.168.');
+}
+async function safeUrl(raw) {
+  let u; try { u = new URL(raw); } catch { return null; }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+  if (u.username || u.password) return null;
+  const host = u.hostname.replace(/^\[|\]$/g, '');
+  if (/^(localhost|.*\.local|.*\.internal|.*\.railway\.internal)$/i.test(host)) return null;
+  try {
+    const addrs = net.isIP(host) ? [{ address: host }] : await dns.lookup(host, { all: true });
+    if (!addrs.length || addrs.some(a => privateIp(a.address))) return null;
+  } catch { return null; }
+  return u;
+}
+async function readCapped(r) {
+  if (!r.body) return Buffer.alloc(0);
+  const reader = r.body.getReader(), chunks = []; let n = 0;
+  try {
+    while (n < PROBE_MAX) { const { done, value } = await reader.read(); if (done) break; chunks.push(Buffer.from(value)); n += value.length; }
+  } finally { try { await reader.cancel(); } catch {} }
+  return Buffer.concat(chunks).subarray(0, PROBE_MAX);
+}
+function hlsHeights(text) {
+  const out = new Set(); const re = /#EXT-X-STREAM-INF:[^\n]*RESOLUTION=(\d+)x(\d+)/gi; let m;
+  while ((m = re.exec(text))) { const h = +m[2]; if (h > 0 && h < 5000) out.add(h); }
+  return [...out].sort((a, b) => b - a);
+}
+function mp4Height(buf) {
+  for (let i = 0; i + 8 < buf.length; i++) {
+    if (buf[i] !== 0x74 || buf[i + 1] !== 0x6b || buf[i + 2] !== 0x68 || buf[i + 3] !== 0x64) continue;
+    const v = buf[i + 4], end = i + 8 + (v === 1 ? 32 : 20) + 8 + 36;
+    if (end + 8 > buf.length) continue;
+    const w = buf.readUInt32BE(end) / 65536, h = buf.readUInt32BE(end + 4) / 65536;
+    if (h > 0 && h < 10000 && w > 0) return Math.round(h);
+  }
+  return undefined;
+}
+async function runProbe(raw, referer) {
+  let cur = await safeUrl(raw); if (!cur) return { ok: false, error: 'url_refusee' };
+  const headers = { 'User-Agent': PROBE_UA, Accept: '*/*' };
+  if (referer && /^https?:\/\//i.test(referer) && referer.length < 300) { headers.Referer = referer; try { headers.Origin = new URL(referer).origin; } catch {} }
+  for (let hop = 0; hop < 4; hop++) {
+    const isMp4 = /\.mp4(\?|#|$)/i.test(cur.pathname + cur.search);
+    const r = await fetch(cur, { headers: isMp4 ? { ...headers, Range: `bytes=0-${PROBE_MAX - 1}` } : headers, redirect: 'manual', signal: AbortSignal.timeout(PROBE_TIMEOUT) });
+    if (r.status >= 300 && r.status < 400 && r.headers.get('location')) {
+      const nx = await safeUrl(new URL(r.headers.get('location'), cur).toString()); if (!nx) return { ok: false, error: 'redirection_refusee' };
+      cur = nx; continue;
+    }
+    if (!r.ok && r.status !== 206) return { ok: false, status: r.status };
+    const buf = await readCapped(r);
+    const head = buf.subarray(0, 64).toString('latin1');
+    if (head.includes('#EXTM3U')) {
+      const text = buf.toString('utf8'); const heights = hlsHeights(text);
+      if (heights.length) return { ok: true, kind: 'master', heights, height: heights[0] };
+      return { ok: /#EXTINF/.test(text), kind: 'media' };
+    }
+    const h = mp4Height(buf);
+    return h ? { ok: true, kind: 'mp4', height: h, heights: [h] } : { ok: true, kind: 'unknown' };
+  }
+  return { ok: false, error: 'trop_de_redirections' };
+}
+async function handleProbe(req, res) {
+  const q = new URL(req.url, 'http://x').searchParams;
+  const u = q.get('u') || '', r = q.get('r') || '';
+  if (!u || u.length > 2000) return send(res, 400, JSON.stringify({ ok: false, error: 'u requis' }), { 'Content-Type': 'application/json' });
+  const key = u + '|' + r, hit = probeCache.get(key);
+  let out;
+  if (hit && Date.now() - hit.t < 10 * 60e3) out = hit.v;
+  else {
+    try { out = await runProbe(u, r); } catch (e) { out = { ok: false, error: String(e && e.name === 'TimeoutError' ? 'delai' : 'erreur') }; }
+    probeCache.set(key, { t: Date.now(), v: out });
+    if (probeCache.size > 500) probeCache.delete(probeCache.keys().next().value);
+  }
+  send(res, 200, JSON.stringify(out), { 'Content-Type': 'application/json', 'Cache-Control': 'private, max-age=600' });
+}
+// =======================================================================
+
 const startedAt = Date.now();
 
 http.createServer((req, res) => {
@@ -136,9 +229,11 @@ http.createServer((req, res) => {
       status: 'ok',
       uptime_s: Math.round((Date.now() - startedAt) / 1000),
       bff: Boolean(API_UPSTREAM && API_KEY),
+      probe: true,
     }), { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   }
 
+  if (pathname === '/probe') return void handleProbe(req, res);
   if (pathname === '/api' || pathname.startsWith('/api/')) return proxyApi(req, res, req.url);
 
   // Anti traversée de répertoire : le chemin résolu doit rester sous dist/
@@ -152,4 +247,4 @@ http.createServer((req, res) => {
     // Route SPA (react-router) : on sert index.html
     serveFile(req, res, INDEX);
   });
-}).listen(PORT, () => console.log(`[server] PWA servie sur le port ${PORT} · BFF ${API_UPSTREAM && API_KEY ? 'actif' : 'désactivé'}`));
+}).listen(PORT, () => console.log(`[server] PWA servie sur le port ${PORT} · BFF ${API_UPSTREAM && API_KEY ? 'actif' : 'désactivé'} · /probe actif`));
