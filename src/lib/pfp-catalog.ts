@@ -1,25 +1,31 @@
 /**
  * Catalogue de photos de profil (PFP).
  *
- * Deux sources, aucune image hebergee chez nous :
+ * D'ou viennent les avatars :
  *
- * 1. Les 985 icones Netflix retirees, lues A LA VOLEE depuis le userscript
- *    `Angel2mp3/Bring-Back-Netflix-Icons`. On ne telecharge que le fichier .js
- *    (texte), jamais les images : chaque vignette est chargee directement par
- *    le navigateur depuis le CDN Netflix. Bande passante serveur : zero.
+ * 1. La LISTE vient du userscript `Angel2mp3/Bring-Back-Netflix-Icons` :
+ *    985 personnages repartis sur 103 series et categories. On ne telecharge
+ *    que le fichier .js (du texte), jamais d'image, et on ne l'execute jamais.
  *
- *    Format d'une entree du userscript :
+ *    Format d'une entree :
  *      { name: "Jinx", key: "AVATAR|b3fa5441-dc7e-11ec-9ee4-0abe5493b5e9|en|NZ|81435684" }
  *    soit AVATAR|<uuid>|<locale>|<pays>|<showId>.
  *
- * 2. DiceBear (API publique, open source) pour des avatars generes a partir du
- *    pseudo. Toujours disponible, meme hors ligne du cote du catalogue Netflix.
+ * 2. Le VISUEL vient de DiceBear, une API open source gratuite.
  *
- * Le resultat est mis en cache 24 h dans localStorage : une seule requete
- * reseau par jour et par navigateur.
+ *    Pourquoi pas les vraies vignettes Netflix : leurs URL de CDN sont signees
+ *    et liees a une session Netflix. Depuis un site tiers elles repondent 403,
+ *    ce qui donnerait une grille de carres casses. On garde donc le nom du
+ *    personnage et sa serie, et on genere un visuel stable a partir du nom :
+ *    "Jinx" aura toujours le meme avatar, sur tous les appareils.
+ *
+ * Aucune image n'est hebergee ni relayee par nos serveurs : le navigateur
+ * appelle DiceBear directement. Bande passante Netfly : zero.
+ *
+ * La liste est mise en cache 24 h dans localStorage.
  */
 
-export type PfpKind = 'netflix' | 'dicebear';
+export type PfpKind = 'character' | 'dicebear';
 
 export interface Pfp {
   /** Identifiant stable, sert de cle React et de valeur stockee en base. */
@@ -42,16 +48,6 @@ export interface PfpCategory {
 const USERSCRIPT_URL =
   'https://raw.githubusercontent.com/Angel2mp3/Bring-Back-Netflix-Icons/main/Bring-Back-Netflix-Icons.user.js';
 
-/** Le CDN Netflix sert l'image d'un avatar a partir de son UUID. */
-function netflixAvatarUrl(uuid: string): string {
-  return `https://occ-0-1723-2774.1.nflxso.net/dnm/api/v6/K6hjPJd6cR6FpVELC5Pd6ovHRSk/AAAABY5cwIbM7shRfcXmfQg2mL6cJqbdOrzdcxZ6jcN1-OIPJRcLGLGh_RDKvQnMsBVAg5SMM_DUQD9jAnRGjKi9OWcVLsGWJ8vScXS-${uuid}.png`;
-}
-
-/** Le CDN Netflix a plusieurs formes d'URL. Celle-ci est la plus stable. */
-function netflixAvatarUrlV2(uuid: string): string {
-  return `https://occ-0-1723-2774.1.nflxso.net/dnm/api/v6/vN7bi_My87NPKvsBoib006Llxzg/AAAABc${uuid}.png`;
-}
-
 /** Styles DiceBear retenus : lisibles en petit et coherents avec la DA sombre. */
 const DICEBEAR_STYLES = [
   { id: 'bottts-neutral', label: 'Robots' },
@@ -64,12 +60,32 @@ const DICEBEAR_STYLES = [
   { id: 'initials', label: 'Initiales' },
 ];
 
+/** Styles utilises pour les personnages : ils evoquent un visage ou une figure. */
+const CHARACTER_STYLES = ['bottts-neutral', 'fun-emoji', 'thumbs', 'shapes', 'rings'];
+
 export function dicebearUrl(style: string, seed: string): string {
   const s = encodeURIComponent(seed || 'netfly');
   return `https://api.dicebear.com/9.x/${style}/svg?seed=${s}&backgroundType=gradientLinear&radius=50`;
 }
 
-/** Avatars generes a partir du pseudo : disponibles meme sans reseau Netflix. */
+/** Hash stable (FNV-1a) : le meme nom donne toujours le meme style. */
+function hash(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+/** Avatar d'un personnage : deterministe, identique sur tous les appareils. */
+function characterUrl(name: string, show: string): string {
+  const seed = `${show}:${name}`;
+  const style = CHARACTER_STYLES[hash(seed) % CHARACTER_STYLES.length];
+  return dicebearUrl(style, seed);
+}
+
+/** Avatars generes a partir du pseudo : toujours disponibles. */
 export function dicebearPfps(seed: string): Pfp[] {
   const base = seed || 'netfly';
   const out: Pfp[] = [];
@@ -93,18 +109,19 @@ export function dicebearPfps(seed: string): Pfp[] {
 /* ------------------------------------------------------------------ */
 
 const ANIME_HINTS = [
-  'one piece', 'aggretsuko', 'bubble', 'b: the beginning', 'cowboy bebop',
+  'one piece', 'aggretsuko', 'b: the beginning', 'cowboy bebop',
   'castlevania', 'pokémon', 'pokemon', 'sonic', 'voltron', 'she-ra',
   'dragon prince', 'my little pony', 'transformers', 'kpop demon hunters',
   'maya and the three', 'super monsters', 'shaun the sheep', 'carmen sandiego',
   'disenchantment', 'bojack', 'big mouth', 'captain underpants',
   'gabby', 'storybots', 'spirit riding', 'true and the rainbow',
-  'jurassic world: chaos theory', 'asterix', 'arcane',
+  'jurassic world: chaos theory', 'asterix', 'arcane', 'avatar: the last airbender',
+  'dark crystal', 'bubble',
 ];
 
 const MOVIE_HINTS = [
   'bright', 'vivo', 'leo', 'over the moon', 'the sea beast', 'frankenstein',
-  'christmas chronicles', 'spy kids', 'caramelo', 'bubble',
+  'christmas chronicles', 'spy kids', 'caramelo',
 ];
 
 function categorize(show: string): string {
@@ -127,9 +144,9 @@ const CATEGORY_LABELS: Record<string, string> = {
 /* ------------------------------------------------------------------ */
 
 /**
- * Extrait la base de donnees du userscript sans jamais l'executer.
- * On lit le texte et on applique deux expressions regulieres :
- * d'abord les en-tetes de section ("Nom du show": [), puis les entrees.
+ * Extrait la liste du userscript SANS jamais l'executer : on lit le texte et
+ * on applique deux expressions regulieres, d'abord les en-tetes de section
+ * ("Nom du show": [), puis les entrees.
  */
 export function parseUserscript(text: string): Pfp[] {
   const out: Pfp[] = [];
@@ -137,11 +154,11 @@ export function parseUserscript(text: string): Pfp[] {
 
   // Chaque entree : { name: "...", key: "AVATAR|uuid|locale|pays|showId" }
   const entryRe =
-    /\{\s*name:\s*"((?:[^"\\]|\\.)*)"\s*,\s*key:\s*"AVATAR\|([0-9a-f-]{36})\|([a-z-]{2,5})\|([A-Z]{2})\|(\d+)"\s*\}/g;
+    /\{\s*name:\s*"((?:[^"\\]|\\.)*)"\s*,\s*key:\s*"AVATAR\|([0-9a-f-]{36})\|([a-zA-Z-]{2,5})\|([A-Z]{2})\|(\d+)"\s*\}/g;
   // Chaque section : "Nom du show": [
   const sectionRe = /"((?:[^"\\]|\\.)*)"\s*:\s*\[/g;
 
-  // On repere les bornes de section pour attribuer chaque entree a son show.
+  // Bornes de section, pour rattacher chaque entree a son show.
   const sections: { show: string; at: number }[] = [];
   let sm: RegExpExecArray | null;
   while ((sm = sectionRe.exec(text))) {
@@ -163,12 +180,15 @@ export function parseUserscript(text: string): Pfp[] {
     if (seen.has(uuid)) continue;
     seen.add(uuid);
     const show = showAt(m.index);
+    const name = rawName.replace(/\\"/g, '"');
     out.push({
-      id: `netflix:${uuid}`,
-      kind: 'netflix',
-      name: rawName.replace(/\\"/g, '"'),
+      // L'UUID d'origine reste dans l'id : si un proxy d'images devient
+      // possible un jour, on pourra afficher la vraie vignette sans migration.
+      id: `character:${uuid}`,
+      kind: 'character',
+      name,
       show,
-      url: netflixAvatarUrlV2(uuid),
+      url: characterUrl(name, show),
     });
   }
   return out;
@@ -178,7 +198,7 @@ export function parseUserscript(text: string): Pfp[] {
 /* Cache + chargement                                                  */
 /* ------------------------------------------------------------------ */
 
-const CACHE_KEY = 'netfly.pfp.catalog.v1';
+const CACHE_KEY = 'netfly.pfp.catalog.v2';
 const CACHE_TTL = 24 * 60 * 60 * 1000; // 24 h
 
 interface CacheShape {
@@ -208,8 +228,8 @@ function writeCache(items: Pfp[]) {
 
 let inFlight: Promise<Pfp[]> | null = null;
 
-/** Charge le catalogue Netflix (cache, puis reseau). Jamais d'exception. */
-export async function loadNetflixPfps(): Promise<Pfp[]> {
+/** Charge la liste des personnages (cache, puis reseau). Jamais d'exception. */
+export async function loadCharacterPfps(): Promise<Pfp[]> {
   const cached = readCache();
   if (cached && cached.length) return cached;
   if (inFlight) return inFlight;
@@ -235,10 +255,10 @@ export async function loadNetflixPfps(): Promise<Pfp[]> {
 }
 
 /** Regroupe le catalogue en onglets : Animes, Séries, Films, Autres, Générés. */
-export function buildCategories(netflix: Pfp[], seed: string): PfpCategory[] {
+export function buildCategories(characters: Pfp[], seed: string): PfpCategory[] {
   const byCat = new Map<string, Map<string, Pfp[]>>();
 
-  for (const p of netflix) {
+  for (const p of characters) {
     const cat = categorize(p.show);
     if (!byCat.has(cat)) byCat.set(cat, new Map());
     const shows = byCat.get(cat)!;
@@ -259,7 +279,7 @@ export function buildCategories(netflix: Pfp[], seed: string): PfpCategory[] {
     });
   }
 
-  // DiceBear en dernier : toujours present, meme si Netflix n'a rien donne.
+  // DiceBear en dernier : toujours present, meme si la liste n'a rien donne.
   cats.push({
     id: 'generes',
     label: 'Générés',
@@ -270,7 +290,10 @@ export function buildCategories(netflix: Pfp[], seed: string): PfpCategory[] {
 }
 
 /** URL d'affichage d'un avatar enregistre sur un compte. */
-export function avatarUrlOf(avatar: { kind?: string; url?: string } | null | undefined, seed: string): string {
+export function avatarUrlOf(
+  avatar: { kind?: string; url?: string } | null | undefined,
+  seed: string,
+): string {
   if (avatar && typeof avatar.url === 'string' && /^https:\/\//.test(avatar.url)) return avatar.url;
   return dicebearUrl('bottts-neutral', seed);
 }
