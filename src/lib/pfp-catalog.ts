@@ -3,24 +3,25 @@
  *
  * D'ou viennent les avatars :
  *
- * 1. La LISTE vient du userscript `Angel2mp3/Bring-Back-Netflix-Icons` :
- *    985 personnages repartis sur 103 series et categories. On ne telecharge
- *    que le fichier .js (du texte), jamais d'image, et on ne l'execute jamais.
+ * 1. La LISTE et les IMAGES viennent du userscript
+ *    `Angel2mp3/Bring-Back-Netflix-Icons` : 985 personnages repartis sur
+ *    103 series, plus un dictionnaire d'URL d'images indexe par UUID.
+ *    On ne telecharge que le fichier .js (du texte), jamais d'image depuis
+ *    nos serveurs, et on ne l'execute jamais.
  *
- *    Format d'une entree :
+ *    Format d'une entree de liste :
  *      { name: "Jinx", key: "AVATAR|b3fa5441-dc7e-11ec-9ee4-0abe5493b5e9|en|NZ|81435684" }
  *    soit AVATAR|<uuid>|<locale>|<pays>|<showId>.
  *
- * 2. Le VISUEL vient de DiceBear, une API open source gratuite.
+ *    Format d'une entree d'image :
+ *      "b3fa5441-dc7e-11ec-9ee4-0abe5493b5e9": "https://occ-0-...nflxso.net/.../AAAA.png"
  *
- *    Pourquoi pas les vraies vignettes Netflix : leurs URL de CDN sont signees
- *    et liees a une session Netflix. Depuis un site tiers elles repondent 403,
- *    ce qui donnerait une grille de carres casses. On garde donc le nom du
- *    personnage et sa serie, et on genere un visuel stable a partir du nom :
- *    "Jinx" aura toujours le meme avatar, sur tous les appareils.
+ *    Ces URL de CDN sont publiques (verifie : HTTP 200, image/png depuis un
+ *    tiers). Le navigateur les charge en direct. Bande passante Netfly : zero.
  *
- * Aucune image n'est hebergee ni relayee par nos serveurs : le navigateur
- * appelle DiceBear directement. Bande passante Netfly : zero.
+ * 2. DiceBear (API open source gratuite) sert de REPLI :
+ *    - pour un personnage dont l'UUID n'a pas d'image dans le userscript ;
+ *    - pour l'onglet "Generes", qui fabrique des avatars a partir du pseudo.
  *
  * La liste est mise en cache 24 h dans localStorage.
  */
@@ -37,6 +38,8 @@ export interface Pfp {
   show: string;
   /** URL de l'image, chargee directement par le navigateur. */
   url: string;
+  /** true si l'URL est une vraie vignette Netflix (et non un repli DiceBear). */
+  real?: boolean;
 }
 
 export interface PfpCategory {
@@ -60,7 +63,7 @@ const DICEBEAR_STYLES = [
   { id: 'initials', label: 'Initiales' },
 ];
 
-/** Styles utilises pour les personnages : ils evoquent un visage ou une figure. */
+/** Styles utilises en repli pour un personnage sans vignette. */
 const CHARACTER_STYLES = ['bottts-neutral', 'fun-emoji', 'thumbs', 'shapes', 'rings'];
 
 export function dicebearUrl(style: string, seed: string): string {
@@ -78,8 +81,8 @@ function hash(s: string): number {
   return h >>> 0;
 }
 
-/** Avatar d'un personnage : deterministe, identique sur tous les appareils. */
-function characterUrl(name: string, show: string): string {
+/** Repli deterministe quand l'UUID n'a pas de vignette. */
+function fallbackUrl(name: string, show: string): string {
   const seed = `${show}:${name}`;
   const style = CHARACTER_STYLES[hash(seed) % CHARACTER_STYLES.length];
   return dicebearUrl(style, seed);
@@ -144,6 +147,22 @@ const CATEGORY_LABELS: Record<string, string> = {
 /* ------------------------------------------------------------------ */
 
 /**
+ * Lit le dictionnaire d'URL d'images : "uuid": "https://...nflxso.net/...".
+ * On n'accepte que des URL https sur le CDN Netflix, pour ne jamais charger
+ * une image venue d'ailleurs si le fichier amont changeait.
+ */
+export function parseImageUrls(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const re =
+    /"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"\s*:\s*"(https:\/\/[^"\s]*nflxso\.net\/[^"\s]+)"/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    out.set(m[1].toLowerCase(), m[2]);
+  }
+  return out;
+}
+
+/**
  * Extrait la liste du userscript SANS jamais l'executer : on lit le texte et
  * on applique deux expressions regulieres, d'abord les en-tetes de section
  * ("Nom du show": [), puis les entrees.
@@ -151,6 +170,7 @@ const CATEGORY_LABELS: Record<string, string> = {
 export function parseUserscript(text: string): Pfp[] {
   const out: Pfp[] = [];
   const seen = new Set<string>();
+  const images = parseImageUrls(text);
 
   // Chaque entree : { name: "...", key: "AVATAR|uuid|locale|pays|showId" }
   const entryRe =
@@ -176,21 +196,25 @@ export function parseUserscript(text: string): Pfp[] {
 
   let m: RegExpExecArray | null;
   while ((m = entryRe.exec(text))) {
-    const [, rawName, uuid] = m;
+    const [, rawName, rawUuid] = m;
+    const uuid = rawUuid.toLowerCase();
     if (seen.has(uuid)) continue;
     seen.add(uuid);
     const show = showAt(m.index);
     const name = rawName.replace(/\\"/g, '"');
+    const real = images.get(uuid);
     out.push({
-      // L'UUID d'origine reste dans l'id : si un proxy d'images devient
-      // possible un jour, on pourra afficher la vraie vignette sans migration.
       id: `character:${uuid}`,
       kind: 'character',
       name,
       show,
-      url: characterUrl(name, show),
+      url: real || fallbackUrl(name, show),
+      real: Boolean(real),
     });
   }
+
+  // Les personnages qui ont une vraie vignette passent devant dans chaque show.
+  out.sort((a, b) => Number(b.real) - Number(a.real));
   return out;
 }
 
@@ -198,7 +222,7 @@ export function parseUserscript(text: string): Pfp[] {
 /* Cache + chargement                                                  */
 /* ------------------------------------------------------------------ */
 
-const CACHE_KEY = 'netfly.pfp.catalog.v2';
+const CACHE_KEY = 'netfly.pfp.catalog.v3';
 const CACHE_TTL = 24 * 60 * 60 * 1000; // 24 h
 
 interface CacheShape {
@@ -253,6 +277,9 @@ export async function loadCharacterPfps(): Promise<Pfp[]> {
 
   return inFlight;
 }
+
+/** Alias historique : certains composants importent encore ce nom. */
+export const loadNetflixPfps = loadCharacterPfps;
 
 /** Regroupe le catalogue en onglets : Animes, Séries, Films, Autres, Générés. */
 export function buildCategories(characters: Pfp[], seed: string): PfpCategory[] {
