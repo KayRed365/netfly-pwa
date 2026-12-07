@@ -4,9 +4,11 @@ import { Search, Home, Clapperboard, Radio, Heart, Users, Download } from 'lucid
 import logoImage from '@/assets/logo.png';
 import PWAInstallButton from '@/components/pwa/PWAInstallButton';
 import AccountMenu from '@/components/account/account-menu';
+import NativeWindowControls from '@/components/layout/native-window-controls';
 import { isNativeShell } from '@/lib/native-shell';
 import '@/styles/download.css';
 import '@/styles/account-menu.css';
+import '@/styles/native-window.css';
 
 export default function Navbar() {
   const location = useLocation();
@@ -42,6 +44,8 @@ export default function Navbar() {
   return (
     <>
       <div className="titlebar-drag" aria-hidden="true" />
+      {/* EXE sans bordure : réduire / agrandir / fermer. Ne rend rien ailleurs. */}
+      <NativeWindowControls />
 
       <nav className={`nav-top ${scrolled ? 'scrolled' : ''}`}>
         <div className="nav-inner">
