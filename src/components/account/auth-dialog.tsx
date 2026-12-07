@@ -1,22 +1,9 @@
 import { useState } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Loader2, ShieldCheck, Copy, Check } from 'lucide-react';
-import { signup, login, verifyTotp, humanError, type AuthResult } from '@/lib/account';
+import { signup, login, verifyTotp, confirmTotp, humanError, type AuthResult } from '@/lib/account';
 import { setAccount } from '@/hooks/use-account';
 import '@/styles/account.css';
-
-/**
- * Inscription, connexion et 2FA.
- *
- * Trois ecrans :
- *  - `login`  : pseudo + mot de passe ;
- *  - `signup` : creation, puis affichage UNIQUE du secret TOTP a scanner ;
- *  - `totp`   : demande du code a 6 chiffres, uniquement sur un appareil
- *               que le compte n'a jamais vu.
- *
- * Aucun e-mail n'est demande. Le mot de passe ne quitte jamais le formulaire
- * autrement que vers la RPC qui le hache (bcrypt) cote serveur.
- */
 
 type Mode = 'login' | 'signup' | 'totp' | 'enrol';
 
@@ -34,6 +21,7 @@ export default function AuthDialog({ open, onOpenChange }: Props) {
   const [error, setError] = useState('');
   const [secret, setSecret] = useState('');
   const [otpauth, setOtpauth] = useState('');
+  const [pendingUser, setPendingUser] = useState<AuthResult extends infer R ? never : never>(null as never);
   const [copied, setCopied] = useState(false);
 
   function reset() {
@@ -41,22 +29,29 @@ export default function AuthDialog({ open, onOpenChange }: Props) {
     setCode('');
     setError('');
     setBusy(false);
+    setCopied(false);
+  }
+
+  function closeVerified(user: { username: string; avatar: Record<string, unknown> }) {
+    setAccount(user as never);
+    onOpenChange(false);
+    setMode('login');
+    setSecret('');
+    setOtpauth('');
+    reset();
   }
 
   function handle(res: AuthResult) {
     setBusy(false);
     if (res.ok) {
-      if (res.totpSecret) {
-        // Inscription : on montre le secret une seule fois avant de fermer.
-        setSecret(res.totpSecret);
+      if (res.enrolmentPending || res.totpSecret) {
+        setSecret(res.totpSecret || '');
         setOtpauth(res.otpauth || '');
-        setAccount(res.user);
+        setPendingUser(res.user as never);
         setMode('enrol');
         return;
       }
-      setAccount(res.user);
-      onOpenChange(false);
-      reset();
+      closeVerified(res.user as never);
       return;
     }
     if ('totpRequired' in res) {
@@ -76,6 +71,19 @@ export default function AuthDialog({ open, onOpenChange }: Props) {
     else handle(await login(username.trim(), password));
   }
 
+  async function confirmFirstCode(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    const res = await confirmTotp(code);
+    setBusy(false);
+    if (res.ok) {
+      closeVerified(res.user as never);
+      return;
+    }
+    setError('error' in res ? humanError(res.error) : humanError('code_invalide'));
+  }
+
   const qr = otpauth
     ? `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(otpauth)}`
     : '';
@@ -84,6 +92,9 @@ export default function AuthDialog({ open, onOpenChange }: Props) {
     <Dialog
       open={open}
       onOpenChange={(v) => {
+        // On ne ferme pas l'enrolement avant validation du premier code : sinon
+        // le compte existerait sans que l'utilisateur ait confirmé le QR.
+        if (!v && mode === 'enrol') return;
         onOpenChange(v);
         if (!v) {
           setMode('login');
@@ -97,20 +108,20 @@ export default function AuthDialog({ open, onOpenChange }: Props) {
             {mode === 'signup' && 'Créer un compte Netfly'}
             {mode === 'login' && 'Se connecter'}
             {mode === 'totp' && 'Vérification en deux étapes'}
-            {mode === 'enrol' && 'Compte créé'}
+            {mode === 'enrol' && 'Active ta double authentification'}
           </DialogTitle>
         </DialogHeader>
 
         {mode === 'enrol' ? (
-          <div className="acc-enrol">
+          <form onSubmit={confirmFirstCode} className="acc-enrol">
             <span className="glass-icon mx-auto !h-14 !w-14">
               <ShieldCheck className="h-6 w-6 text-[var(--gold-bright)]" strokeWidth={1.6} />
             </span>
             <p className="mt-4 text-center text-sm text-white/70">
-              Scanne ce code dans Google Authenticator, Authy ou équivalent. Il sera demandé
-              la première fois que tu te connecteras depuis un nouvel appareil.
+              Scanne ce QR dans Google Authenticator, Authy ou équivalent, puis saisis le code à 6 chiffres.
+              Le compte ne sera utilisable qu'après cette validation.
             </p>
-            {qr && <img src={qr} alt="" className="acc-qr" width={180} height={180} />}
+            {qr && <img src={qr} alt="QR code TOTP Netfly" className="acc-qr" width={180} height={180} />}
             <div className="acc-secret">
               <code>{secret}</code>
               <button
@@ -127,21 +138,28 @@ export default function AuthDialog({ open, onOpenChange }: Props) {
                 {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
               </button>
             </div>
-            <p className="mt-2 text-center text-[11px] text-white/40">
-              Ce code ne sera plus jamais affiché. Garde-le en lieu sûr.
-            </p>
-            <button
-              type="button"
-              className="glass-button-primary mt-5 w-full justify-center"
-              onClick={() => {
-                onOpenChange(false);
-                setMode('login');
-                reset();
-              }}
-            >
-              J'ai enregistré mon code
+            <label className="acc-label mt-4" htmlFor="acc-enrol-code">Code de l'application</label>
+            <input
+              id="acc-enrol-code"
+              className="acc-input acc-code"
+              value={code}
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              placeholder="000000"
+              maxLength={6}
+              required
+              autoFocus
+            />
+            {error && <p className="acc-error">{error}</p>}
+            <button type="submit" className="glass-button-primary mt-5 w-full justify-center" disabled={busy || code.length !== 6}>
+              {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Valider et entrer dans Netfly
             </button>
-          </div>
+            <p className="mt-2 text-center text-[11px] text-white/40">
+              Ce secret ne sera plus jamais affiché après validation.
+            </p>
+          </form>
         ) : (
           <form onSubmit={submit} className="acc-form">
             {mode !== 'totp' && (
@@ -174,8 +192,7 @@ export default function AuthDialog({ open, onOpenChange }: Props) {
             {mode === 'totp' && (
               <>
                 <p className="mb-3 text-center text-sm text-white/65">
-                  Nouvel appareil détecté. Saisis le code à 6 chiffres de ton application
-                  d'authentification.
+                  Nouvel appareil détecté. Saisis le code à 6 chiffres de ton application d'authentification.
                 </p>
                 <input
                   className="acc-input acc-code"
@@ -207,9 +224,7 @@ export default function AuthDialog({ open, onOpenChange }: Props) {
                   setError('');
                 }}
               >
-                {mode === 'signup'
-                  ? "J'ai déjà un compte"
-                  : 'Pas encore de compte ? En créer un'}
+                {mode === 'signup' ? "J'ai déjà un compte" : 'Pas encore de compte ? En créer un'}
               </button>
             )}
           </form>
