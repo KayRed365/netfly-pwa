@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Baby, Lock, LockOpen, ShieldAlert, Loader2 } from 'lucide-react';
 import { useParams } from 'react-router-dom';
 import { getTitle, type TitleDetails } from '@/lib/catalog';
-import { allowedFor, setTitleLock, profileError } from '@/lib/profiles';
+import { allowedFor, ageFromCertifications, setTitleLock, profileError } from '@/lib/profiles';
 import { useProfile, refreshLocks } from '@/hooks/use-profile';
 import PinPad from './pin-pad';
 import '@/styles/profiles.css';
@@ -34,8 +34,12 @@ export default function TitleParentalGuard() {
     setErr('');
   }, [token, active?.id]);
 
+  // Le catalogue expose `certifications: ["AR:13","AU:M","AT:12"]`. On en deduit
+  // l'age. Repli sur d'anciens champs eventuels pour ne rien casser.
   const rating = useMemo(() => {
     const x = title as unknown as Record<string, unknown> | null;
+    const certs = x?.certifications;
+    if (Array.isArray(certs) && certs.length) return ageFromCertifications(certs as string[]);
     return (x?.age_rating ?? x?.certification ?? x?.rated ?? x?.content_rating) as string | number | undefined;
   }, [title]);
 
