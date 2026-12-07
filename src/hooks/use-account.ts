@@ -1,9 +1,5 @@
 /**
  * Etat de connexion partage par toute l'application.
- *
- * Pas de contexte React : un petit magasin avec abonnement, pour pouvoir lire
- * l'etat depuis n'importe quel composant sans envelopper l'arbre. La session est
- * restauree une seule fois au premier montage.
  */
 
 import { useEffect, useState, useCallback } from 'react';
@@ -26,7 +22,6 @@ function emit(next: State) {
   listeners.forEach((l) => l(state));
 }
 
-/** Appele apres une connexion ou une inscription reussie. */
 export function setAccount(user: AccountUser | null) {
   emit({ user, loading: false });
 }
@@ -57,8 +52,14 @@ export function useAccount() {
   }, []);
 
   const updateAvatar = useCallback(async (avatar: AccountAvatar) => {
+    const previous = state.user;
+    if (!previous) return false;
+    // Mise à jour immédiate de la navbar et du menu, sans rechargement.
+    emit({ user: { ...previous, avatar }, loading: false });
     const ok = await doSetAvatar(avatar);
-    if (ok && state.user) emit({ user: { ...state.user, avatar }, loading: false });
+    if (!ok && state.user?.username === previous.username) {
+      emit({ user: previous, loading: false });
+    }
     return ok;
   }, []);
 
