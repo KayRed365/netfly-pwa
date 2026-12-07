@@ -1,0 +1,220 @@
+/* Profils Netfly : selecteur plein ecran, PIN, page parametres. DA or sombre. */
+
+.pf-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: radial-gradient(120% 80% at 50% 0%, #15110a 0%, #090909 60%, #050505 100%);
+  overflow-y: auto;
+}
+
+.pf-shell { width: 100%; max-width: 920px; text-align: center; }
+.pf-title { font-size: clamp(22px, 4vw, 34px); font-weight: 700; letter-spacing: -0.02em; }
+.pf-sub { margin-top: 6px; font-size: 13px; color: rgba(255, 255, 255, 0.5); }
+
+.pf-grid {
+  margin-top: 34px;
+  display: grid;
+  gap: 18px;
+  grid-template-columns: repeat(auto-fit, minmax(118px, 148px));
+  justify-content: center;
+}
+
+.pf-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  border-radius: 16px;
+  transition: transform 0.18s ease;
+}
+.pf-card:hover, .pf-card:focus-visible { transform: translateY(-3px); outline: none; }
+
+.pf-ava {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1;
+  max-width: 132px;
+  border-radius: 18px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.05);
+  border: 2px solid transparent;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+.pf-card:hover .pf-ava, .pf-card:focus-visible .pf-ava {
+  border-color: #c9993f;
+  box-shadow: 0 10px 28px rgba(201, 153, 63, 0.26);
+}
+.pf-ava img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+.pf-badge {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(6px);
+}
+.pf-badge.kid { color: #7fd1a0; }
+.pf-badge.pin { color: #f6dda0; }
+
+.pf-name { font-size: 14px; font-weight: 600; max-width: 132px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.pf-add .pf-ava {
+  display: grid;
+  place-items: center;
+  border: 2px dashed rgba(255, 255, 255, 0.18);
+  color: rgba(255, 255, 255, 0.45);
+}
+.pf-add:hover .pf-ava { border-style: solid; color: #f6dda0; }
+
+.pf-actions { margin-top: 34px; display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+
+.pf-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 18px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(255, 255, 255, 0.82);
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+.pf-btn:hover { background: rgba(255, 255, 255, 0.09); border-color: rgba(255, 255, 255, 0.26); }
+.pf-btn.primary {
+  background: linear-gradient(135deg, #f6dda0, #c9993f);
+  color: #1a1306;
+  border-color: transparent;
+}
+.pf-btn.primary:hover { filter: brightness(1.07); }
+.pf-btn.danger { color: #ff8b8b; border-color: rgba(255, 139, 139, 0.3); }
+.pf-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* ----- Saisie du PIN ----- */
+
+.pin-dots { display: flex; gap: 12px; justify-content: center; margin: 22px 0 16px; }
+.pin-dot {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.28);
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+.pin-dot.on { background: #f6dda0; border-color: #f6dda0; transform: scale(1.12); }
+.pin-dot.err { border-color: #ff8b8b; }
+
+.pin-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; max-width: 272px; margin: 0 auto; }
+.pin-key {
+  height: 58px;
+  border-radius: 14px;
+  font-size: 20px;
+  font-weight: 600;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: #fff;
+  cursor: pointer;
+  transition: background 0.14s ease, transform 0.08s ease;
+}
+.pin-key:hover { background: rgba(255, 255, 255, 0.1); }
+.pin-key:active { transform: scale(0.95); }
+.pin-key.ghost { background: none; border-color: transparent; font-size: 14px; color: rgba(255, 255, 255, 0.55); }
+
+.pin-err { margin-top: 14px; font-size: 13px; color: #ff8b8b; min-height: 18px; }
+
+/* ----- Formulaire de profil ----- */
+
+.pf-form { display: grid; gap: 16px; text-align: left; max-width: 440px; margin: 26px auto 0; }
+.pf-field { display: grid; gap: 6px; }
+.pf-label { font-size: 12px; font-weight: 600; color: rgba(255, 255, 255, 0.62); }
+
+.pf-input, .pf-select {
+  width: 100%;
+  height: 46px;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: #fff;
+  font-size: 15px;
+  outline: none;
+}
+.pf-input:focus, .pf-select:focus { border-color: #c9993f; background: rgba(255, 255, 255, 0.08); }
+.pf-select option { background: #141414; color: #fff; }
+
+.pf-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 0; }
+.pf-row + .pf-row { border-top: 1px solid rgba(255, 255, 255, 0.06); }
+.pf-row-text { min-width: 0; }
+.pf-row-text p { font-size: 14px; font-weight: 600; }
+.pf-row-text span { font-size: 12px; color: rgba(255, 255, 255, 0.45); }
+
+.pf-switch {
+  position: relative;
+  flex: 0 0 auto;
+  width: 44px;
+  height: 25px;
+  border-radius: 999px;
+  border: 0;
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.16);
+  transition: background 0.18s ease;
+}
+.pf-switch::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.18s ease;
+}
+.pf-switch.on { background: linear-gradient(135deg, #f6dda0, #c9993f); }
+.pf-switch.on::after { transform: translateX(19px); }
+
+/* ----- Page parametres ----- */
+
+.set-page { max-width: 760px; margin: 0 auto; padding: 96px 20px 120px; }
+.set-head { display: flex; align-items: center; gap: 14px; margin-bottom: 26px; }
+.set-head img { width: 56px; height: 56px; border-radius: 14px; object-fit: cover; }
+.set-sec { margin-top: 30px; }
+.set-sec h2 {
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: #c9993f;
+  margin-bottom: 6px;
+}
+.set-card {
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.025);
+  padding: 6px 16px;
+}
+.set-range { width: 150px; accent-color: #c9993f; }
+.set-saved { font-size: 12px; color: #7fd1a0; }
+
+@media (max-width: 480px) {
+  .pf-grid { grid-template-columns: repeat(auto-fit, minmax(96px, 118px)); gap: 14px; }
+  .pf-row { flex-wrap: wrap; }
+  .set-range { width: 118px; }
+}
