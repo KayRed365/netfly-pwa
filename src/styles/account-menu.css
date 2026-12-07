@@ -1,0 +1,93 @@
+/* Bouton de compte de la navbar : DA Netfly (or sur fond sombre). */
+.acc-login-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #1a1306;
+  background: linear-gradient(135deg, #f6dda0, #c9993f);
+  box-shadow: 0 4px 14px rgba(201, 153, 63, 0.25);
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.acc-login-pill:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(201, 153, 63, 0.35);
+}
+
+.acc-menu-wrap {
+  position: relative;
+}
+
+.acc-avatar-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1.5px solid rgba(246, 221, 160, 0.55);
+  background: rgba(255, 255, 255, 0.06);
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+.acc-avatar-btn:hover {
+  border-color: #f6dda0;
+  transform: translateY(-1px);
+}
+.acc-avatar-btn img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.acc-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 10px);
+  z-index: 60;
+  width: 230px;
+  padding: 8px;
+  border-radius: 14px;
+  background: rgba(18, 15, 10, 0.96);
+  border: 1px solid rgba(246, 221, 160, 0.16);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(16px);
+}
+
+.acc-menu-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 8px 12px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+.acc-menu-head img {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.acc-menu-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.82);
+  text-align: left;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.acc-menu-item:hover {
+  background: rgba(246, 221, 160, 0.09);
+  color: #f6dda0;
+}
+.acc-menu-item.danger:hover {
+  background: rgba(239, 68, 68, 0.1);
+  color: #fca5a5;
+}
