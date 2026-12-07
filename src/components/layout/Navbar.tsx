@@ -3,7 +3,9 @@ import { Link, useLocation } from 'react-router-dom';
 import { Search, Home, Clapperboard, Radio, Heart, Users, Download } from 'lucide-react';
 import logoImage from '@/assets/logo.png';
 import PWAInstallButton from '@/components/pwa/PWAInstallButton';
+import AccountMenu from '@/components/account/account-menu';
 import '@/styles/download.css';
+import '@/styles/account-menu.css';
 
 /** Vrai dans l'APK / l'EXE natifs : la pastille "Application" n'y a pas de sens. */
 function isNativeShell() {
@@ -87,6 +89,7 @@ export default function Navbar() {
             <Link to="/search" className="glass-icon !h-10 !w-10" aria-label="Rechercher">
               <Search className="h-[18px] w-[18px]" strokeWidth={1.75} />
             </Link>
+            <AccountMenu />
           </div>
         </div>
       </nav>

@@ -17,6 +17,7 @@ import Download from "./pages/Download";
 import NotFound from "./pages/NotFound";
 import AppPromo from "./components/pwa/AppPromo";
 import TitleScans from "./components/ui/title-scans";
+import GuestGate from "./components/account/guest-gate";
 
 const queryClient = new QueryClient();
 
@@ -59,9 +60,19 @@ const App = () => {
             <Route path="/series" element={<SeriesDetail />} />
             <Route path="/live" element={<LiveTV />} />
             <Route path="/favorites" element={<Favorites />} />
-            <Route path="/watch-party" element={<WatchParty />} />
-            <Route path="/watch-party/:code" element={<WatchParty />} />
-            <Route path="/download" element={<Download />} />
+            {/* Watch Party et Téléchargements : réservés aux comptes (mode invité bloqué). */}
+            <Route
+              path="/watch-party"
+              element={<GuestGate feature="La Watch Party"><WatchParty /></GuestGate>}
+            />
+            <Route
+              path="/watch-party/:code"
+              element={<GuestGate feature="La Watch Party"><WatchParty /></GuestGate>}
+            />
+            <Route
+              path="/download"
+              element={<GuestGate feature="Les téléchargements"><Download /></GuestGate>}
+            />
             <Route path="*" element={<NotFound />} />
           </Routes>
         </BrowserRouter>
