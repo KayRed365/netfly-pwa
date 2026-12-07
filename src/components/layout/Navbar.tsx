@@ -4,18 +4,14 @@ import { Search, Home, Clapperboard, Radio, Heart, Users, Download } from 'lucid
 import logoImage from '@/assets/logo.png';
 import PWAInstallButton from '@/components/pwa/PWAInstallButton';
 import AccountMenu from '@/components/account/account-menu';
+import { isNativeShell } from '@/lib/native-shell';
 import '@/styles/download.css';
 import '@/styles/account-menu.css';
-
-/** Vrai dans l'APK / l'EXE natifs : la pastille "Application" n'y a pas de sens. */
-function isNativeShell() {
-  const ua = navigator.userAgent || '';
-  return /NetflyApp|Capacitor|Tauri/i.test(ua) || document.referrer.startsWith('android-app://');
-}
 
 export default function Navbar() {
   const location = useLocation();
   const [scrolled, setScrolled] = useState(false);
+  // Calculé une seule fois au montage : ne change pas pendant la session.
   const native = isNativeShell();
 
   useEffect(() => {
@@ -75,6 +71,7 @@ export default function Navbar() {
 
           <div className="flex shrink-0 items-center gap-2">
             <PWAInstallButton />
+            {/* Pastille "Application" cachée dans le shell natif : on y est déjà. */}
             {!native && (
               <Link
                 to="/download"
