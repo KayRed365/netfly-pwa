@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Plus, Lock, Baby, Pencil, Trash2, ArrowLeft, Loader2 } from 'lucide-react';
+import { Plus, Lock, Baby, Pencil, Trash2, ArrowLeft, Loader2, ImageIcon } from 'lucide-react';
 import { useAccount } from '@/hooks/use-account';
 import { useProfile, setActiveProfile, refreshLocks } from '@/hooks/use-profile';
 import { listProfiles, saveProfile, deleteProfile, unlockProfile, profileError, type Profile, type AgeRating } from '@/lib/profiles';
 import { avatarUrlOf } from '@/lib/pfp-catalog';
+import type { AccountAvatar } from '@/lib/account';
 import PinPad from './pin-pad';
+import PfpPicker from './pfp-picker';
 import '@/styles/profiles.css';
 
 const AGES: AgeRating[] = [7, 10, 12, 13, 16, 18];
 type View = { k: 'pick' } | { k: 'pin'; profile: Profile } | { k: 'edit'; profile: Profile | null } | { k: 'parentPin'; then: 'save' | 'delete'; profile: Profile | null; draft?: Draft };
-interface Draft { name: string; isKid: boolean; maxAge: AgeRating; pin: string; clearPin: boolean }
+interface Draft { name: string; isKid: boolean; maxAge: AgeRating; pin: string; clearPin: boolean; avatar: AccountAvatar | null }
 
 export default function ProfileGate() {
   const { user, isGuest, loading: accLoading } = useAccount();
@@ -21,19 +23,20 @@ export default function ProfileGate() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [loading, setLoading] = useState(true);
-  const [draft, setDraft] = useState<Draft>({ name: '', isKid: false, maxAge: 18, pin: '', clearPin: false });
+  const [pfpOpen, setPfpOpen] = useState(false);
+  const [draft, setDraft] = useState<Draft>({ name: '', isKid: false, maxAge: 18, pin: '', clearPin: false, avatar: null });
   const reload = useCallback(async () => { const r = await listProfiles(); if (r.ok) { setProfiles(r.data.profiles); setHasParentPin(r.data.hasParentPin); } setLoading(false); }, []);
   useEffect(() => { if (needsPick) { setLoading(true); reload(); } }, [needsPick, reload]);
   if (accLoading || isGuest || !needsPick) return null;
 
   const pick = async (p: Profile) => { if (p.has_pin) { setErr(''); setView({ k: 'pin', profile: p }); return; } setActiveProfile(p); refreshLocks(); };
   const submitPin = async (pin: string) => { if (view.k !== 'pin') return; setBusy(true); setErr(''); const r = await unlockProfile(view.profile.id, pin); setBusy(false); if (r.ok) { setActiveProfile(r.data); refreshLocks(); } else setErr(profileError(r.error)); };
-  const openEdit = (p: Profile | null) => { setErr(''); setDraft({ name: p?.name || '', isKid: p?.is_kid || false, maxAge: (p?.max_age as AgeRating) || 18, pin: '', clearPin: false }); setView({ k: 'edit', profile: p }); };
+  const openEdit = (p: Profile | null) => { setErr(''); setDraft({ name: p?.name || '', isKid: p?.is_kid || false, maxAge: (p?.max_age as AgeRating) || 18, pin: '', clearPin: false, avatar: p?.avatar || null }); setView({ k: 'edit', profile: p }); };
   const doSave = async (parentPin?: string) => {
     if (view.k !== 'edit' && view.k !== 'parentPin') return;
     const prof = view.profile; const d = view.k === 'parentPin' && view.draft ? view.draft : draft;
     setBusy(true); setErr('');
-    const r = await saveProfile({ id: prof?.id ?? null, name: d.name.trim(), isKid: d.isKid, maxAge: d.isKid ? (Math.min(d.maxAge, 12) as AgeRating) : d.maxAge, pin: d.pin || undefined, clearPin: d.clearPin, ...(prof?.avatar ? { avatar: prof.avatar } : {}) }, parentPin);
+    const r = await saveProfile({ id: prof?.id ?? null, name: d.name.trim(), isKid: d.isKid, maxAge: d.isKid ? (Math.min(d.maxAge, 12) as AgeRating) : d.maxAge, pin: d.pin || undefined, clearPin: d.clearPin, ...(d.avatar ? { avatar: d.avatar } : {}) }, parentPin);
     setBusy(false);
     if (r.ok) { await reload(); setView({ k: 'pick' }); }
     else if (r.error === 'pin_parent_invalide' && !parentPin) setView({ k: 'parentPin', then: 'save', profile: prof, draft: d });
@@ -49,7 +52,11 @@ export default function ProfileGate() {
     return <div className="pf-overlay"><div className="pf-shell">
       <p className="pf-title">{editing ? 'Modifier le profil' : 'Nouveau profil'}</p>
       <p className="pf-sub">{hasParentPin ? "Le PIN parent sera demandé à l'enregistrement." : 'Astuce : définis un PIN parent dans Paramètres.'}</p>
-      <img src={avatarUrlOf(editing?.avatar)} alt="" className="mx-auto mb-4 h-16 w-16 rounded-2xl object-cover" />
+      <button type="button" className="pf-avatar-edit" onClick={() => setPfpOpen(true)} aria-label="Changer la photo">
+        <img src={avatarUrlOf(draft.avatar)} alt="" />
+        <span className="pf-avatar-edit-badge"><ImageIcon className="h-3.5 w-3.5" /></span>
+      </button>
+      <button type="button" className="pf-change-photo" onClick={() => setPfpOpen(true)}>Changer la photo</button>
       <div className="pf-form">
         <div className="pf-field"><label className="pf-label" htmlFor="pf-name">Nom du profil</label><input id="pf-name" className="pf-input" value={draft.name} maxLength={20} placeholder="Papa, Maman, Enfants…" onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></div>
         <div className="pf-row"><div className="pf-row-text"><p>Mode Enfant</p><span>Filtre le catalogue et limite l'âge à 12 ans maximum</span></div><button type="button" className={`pf-switch ${draft.isKid ? 'on' : ''}`} aria-pressed={draft.isKid} aria-label="Mode Enfant" onClick={() => setDraft({ ...draft, isKid: !draft.isKid, maxAge: !draft.isKid ? 12 : 18 })} /></div>
@@ -58,6 +65,7 @@ export default function ProfileGate() {
         <p className="pin-err">{err}</p>
       </div>
       <div className="pf-actions"><button type="button" className="pf-btn" onClick={() => setView({ k: 'pick' })} disabled={busy}><ArrowLeft className="h-4 w-4" />Retour</button>{editing && profiles.length > 1 && <button type="button" className="pf-btn danger" onClick={() => doDelete(editing)} disabled={busy}><Trash2 className="h-4 w-4" />Supprimer</button>}<button type="button" className="pf-btn primary" onClick={() => doSave()} disabled={busy || draft.name.trim().length < 1}>{busy && <Loader2 className="h-4 w-4 animate-spin" />}Enregistrer</button></div>
+      <PfpPicker open={pfpOpen} onOpenChange={setPfpOpen} currentId={draft.avatar?.id} onPick={(a) => { setDraft((d) => ({ ...d, avatar: a })); }} />
     </div></div>;
   }
 
