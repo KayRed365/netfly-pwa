@@ -10,9 +10,13 @@
  * BFF : les appels partent vers notre propre domaine, `/api/v2/...`. Le serveur
  * (`server.mjs`) ajoute l'en-tête X-API-Key avant de relayer vers l'upstream.
  * Aucune clé n'est exposée au navigateur.
+ *
+ * Profil Enfant : trending, charts et recherche passent par filterForKids, qui
+ * retire les titres au-dessus de l'âge maximal du profil actif.
  */
 
 import { fixObjectEncoding } from './encoding';
+import { filterForKids } from './kids-filter';
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '');
 
@@ -169,27 +173,40 @@ const TTL = {
   sources: 5 * 60 * 1000,
 };
 
+const certsOf = async (id: string) => (await getTitle(id)).certifications;
+
+async function kidSafe<R extends { items: TitleCard[]; count: number }>(r: R): Promise<R> {
+  const items = await filterForKids(r.items || [], certsOf);
+  return items === r.items ? r : { ...r, items, count: items.length };
+}
+
 /** Classement « du moment » IMDb : popularité réelle, mise à jour quotidienne. */
 export async function getTrending(kind: 'movie' | 'series', limit = 24) {
-  return get<{ kind: string; count: number; items: TitleCard[] }>(
-    `/v2/trending?kind=${kind}&limit=${limit}`,
-    TTL.trending
+  return kidSafe(
+    await get<{ kind: string; count: number; items: TitleCard[] }>(
+      `/v2/trending?kind=${kind}&limit=${limit}`,
+      TTL.trending
+    )
   );
 }
 
 /** Classement nommé (Explorateur) : populaires ou mieux notés. */
 export async function getChart(name: ChartName, limit = 40) {
-  return get<{ name: string; count: number; items: TitleCard[] }>(
-    `/v2/charts?name=${name}&limit=${limit}`,
-    TTL.charts
+  return kidSafe(
+    await get<{ name: string; count: number; items: TitleCard[] }>(
+      `/v2/charts?name=${name}&limit=${limit}`,
+      TTL.charts
+    )
   );
 }
 
 export async function searchTitles(query: string, kind?: 'movie' | 'series') {
   const suffix = kind ? `&kind=${kind}` : '';
-  return get<{ query: string; count: number; items: TitleCard[] }>(
-    `/v2/search?q=${encodeURIComponent(query)}${suffix}`,
-    TTL.search
+  return kidSafe(
+    await get<{ query: string; count: number; items: TitleCard[] }>(
+      `/v2/search?q=${encodeURIComponent(query)}${suffix}`,
+      TTL.search
+    )
   );
 }
 
