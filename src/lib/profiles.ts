@@ -210,22 +210,36 @@ export function settingsOf(p: Profile | null): Required<ProfileSettings> {
 /* Filtrage par age (mode Enfant)                                      */
 /* ------------------------------------------------------------------ */
 
-/**
- * Convertit une classification (FR, US, TV) en age minimal.
- * Inconnu = 18, pour qu'un profil Enfant ne voie jamais un titre non classe.
- */
+/** Mapping large des classifications IMDb (pays:valeur) vers age. */
+const CERT_LABELS: Record<string, number> = {
+  G: 0, U: 0, TP: 0, ALL: 0, AL: 0, A: 0, L: 0, T: 0, TE: 0, AA: 0,
+  PG: 10, M: 12, MA: 15, 'M/12': 12,
+  'PG-13': 13, 'TV-Y': 0, 'TV-G': 0, 'TV-Y7': 7, 'TV-Y7-FV': 7, 'TV-PG': 10, 'TV-14': 14,
+  R: 17, 'TV-MA': 18, 'NC-17': 18, X: 18, XXX: 18,
+  '12A': 12, '15A': 15, '16+': 16, '18+': 18,
+};
+
 export function ageOf(rating?: string | number | null): number {
   if (rating === null || rating === undefined || rating === '') return 18;
   if (typeof rating === 'number') return rating;
-  const r = String(rating).toUpperCase().replace(/\s+/g, '');
-  const map: Record<string, number> = {
-    G: 0, U: 0, TP: 0, 'TV-Y': 0, 'TV-G': 0, ALL: 0,
-    'TV-Y7': 7, 'TV-Y7-FV': 7, PG: 10, 'TV-PG': 10,
-    'PG-13': 13, 'TV-14': 14, R: 17, 'TV-MA': 18, 'NC-17': 18,
-  };
-  if (r in map) return map[r];
-  const n = parseInt(r.replace(/[^0-9]/g, ''), 10);
+  const r = String(rating).toUpperCase().trim();
+  const val = r.includes(':') ? r.split(':').pop() || r : r;
+  const clean = val.replace(/\s+/g, '').replace(/^TV-/, 'TV-');
+  if (clean in CERT_LABELS) return CERT_LABELS[clean];
+  const n = parseInt(clean.replace(/[^0-9]/g, ''), 10);
   return Number.isFinite(n) ? n : 18;
+}
+
+/**
+ * Certifications IMDb : ["AR:13","AU:M","AT:12"]. On ignore les valeurs non
+ * parsables et on garde l'age minimal credible. Inconnu complet = 18.
+ */
+export function ageFromCertifications(certs?: string[] | null): number {
+  if (!certs?.length) return 18;
+  const ages = certs
+    .map((c) => ageOf(c))
+    .filter((n) => Number.isFinite(n) && n >= 0 && n <= 21);
+  return ages.length ? Math.min(...ages) : 18;
 }
 
 export function allowedFor(p: Profile | null, rating?: string | number | null): boolean {
