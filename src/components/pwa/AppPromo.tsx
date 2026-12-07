@@ -1,12 +1,16 @@
 import { useEffect, useState } from 'react';
 import { Languages, Library, Maximize2, MonitorDown, Smartphone, Sparkles, X } from 'lucide-react';
 import { isInstalledApp } from '@/lib/pwa';
+import { isNativeShell } from '@/lib/native-shell';
 import '@/styles/player-bridge.css';
 
 /**
  * Popup affichée à chaque chargement de la PWA (tant que l'utilisateur n'a pas
  * coché « Ne plus afficher »). Présente les applications Netfly (Android / Windows).
- * Jamais affichée dans l'app native.
+ * Jamais affichée dans l'app native : on y est déjà, proposer de la télécharger
+ * n'a aucun sens. La détection vit dans @/lib/native-shell (plusieurs indices,
+ * dont le protocole tauri:// et l'hôte tauri.localhost, parce que le user-agent
+ * d'une WebView Tauri sous Windows ne contient aucun marqueur).
  *
  * data-no-immersive : un clic dans la popup ne déclenche PAS le plein écran
  * automatique de l'app installée (c'est ce qui la faisait disparaître).
@@ -14,11 +18,6 @@ import '@/styles/player-bridge.css';
 const KEY = 'nf_app_promo_off';
 const APK_URL = (import.meta.env.VITE_APK_URL as string | undefined) || '';
 const EXE_URL = (import.meta.env.VITE_EXE_URL as string | undefined) || '';
-
-function isNativeShell() {
-  const ua = navigator.userAgent;
-  return /NetflyApp/i.test(ua) || document.referrer.startsWith('android-app://') || !!(window as unknown as { __TAURI__?: unknown }).__TAURI__;
-}
 
 const PERKS = [
   { icon: Sparkles, title: "Jusqu'à la 4K", text: 'Une image nette et lumineuse, en Full HD comme en Ultra HD.' },
