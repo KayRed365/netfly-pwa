@@ -58,18 +58,24 @@ textarea.wp-input {
 .wp-field.readonly.empty { color: rgba(240, 210, 143, 0.28); cursor: default; }
 
 /* ---------- 2. Sur-couches cliquables ----------
-   Le lecteur (iframe) et son calque de contrôle montent haut dans la pile. Le
-   menu de durée, ancré dans l'en-tête (z-index 2), passait dessous : ses
-   boutons ne recevaient plus le clic et paraissaient grisés. */
+   Le menu de durée est rendu en PORTAIL (document.body, position fixe) par
+   RoomTimer : il ne dépend plus de la pile de l'en-tête ni de l'iframe du
+   lecteur. NE PAS lui imposer `position: relative` : cela le faisait entrer
+   dans le flux de l'en-tête (la barre sautait) et le recouvrait par le
+   lecteur (clics fantômes). */
 .wp-room-head { z-index: 40 !important; }
 .wp-timer-wrap { z-index: 41; }
 .wp-timer,
-.wp-timer-menu,
 .wp-timer-opt {
   pointer-events: auto;
   position: relative;
 }
-.wp-timer-menu { z-index: 9050 !important; }
+.wp-timer-menu.wp-timer-portal {
+  position: fixed !important;
+  z-index: 2147483000 !important;
+  pointer-events: auto;
+  margin: 0;
+}
 .wp-members, .wp-sources { z-index: 9040 !important; }
 
 /* L'état « occupé » ne doit jamais ressembler à un bouton mort. */
