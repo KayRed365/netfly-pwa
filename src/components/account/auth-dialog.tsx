@@ -1,7 +1,15 @@
 import { useState } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Loader2, ShieldCheck, Copy, Check } from 'lucide-react';
-import { signup, login, verifyTotp, confirmTotp, humanError, type AuthResult } from '@/lib/account';
+import {
+  signup,
+  login,
+  verifyTotp,
+  confirmTotp,
+  humanError,
+  type AuthResult,
+  type AccountUser,
+} from '@/lib/account';
 import { setAccount } from '@/hooks/use-account';
 import '@/styles/account.css';
 
@@ -21,7 +29,6 @@ export default function AuthDialog({ open, onOpenChange }: Props) {
   const [error, setError] = useState('');
   const [secret, setSecret] = useState('');
   const [otpauth, setOtpauth] = useState('');
-  const [pendingUser, setPendingUser] = useState<AuthResult extends infer R ? never : never>(null as never);
   const [copied, setCopied] = useState(false);
 
   function reset() {
@@ -32,8 +39,8 @@ export default function AuthDialog({ open, onOpenChange }: Props) {
     setCopied(false);
   }
 
-  function closeVerified(user: { username: string; avatar: Record<string, unknown> }) {
-    setAccount(user as never);
+  function closeVerified(user: AccountUser) {
+    setAccount(user);
     onOpenChange(false);
     setMode('login');
     setSecret('');
@@ -47,11 +54,10 @@ export default function AuthDialog({ open, onOpenChange }: Props) {
       if (res.enrolmentPending || res.totpSecret) {
         setSecret(res.totpSecret || '');
         setOtpauth(res.otpauth || '');
-        setPendingUser(res.user as never);
         setMode('enrol');
         return;
       }
-      closeVerified(res.user as never);
+      closeVerified(res.user);
       return;
     }
     if ('totpRequired' in res) {
@@ -78,7 +84,7 @@ export default function AuthDialog({ open, onOpenChange }: Props) {
     const res = await confirmTotp(code);
     setBusy(false);
     if (res.ok) {
-      closeVerified(res.user as never);
+      closeVerified(res.user);
       return;
     }
     setError('error' in res ? humanError(res.error) : humanError('code_invalide'));
@@ -92,8 +98,7 @@ export default function AuthDialog({ open, onOpenChange }: Props) {
     <Dialog
       open={open}
       onOpenChange={(v) => {
-        // On ne ferme pas l'enrolement avant validation du premier code : sinon
-        // le compte existerait sans que l'utilisateur ait confirmé le QR.
+        // Impossible de contourner le premier code en fermant la modale.
         if (!v && mode === 'enrol') return;
         onOpenChange(v);
         if (!v) {
@@ -165,27 +170,9 @@ export default function AuthDialog({ open, onOpenChange }: Props) {
             {mode !== 'totp' && (
               <>
                 <label className="acc-label" htmlFor="acc-user">Pseudo</label>
-                <input
-                  id="acc-user"
-                  className="acc-input"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  autoComplete="username"
-                  placeholder="ton_pseudo"
-                  maxLength={24}
-                  required
-                />
+                <input id="acc-user" className="acc-input" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" placeholder="ton_pseudo" maxLength={24} required />
                 <label className="acc-label" htmlFor="acc-pass">Mot de passe</label>
-                <input
-                  id="acc-pass"
-                  className="acc-input"
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                  placeholder="8 caractères minimum"
-                  required
-                />
+                <input id="acc-pass" className="acc-input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} placeholder="8 caractères minimum" required />
               </>
             )}
 
@@ -194,36 +181,17 @@ export default function AuthDialog({ open, onOpenChange }: Props) {
                 <p className="mb-3 text-center text-sm text-white/65">
                   Nouvel appareil détecté. Saisis le code à 6 chiffres de ton application d'authentification.
                 </p>
-                <input
-                  className="acc-input acc-code"
-                  value={code}
-                  onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  placeholder="000000"
-                  maxLength={6}
-                  required
-                  autoFocus
-                />
+                <input className="acc-input acc-code" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" placeholder="000000" maxLength={6} required autoFocus />
               </>
             )}
 
             {error && <p className="acc-error">{error}</p>}
-
             <button type="submit" className="glass-button-primary mt-4 w-full justify-center" disabled={busy}>
               {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               {mode === 'signup' ? 'Créer mon compte' : mode === 'totp' ? 'Vérifier' : 'Se connecter'}
             </button>
-
             {mode !== 'totp' && (
-              <button
-                type="button"
-                className="acc-switch"
-                onClick={() => {
-                  setMode(mode === 'signup' ? 'login' : 'signup');
-                  setError('');
-                }}
-              >
+              <button type="button" className="acc-switch" onClick={() => { setMode(mode === 'signup' ? 'login' : 'signup'); setError(''); }}>
                 {mode === 'signup' ? "J'ai déjà un compte" : 'Pas encore de compte ? En créer un'}
               </button>
             )}
