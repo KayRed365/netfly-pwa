@@ -21,6 +21,7 @@ import TitleScans from "./components/ui/title-scans";
 import GuestGate from "./components/account/guest-gate";
 import ProfileGate from "./components/account/profile-gate";
 import TitleParentalGuard from "./components/account/title-parental-guard";
+import KidsAmbiance from "./components/account/kids-ambiance";
 
 const queryClient = new QueryClient();
 
@@ -37,6 +38,8 @@ const App = () => {
         <Sonner />
         <AppPromo />
         <BrowserRouter>
+          {/* Active l'ambiance pastel quand le profil courant est Enfant. */}
+          <KidsAmbiance />
           {/* Le selecteur s'affiche au-dessus de toute route apres connexion. */}
           <ProfileGate />
           <Routes>

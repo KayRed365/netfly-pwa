@@ -55,6 +55,48 @@
 }
 .pf-ava img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
+/* Avatar editable dans le formulaire de profil */
+.pf-avatar-edit {
+  position: relative;
+  display: block;
+  width: 84px;
+  height: 84px;
+  margin: 18px auto 8px;
+  padding: 0;
+  border: 2px solid rgba(201, 153, 63, 0.5);
+  border-radius: 20px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.05);
+  cursor: pointer;
+  transition: border-color 0.18s ease, transform 0.18s ease;
+}
+.pf-avatar-edit:hover { border-color: #f6dda0; transform: translateY(-2px); }
+.pf-avatar-edit img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pf-avatar-edit-badge {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  color: #1a1306;
+  background: linear-gradient(135deg, #f6dda0, #c9993f);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+.pf-change-photo {
+  display: inline-block;
+  margin: 0 auto;
+  background: none;
+  border: 0;
+  color: rgba(246, 221, 160, 0.85);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pf-change-photo:hover { color: #f6dda0; text-decoration: underline; }
+
 .pf-badge {
   position: absolute;
   right: 6px;
@@ -141,7 +183,7 @@
 
 /* ----- Formulaire de profil ----- */
 
-.pf-form { display: grid; gap: 16px; text-align: left; max-width: 440px; margin: 26px auto 0; }
+.pf-form { display: grid; gap: 16px; text-align: left; max-width: 440px; margin: 20px auto 0; }
 .pf-field { display: grid; gap: 6px; }
 .pf-label { font-size: 12px; font-weight: 600; color: rgba(255, 255, 255, 0.62); }
 

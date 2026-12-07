@@ -17,6 +17,13 @@ const FILMS = ['army of the dead','bird box','bright','damsel','don\'t look up',
 const LABELS: Record<string,string> = { films:'Films', series:'Séries', animes:'Animes', autres:'Autres' };
 function category(show:string){const s=show.toLowerCase();if(ANIME.some(x=>s.includes(x)))return'animes';if(FILMS.some(x=>s.includes(x)))return'films';if(/blackpink|ariana|stand-up|comedy special/.test(s))return'autres';return'series';}
 
+/**
+ * Shows adaptes aux enfants : dessins animes et animations tout public. Le mode
+ * Enfant ne propose QUE des icones de ces univers (pas de personnages matures).
+ */
+const KID_SHOWS = ['arcane','she-ra','dragon prince','klaus','nimona','sea beast','pinocchio','pokémon','pokemon','my little pony','trolls','gabby','cocomelon',' bluey','spirit','over the moon','the willoughbys','wish dragon','back to the outback','vivo','karma\'s world','ada twist','ridley jones','kid cosmos','sonic','mighty','super monsters','word party','true and the rainbow','chico bon bon','captain underpants','boss baby','jurassic world camp','kung fu panda','madagascar','croods','dreamworks','gracie','ultraman','deepa','dogs in space','transformers','ninjago','lego'];
+export function isKidShow(show:string){const s=show.toLowerCase();return KID_SHOWS.some(x=>s.includes(x.trim()));}
+
 interface HayafinItem { uuid:string; name:string; show:string; key?:string }
 async function loadItems(): Promise<HayafinItem[]> {
   try { const c=JSON.parse(localStorage.getItem(LS_KEY)||'null') as {t:number;d:HayafinItem[]}|null; if(c&&Date.now()-c.t<LS_TTL&&c.d?.length)return c.d; } catch {}
@@ -25,5 +32,10 @@ async function loadItems(): Promise<HayafinItem[]> {
 }
 export async function loadCatalogPfps():Promise<Pfp[]>{return(await loadItems()).map(i=>({id:i.uuid,kind:'catalog',name:i.name,show:i.show,url:pfpUrl(i.uuid)}));}
 export const loadNetflixPfps=loadCatalogPfps;
-export function buildCategories(items:Pfp[],_seed?:string):PfpCategory[]{const m=new Map<string,Map<string,Pfp[]>>();for(const p of items){const c=category(p.show);if(!m.has(c))m.set(c,new Map());const g=m.get(c)!;if(!g.has(p.show))g.set(p.show,[]);g.get(p.show)!.push(p);}return['films','series','animes','autres'].filter(c=>m.has(c)).map(c=>({id:c,label:LABELS[c],groups:[...m.get(c)!.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([show,list])=>({show,items:list}))}));}
+export function buildCategories(items:Pfp[],opts?:{kidsOnly?:boolean}):PfpCategory[]{
+  const src = opts?.kidsOnly ? items.filter(p=>isKidShow(p.show)) : items;
+  const m=new Map<string,Map<string,Pfp[]>>();
+  for(const p of src){const c=category(p.show);if(!m.has(c))m.set(c,new Map());const g=m.get(c)!;if(!g.has(p.show))g.set(p.show,[]);g.get(p.show)!.push(p);}
+  return['films','series','animes','autres'].filter(c=>m.has(c)).map(c=>({id:c,label:LABELS[c],groups:[...m.get(c)!.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([show,list])=>({show,items:list}))}));
+}
 export function avatarUrlOf(avatar:{kind?:string;id?:string;url?:string}|null|undefined,_seed?:string):string{if(!avatar)return NEUTRAL_PFP;if(avatar.id&&/^[0-9a-f-]{36}$/i.test(avatar.id))return cachedPfpUrl(avatar.id)||pfpUrl(avatar.id);if(typeof avatar.url==='string'&&avatar.url.startsWith(PFP_BASE))return avatar.url;return NEUTRAL_PFP;}

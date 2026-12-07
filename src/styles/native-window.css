@@ -1,0 +1,33 @@
+/* Controles de la fenetre native sans bordure (EXE Windows). */
+.nwc {
+  position: fixed;
+  top: 8px;
+  right: 10px;
+  z-index: 9999;
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(10, 10, 10, 0.55);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+.nwc-btn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 24px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.75);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.nwc-btn:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+.nwc-btn.close:hover { background: #e5231f; color: #fff; }
+
+/* Laisser la place aux controles : on decale le contenu droit de la navbar. */
+[data-native-frameless] .nav-inner { padding-right: calc(var(--page-x) + 110px); }
+[data-native-frameless] .nav-top { cursor: default; }
