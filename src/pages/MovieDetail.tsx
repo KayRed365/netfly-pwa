@@ -25,6 +25,7 @@ import {
   getMovieDetails,
   toggleFavorite,
   isFavorite,
+  getContinueWatching,
   saveProgress,
   type MovieDetails,
 } from '@/lib/api';
@@ -41,9 +42,7 @@ function getYoutubeEmbedUrl(url: string) {
     const videoId = url.split('be/')[1]?.split('?')[0];
     return `https://www.youtube.com/embed/${videoId}`;
   }
-  if (url.includes('youtube.com/embed/')) {
-    return url;
-  }
+  if (url.includes('youtube.com/embed/')) return url;
   return url;
 }
 
@@ -52,7 +51,6 @@ type TabType = 'overview' | 'cast' | 'videos';
 export default function MovieDetail() {
   const [searchParams] = useSearchParams();
   const movieUrl = searchParams.get('url') || '';
-
   const [movie, setMovie] = useState<MovieDetails | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isFav, setIsFav] = useState(false);
@@ -71,376 +69,65 @@ export default function MovieDetail() {
         const data = await getMovieDetails(movieUrl);
         setMovie(data);
         setIsFav(isFavorite(movieUrl));
-
-        const continueWatching = JSON.parse(localStorage.getItem('continueWatching') || '[]');
-        const existing = continueWatching.find((i: any) => i.url === movieUrl);
-
-        if (!existing) {
-          saveProgress({
-            type: 'movie',
-            url: movieUrl,
-            title: data.title,
-            cover: data.cover,
-            progress: 0,
-          });
-        }
-      } catch {
-        // ignore
-      } finally {
-        setIsLoading(false);
-      }
+        const existing = getContinueWatching().find((i) => i.url === movieUrl);
+        if (!existing) saveProgress({ type: 'movie', url: movieUrl, title: data.title, cover: data.cover, progress: 0 });
+      } catch { /* ignore */ } finally { setIsLoading(false); }
     }
-
     fetchMovie();
   }, [movieUrl]);
 
   const handleFavorite = () => {
     if (!movie) return;
-    const newState = toggleFavorite({
-      type: 'movie',
-      url: movieUrl,
-      title: movie.title,
-      cover: movie.cover,
-    });
-    setIsFav(newState);
-  };
-
-  const handleShare = async () => {
-    const shareData = {
-      title: movie?.title,
-      text: `🎬 Je regarde ${movie?.title} sur Netfly, la plateforme de streaming premium. Rejoins-moi !`,
-      url: window.location.href,
-    };
-
-    if (navigator.share && navigator.canShare?.(shareData)) {
-      try {
-        await navigator.share(shareData);
-      } catch (err) {
-        if ((err as Error).name !== 'AbortError') {
-          copyToClipboard();
-        }
-      }
-    } else {
-      copyToClipboard();
-    }
+    setIsFav(toggleFavorite({ type: 'movie', url: movieUrl, title: movie.title, cover: movie.cover }));
   };
 
   const copyToClipboard = async () => {
-    try {
-      await navigator.clipboard.writeText(window.location.href);
-    } catch {
-      const textArea = document.createElement('textarea');
-      textArea.value = window.location.href;
-      textArea.style.position = 'fixed';
-      textArea.style.opacity = '0';
-      document.body.appendChild(textArea);
-      textArea.select();
-      document.execCommand('copy');
-      document.body.removeChild(textArea);
+    try { await navigator.clipboard.writeText(window.location.href); }
+    catch {
+      const t = document.createElement('textarea'); t.value = window.location.href; t.style.position = 'fixed'; t.style.opacity = '0';
+      document.body.appendChild(t); t.select(); document.execCommand('copy'); document.body.removeChild(t);
     }
-    const toast = document.createElement('div');
-    toast.className = 'fixed bottom-4 left-1/2 -translate-x-1/2 glass-button z-[9999] animate-fade-in-up';
-    toast.textContent = '\u2713 Lien copi\u00E9 !';
-    document.body.appendChild(toast);
-    setTimeout(() => toast.remove(), 2000);
+    const toast = document.createElement('div'); toast.className = 'fixed bottom-4 left-1/2 -translate-x-1/2 glass-button z-[9999] animate-fade-in-up'; toast.textContent = '✓ Lien copié !';
+    document.body.appendChild(toast); setTimeout(() => toast.remove(), 2000);
   };
 
-  const handleWatchPartyCreated = (room: WatchRoom) => {
-    setShowWatchPartyModal(false);
-    setActiveWatchRoom(room);
+  const handleShare = async () => {
+    const shareData = { title: movie?.title, text: `🎬 Je regarde ${movie?.title} sur Netfly. Rejoins-moi !`, url: window.location.href };
+    if (navigator.share && navigator.canShare?.(shareData)) { try { await navigator.share(shareData); } catch (e) { if ((e as Error).name !== 'AbortError') copyToClipboard(); } }
+    else copyToClipboard();
   };
 
-  if (activeWatchRoom && movie) {
-    const filteredStreaming = filterPremiumPlayers(movie.streaming || []);
-    return (
-      <WatchPartyPlayer
-        room={activeWatchRoom}
-        streamUrl={activeWatchRoom.media_url}
-        onClose={() => setActiveWatchRoom(null)}
-        streamingOptions={filteredStreaming}
-      />
-    );
-  }
+  if (activeWatchRoom && movie) return <WatchPartyPlayer room={activeWatchRoom} streamUrl={activeWatchRoom.media_url} onClose={() => setActiveWatchRoom(null)} streamingOptions={filterPremiumPlayers(movie.streaming || [])} />;
+  if (isLoading) return <div className="min-h-screen bg-background"><Navbar /><div className="relative min-h-screen"><Skeleton className="absolute inset-0" /><div className="hero-gradient" /></div></div>;
+  if (!movie) return <div className="min-h-screen bg-background"><Navbar /><div className="container mx-auto px-4 pt-32 text-center"><p className="text-lg text-muted-foreground">Film non trouvé</p><Link to="/" className="glass-button mt-4 inline-flex">Retour à l'accueil</Link></div></div>;
 
-  if (isLoading) {
-    return (
-      <div className="min-h-screen bg-background">
-        <Navbar />
-        <div className="relative min-h-screen">
-          <Skeleton className="absolute inset-0" />
-          <div className="hero-gradient" />
-          <div className="container mx-auto px-4 pt-32 pb-16 md:px-8">
-            <Skeleton className="mb-4 h-8 w-48" />
-            <Skeleton className="mb-4 h-16 w-96" />
-            <Skeleton className="mb-8 h-32 w-full max-w-xl" />
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (!movie) {
-    return (
-      <div className="min-h-screen bg-background">
-        <Navbar />
-        <div className="container mx-auto px-4 pt-32 text-center">
-          <p className="text-lg text-muted-foreground">Film non trouv&eacute;</p>
-          <Link to="/" className="glass-button mt-4 inline-flex">
-            Retour &agrave; l'accueil
-          </Link>
-        </div>
-      </div>
-    );
-  }
-
-  const tabs = [
-    { id: 'overview', label: "Vue d'ensemble" },
-    { id: 'cast', label: 'Casting' },
-    { id: 'videos', label: 'Vid\u00E9os' },
-  ];
-
+  const tabs = [{ id: 'overview', label: "Vue d'ensemble" }, { id: 'cast', label: 'Casting' }, { id: 'videos', label: 'Vidéos' }];
   const displayedCast = showAllCast ? movie.cast : movie.cast?.slice(0, 8);
 
-  return (
-    <div className="min-h-screen bg-background">
-      <Navbar />
-
-      <div className="relative min-h-[70vh]">
-        <div className="absolute inset-0">
-          {!imageLoaded && <Skeleton className="h-full w-full" />}
-          <img
-            src={movie.cover}
-            alt={movie.title}
-            className={`h-full w-full object-cover transition-opacity duration-700 ${imageLoaded ? 'opacity-100' : 'opacity-0'}`}
-            onLoad={() => setImageLoaded(true)}
-          />
+  return <div className="min-h-screen bg-background"><Navbar />
+    <div className="relative min-h-[70vh]">
+      <div className="absolute inset-0">{!imageLoaded && <Skeleton className="h-full w-full" />}<img src={movie.cover} alt={movie.title} className={`h-full w-full object-cover transition-opacity duration-700 ${imageLoaded ? 'opacity-100' : 'opacity-0'}`} onLoad={() => setImageLoaded(true)} /></div><div className="hero-gradient" />
+      <Link to="/" className="glass-button !rounded-full !p-3 absolute left-4 top-24 z-20 md:left-8"><ArrowLeft className="h-5 w-5" /></Link>
+      <div className="container relative z-10 mx-auto flex min-h-[70vh] flex-col justify-end px-4 pb-8 md:px-8">
+        {movie.details?.quality && <span className="glass-badge mb-4 inline-block w-fit">{movie.details.quality}</span>}
+        <h1 className="mb-4 text-4xl font-bold md:text-6xl">{movie.title}</h1>
+        <div className="mb-4 flex flex-wrap items-center gap-3 text-sm">
+          {normalizeRating(movie.rating) && <span className="glass-button !py-1.5 !px-3 flex items-center gap-1.5"><Star className="h-4 w-4 fill-yellow-400 text-yellow-400" />{normalizeRating(movie.rating)?.toFixed(1)}</span>}
+          {movie.year && <span className="glass-button !py-1.5 !px-3 flex items-center gap-1.5"><Calendar className="h-4 w-4" />{movie.year}</span>}
+          {movie.details?.duration && <span className="glass-button !py-1.5 !px-3 flex items-center gap-1.5"><Clock className="h-4 w-4" />{movie.details.duration}</span>}
+          {movie.details?.language && <span className="glass-button !py-1.5 !px-3 flex items-center gap-1.5"><Globe className="h-4 w-4" />{movie.details.language}</span>}
         </div>
-        <div className="hero-gradient" />
-
-        <Link
-          to="/"
-          className="glass-button !rounded-full !p-3 absolute left-4 top-24 z-20 md:left-8"
-        >
-          <ArrowLeft className="h-5 w-5" />
-        </Link>
-
-        <div className="container relative z-10 mx-auto flex min-h-[70vh] flex-col justify-end px-4 pb-8 md:px-8">
-          {movie.details?.quality && (
-            <span className="glass-badge mb-4 inline-block w-fit animate-fade-in-up">
-              {movie.details.quality}
-            </span>
-          )}
-
-          <h1 className="mb-4 text-4xl font-bold leading-tight md:text-6xl animate-fade-in-up stagger-1">
-            {movie.title}
-          </h1>
-
-          <div className="mb-4 flex flex-wrap items-center gap-3 text-sm animate-fade-in-up stagger-2">
-            {normalizeRating(movie.rating) && (
-              <span className="glass-button !py-1.5 !px-3 flex items-center gap-1.5">
-                <Star className="h-4 w-4 fill-yellow-400 text-yellow-400" />
-                {normalizeRating(movie.rating)?.toFixed(1)}
-              </span>
-            )}
-            {movie.year && (
-              <span className="glass-button !py-1.5 !px-3 flex items-center gap-1.5">
-                <Calendar className="h-4 w-4" />
-                {movie.year}
-              </span>
-            )}
-            {movie.details?.duration && (
-              <span className="glass-button !py-1.5 !px-3 flex items-center gap-1.5">
-                <Clock className="h-4 w-4" />
-                {movie.details.duration}
-              </span>
-            )}
-            {movie.details?.language && (
-              <span className="glass-button !py-1.5 !px-3 flex items-center gap-1.5">
-                <Globe className="h-4 w-4" />
-                {movie.details.language}
-              </span>
-            )}
-          </div>
-
-          {movie.details?.genres && movie.details.genres.length > 0 && (
-            <div className="mb-6 flex flex-wrap gap-2 animate-fade-in-up stagger-3">
-              {movie.details.genres.map((genre) => (
-                <span key={genre} className="glass-button !py-1 !px-3 text-xs">
-                  {genre}
-                </span>
-              ))}
-            </div>
-          )}
-
-          <div className="flex flex-wrap gap-3 animate-fade-in-up stagger-4">
-            <button
-              onClick={() => setIsPlayerOpen(true)}
-              className="glass-button-primary !px-8 !py-4 text-lg"
-            >
-              <Play className="h-5 w-5 fill-current" />
-              Regarder
-            </button>
-            <button
-              onClick={() => setShowWatchPartyModal(true)}
-              className="glass-button !px-6 !py-4"
-              title="Regarder ensemble"
-            >
-              <Users className="h-5 w-5" />
-              <span className="hidden sm:inline">Watch Party</span>
-            </button>
-            <button
-              onClick={handleFavorite}
-              className={`glass-button !p-4 ${isFav ? 'bg-primary text-primary-foreground' : ''}`}
-            >
-              {isFav ? <Check className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
-            </button>
-            <button onClick={handleShare} className="glass-button !p-4">
-              <Share2 className="h-5 w-5" />
-            </button>
-          </div>
-        </div>
+        {movie.details?.genres && <div className="mb-6 flex flex-wrap gap-2">{movie.details.genres.map(g => <span key={g} className="glass-button !py-1 !px-3 text-xs">{g}</span>)}</div>}
+        <div className="flex flex-wrap gap-3"><button onClick={() => setIsPlayerOpen(true)} className="glass-button-primary !px-8 !py-4 text-lg"><Play className="h-5 w-5 fill-current" />Regarder</button><button onClick={() => setShowWatchPartyModal(true)} className="glass-button !px-6 !py-4"><Users className="h-5 w-5" /><span className="hidden sm:inline">Watch Party</span></button><button onClick={handleFavorite} className={`glass-button !p-4 ${isFav ? 'bg-primary text-primary-foreground' : ''}`}>{isFav ? <Check className="h-5 w-5" /> : <Plus className="h-5 w-5" />}</button><button onClick={handleShare} className="glass-button !p-4"><Share2 className="h-5 w-5" /></button></div>
       </div>
-
-      <div className="container mx-auto px-4 py-8 md:px-8">
-        <div className="tabs-list mb-8">
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id as TabType)}
-              className={`tab-trigger ${activeTab === tab.id ? 'active' : ''}`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="animate-fade-in">
-          {activeTab === 'overview' && (
-            <div className="grid gap-8 lg:grid-cols-3">
-              <div className="lg:col-span-2">
-                <h3 className="mb-4 text-xl font-semibold">Synopsis</h3>
-                <p className="text-muted-foreground leading-relaxed">
-                  {movie.description}
-                </p>
-              </div>
-
-              <div className="glass-card p-6">
-                <h3 className="mb-4 text-lg font-semibold">D&eacute;tails</h3>
-                <dl className="space-y-4">
-                  {movie.details?.director && (
-                    <div>
-                      <dt className="flex items-center gap-2 text-sm text-muted-foreground">
-                        <User className="h-4 w-4" />
-                        R&eacute;alisateur
-                      </dt>
-                      <dd className="mt-1 font-medium">{movie.details.director}</dd>
-                    </div>
-                  )}
-                  {movie.details?.budget && (
-                    <div>
-                      <dt className="flex items-center gap-2 text-sm text-muted-foreground">
-                        <DollarSign className="h-4 w-4" />
-                        Budget
-                      </dt>
-                      <dd className="mt-1 font-medium">{movie.details.budget}</dd>
-                    </div>
-                  )}
-                </dl>
-              </div>
-            </div>
-          )}
-
-          {activeTab === 'cast' && (
-            <div>
-              <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-                {displayedCast?.map((person, index) => (
-                  <div key={index} className="glass-card p-4 text-center">
-                    <div className="mx-auto mb-3 h-24 w-24 overflow-hidden rounded-full bg-glass-hover">
-                      <img
-                        src={person.image || '/placeholder.svg'}
-                        alt={person.name}
-                        className="h-full w-full object-cover"
-                      />
-                    </div>
-                    <h4 className="font-medium line-clamp-1">{person.name}</h4>
-                    <p className="text-sm text-muted-foreground line-clamp-1">
-                      {person.character}
-                    </p>
-                  </div>
-                ))}
-              </div>
-              {movie.cast && movie.cast.length > 8 && (
-                <button
-                  onClick={() => setShowAllCast(!showAllCast)}
-                  className="glass-button mx-auto mt-6 flex items-center gap-2"
-                >
-                  {showAllCast ? 'Voir moins' : 'Voir tout le casting'}
-                  <ChevronDown
-                    className={`h-4 w-4 transition-transform ${showAllCast ? 'rotate-180' : ''}`}
-                  />
-                </button>
-              )}
-            </div>
-          )}
-
-          {activeTab === 'videos' && (
-            <div>
-              {movie.trailer ? (
-                <div className="aspect-video max-w-3xl overflow-hidden rounded-2xl">
-                  <iframe
-                    src={getYoutubeEmbedUrl(movie.trailer)}
-                    className="h-full w-full"
-                    allowFullScreen
-                  />
-                </div>
-              ) : (
-                <p className="text-muted-foreground">Aucune vid&eacute;o disponible</p>
-              )}
-            </div>
-          )}
-        </div>
-
-        {movie.downloads && movie.downloads.length > 0 && (
-          <div className="mt-12">
-            <h3 className="mb-4 flex items-center gap-2 text-xl font-semibold">
-              <Download className="h-5 w-5" />
-              T&eacute;l&eacute;chargements
-            </h3>
-            <div className="flex flex-wrap gap-3">
-              {movie.downloads.map((dl, index) => (
-                <button
-                  key={index}
-                  onClick={() => window.open(dl.url, '_blank')}
-                  className="glass-button"
-                >
-                  <Download className="h-4 w-4" />
-                  {dl.quality}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      <PlayerModal
-        isOpen={isPlayerOpen}
-        onClose={() => setIsPlayerOpen(false)}
-        title={movie.title}
-        streamingOptions={filterPremiumPlayers(movie.streaming || [])}
-        trailerUrl={movie.trailer}
-        trackingKey={movieUrl}
-        durationSeconds={movie.details?.duration ? parseInt(movie.details.duration) * 60 : 7200}
-      />
-
-      <CreateRoomModal
-        isOpen={showWatchPartyModal}
-        onClose={() => setShowWatchPartyModal(false)}
-        onRoomCreated={handleWatchPartyCreated}
-        mediaTitle={movie.title}
-        mediaUrl={filterPremiumPlayers(movie.streaming || [])[0]?.url || ''}
-        mediaType="movie"
-        coverUrl={movie.cover}
-      />
     </div>
-  );
+    <div className="container mx-auto px-4 py-8 md:px-8"><div className="tabs-list mb-8">{tabs.map(t => <button key={t.id} onClick={() => setActiveTab(t.id as TabType)} className={`tab-trigger ${activeTab === t.id ? 'active' : ''}`}>{t.label}</button>)}</div>
+      {activeTab === 'overview' && <div className="grid gap-8 lg:grid-cols-3"><div className="lg:col-span-2"><h3 className="mb-4 text-xl font-semibold">Synopsis</h3><p className="text-muted-foreground leading-relaxed">{movie.description}</p></div><div className="glass-card p-6"><h3 className="mb-4 text-lg font-semibold">Détails</h3><dl className="space-y-4">{movie.details?.director && <div><dt className="flex items-center gap-2 text-sm text-muted-foreground"><User className="h-4 w-4" />Réalisateur</dt><dd className="mt-1 font-medium">{movie.details.director}</dd></div>}{movie.details?.budget && <div><dt className="flex items-center gap-2 text-sm text-muted-foreground"><DollarSign className="h-4 w-4" />Budget</dt><dd className="mt-1 font-medium">{movie.details.budget}</dd></div>}</dl></div></div>}
+      {activeTab === 'cast' && <div><div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">{displayedCast?.map((p, i) => <div key={i} className="glass-card p-4 text-center"><div className="mx-auto mb-3 h-24 w-24 overflow-hidden rounded-full bg-glass-hover"><img src={p.image || '/placeholder.svg'} alt={p.name} className="h-full w-full object-cover" /></div><h4 className="font-medium line-clamp-1">{p.name}</h4><p className="text-sm text-muted-foreground line-clamp-1">{p.character}</p></div>)}</div>{movie.cast && movie.cast.length > 8 && <button onClick={() => setShowAllCast(!showAllCast)} className="glass-button mx-auto mt-6 flex items-center gap-2">{showAllCast ? 'Voir moins' : 'Voir tout le casting'}<ChevronDown className={`h-4 w-4 ${showAllCast ? 'rotate-180' : ''}`} /></button>}</div>}
+      {activeTab === 'videos' && (movie.trailer ? <div className="aspect-video max-w-3xl overflow-hidden rounded-2xl"><iframe src={getYoutubeEmbedUrl(movie.trailer)} className="h-full w-full" allowFullScreen /></div> : <p className="text-muted-foreground">Aucune vidéo disponible</p>)}
+      {movie.downloads?.length > 0 && <div className="mt-12"><h3 className="mb-4 flex items-center gap-2 text-xl font-semibold"><Download className="h-5 w-5" />Téléchargements</h3><div className="flex flex-wrap gap-3">{movie.downloads.map((d, i) => <button key={i} onClick={() => window.open(d.url, '_blank')} className="glass-button"><Download className="h-4 w-4" />{d.quality}</button>)}</div></div>}
+    </div>
+    <PlayerModal isOpen={isPlayerOpen} onClose={() => setIsPlayerOpen(false)} title={movie.title} streamingOptions={filterPremiumPlayers(movie.streaming || [])} trailerUrl={movie.trailer} trackingKey={movieUrl} durationSeconds={movie.details?.duration ? parseInt(movie.details.duration) * 60 : 7200} />
+    <CreateRoomModal isOpen={showWatchPartyModal} onClose={() => setShowWatchPartyModal(false)} onRoomCreated={(r) => { setShowWatchPartyModal(false); setActiveWatchRoom(r); }} mediaTitle={movie.title} mediaUrl={filterPremiumPlayers(movie.streaming || [])[0]?.url || ''} mediaType="movie" coverUrl={movie.cover} />
+  </div>;
 }
