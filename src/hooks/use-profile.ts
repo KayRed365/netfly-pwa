@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { readActive, writeActive, listProfiles, listTitleLocks, type Profile } from '@/lib/profiles';
+import { hydrateContinueWatching } from '@/lib/profile-storage';
 import { useAccount } from '@/hooks/use-account';
 
 type State = { active: Profile | null; locks: Set<string> };
@@ -19,6 +20,7 @@ function emit(next: State) {
 export function setActiveProfile(p: Profile | null) {
   writeActive(p);
   emit({ ...state, active: p });
+  if (p) void hydrateContinueWatching();
   window.dispatchEvent(new CustomEvent('netfly:profile-changed', { detail: p }));
 }
 
@@ -56,6 +58,7 @@ export function useProfile() {
         const fresh = r.data.profiles.find((p) => p.id === cur.id);
         if (!fresh) setActiveProfile(null);
         else if (JSON.stringify(fresh) !== JSON.stringify(cur)) setActiveProfile(fresh);
+        else void hydrateContinueWatching();
       }
       refreshLocks();
     })();
