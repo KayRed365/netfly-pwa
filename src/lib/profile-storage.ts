@@ -1,5 +1,5 @@
 /**
- * Stockage local isole par profil.
+ * Stockage local isole par profil, adosse a Supabase.
  *
  * Avant : « Continuer a regarder », les favoris et les recherches recentes
  * utilisaient une cle localStorage unique (`continueWatching`, `favorites`,
@@ -11,8 +11,14 @@
  * `continueWatching::p_4f3a...`. Le profil actif est lu depuis la meme source
  * que profiles.ts (`netfly.profile.active`, sessionStorage puis localStorage).
  *
+ * En plus du cache local, « Continuer a regarder » est repercute dans Supabase
+ * (table app_continue_watching + historique app_watch_history, toutes deux
+ * portees par profile_id, RLS sans policy, acces par RPC SECURITY DEFINER).
+ * Le localStorage reste le cache instantane et le mode hors ligne ; la base
+ * est la source durable, partagee entre les appareils d'un meme profil.
+ *
  * Sans profil actif (visiteur, invite), on retombe sur la cle historique, donc
- * le mode invite continue de fonctionner comme avant.
+ * le mode invite continue de fonctionner comme avant, sans ecriture en base.
  *
  * Migration : la premiere fois qu'un profil lit une cle encore vide alors que
  * la cle historique existe, on recopie l'ancienne valeur dans la cle du profil.
@@ -97,6 +103,99 @@ export function writeScopedJson(base: string, value: unknown): void {
     writeScoped(base, JSON.stringify(value));
   } catch {
     /* ignore */
+  }
+  if (base === SCOPED.continueWatching) mirrorContinueWatching(value);
+}
+
+/* ------------------------------------------------------------------ */
+/* Miroir Supabase de « Continuer a regarder »                         */
+/* ------------------------------------------------------------------ */
+
+type MirrorItem = {
+  url?: string;
+  title?: string;
+  cover?: string;
+  type?: string;
+  progress?: number;
+  currentTime?: number;
+  duration?: number;
+  lastWatched?: number;
+};
+
+/** Derniere entree ecrite par profil, pour n'envoyer que ce qui a change. */
+const lastSent = new Map<string, string>();
+
+/**
+ * Repercute la progression la plus recente dans Supabase. Import dynamique
+ * volontaire : profile-history depend de ce module, l'import statique
+ * creerait un cycle. Une erreur reseau est ignoree, la prochaine ecriture
+ * locale renverra la valeur.
+ */
+function mirrorContinueWatching(value: unknown): void {
+  const profileId = activeProfileId();
+  if (!profileId || !Array.isArray(value) || value.length === 0) return;
+
+  const items = value as MirrorItem[];
+  const newest = items.reduce<MirrorItem | null>((best, item) => {
+    if (!item || typeof item.url !== 'string' || !item.url) return best;
+    if (!best) return item;
+    return (item.lastWatched || 0) >= (best.lastWatched || 0) ? item : best;
+  }, null);
+  if (!newest || !newest.url) return;
+
+  const fingerprint = `${newest.url}|${Math.floor(newest.currentTime || 0)}|${Math.floor(newest.progress || 0)}`;
+  const seenKey = `${profileId}:${newest.url}`;
+  if (lastSent.get(seenKey) === fingerprint) return;
+  lastSent.set(seenKey, fingerprint);
+
+  const payload = {
+    type: newest.type === 'series' ? 'series' : 'movie',
+    url: newest.url,
+    title: String(newest.title || ''),
+    cover: String(newest.cover || ''),
+    progress: Number(newest.progress || 0),
+    currentTime: Number(newest.currentTime || 0),
+    duration: Number(newest.duration || 0),
+    lastWatched: Number(newest.lastWatched || Date.now()),
+  };
+
+  void import('@/lib/profile-history')
+    .then(async (m) => {
+      await m.syncContinueUpsert(payload as never);
+      await m.syncHistoryUpsert(payload as never);
+    })
+    .catch(() => {
+      lastSent.delete(seenKey);
+    });
+}
+
+/** Retire un titre de « Continuer a regarder » cote base, en plus du local. */
+export function mirrorContinueRemoval(url: string): void {
+  if (!activeProfileId() || !url) return;
+  void import('@/lib/profile-history')
+    .then((m) => m.syncContinueRemove(url))
+    .catch(() => undefined);
+}
+
+/**
+ * Recharge « Continuer a regarder » depuis Supabase dans le cache local du
+ * profil actif. Appele a l'ouverture d'un profil pour retrouver sa progression
+ * sur un nouvel appareil. Sans reponse serveur, le cache local est conserve.
+ */
+export async function hydrateContinueWatching(): Promise<boolean> {
+  if (!activeProfileId()) return false;
+  try {
+    const m = await import('@/lib/profile-history');
+    const remote = await m.fetchContinueWatching();
+    if (!remote || remote.length === 0) return false;
+    try {
+      localStorage.setItem(scopedKey(SCOPED.continueWatching), JSON.stringify(remote));
+    } catch {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
   }
 }
 
