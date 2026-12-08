@@ -1,33 +1,19 @@
 import type { WatchingItem } from '@/lib/api';
-
-/** Même clé que getContinueWatching / saveProgress dans api.ts. */
-const KEY = 'continueWatching';
+import { readScopedJson, writeScopedJson, removeScoped, SCOPED } from '@/lib/profile-storage';
 
 function read(): WatchingItem[] {
-  try {
-    const v = JSON.parse(localStorage.getItem(KEY) || '[]');
-    return Array.isArray(v) ? v : [];
-  } catch {
-    return [];
-  }
+  const v = readScopedJson<WatchingItem[]>(SCOPED.continueWatching, []);
+  return Array.isArray(v) ? v : [];
 }
 
-/** Retire un titre de « Continuer à regarder » et renvoie la liste à jour. */
+/** Retire un titre de « Continuer à regarder » du profil actif. */
 export function removeFromHistory(url: string): WatchingItem[] {
   const next = read().filter((i) => i.url !== url);
-  try {
-    localStorage.setItem(KEY, JSON.stringify(next));
-  } catch {
-    /* stockage plein ou bloqué : on garde l'état en mémoire */
-  }
+  writeScopedJson(SCOPED.continueWatching, next);
   return next;
 }
 
-/** Vide tout l'historique de reprise. */
+/** Vide uniquement l'historique de reprise du profil actif. */
 export function clearHistory(): void {
-  try {
-    localStorage.removeItem(KEY);
-  } catch {
-    /* ignore */
-  }
+  removeScoped(SCOPED.continueWatching);
 }
