@@ -1,6 +1,6 @@
 import { fixObjectEncoding } from './encoding';
 import { security } from './security';
-import { readScopedJson, writeScopedJson, removeScoped, SCOPED } from './profile-storage';
+import { readScopedJson, writeScopedJson, removeScoped, SCOPED, mirrorContinueRemoval } from './profile-storage';
 
 // BFF : le navigateur appelle toujours NOTRE propre domaine sur `/api/*`.
 // Le serveur statique (server.mjs) ajoute l'en-tête X-API-Key avant de
@@ -368,6 +368,7 @@ export function updateWatchProgress(url: string, currentTime: number, duration: 
 export function removeFromContinueWatching(url: string) {
   const continueWatching = getContinueWatching().filter((i) => i.url !== url);
   writeScopedJson(SCOPED.continueWatching, continueWatching);
+  mirrorContinueRemoval(url);
 }
 
 export interface FavoriteItem {
