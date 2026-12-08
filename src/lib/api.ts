@@ -1,5 +1,6 @@
 import { fixObjectEncoding } from './encoding';
 import { security } from './security';
+import { readScopedJson, writeScopedJson, removeScoped, SCOPED } from './profile-storage';
 
 // BFF : le navigateur appelle toujours NOTRE propre domaine sur `/api/*`.
 // Le serveur statique (server.mjs) ajoute l'en-tête X-API-Key avant de
@@ -318,12 +319,13 @@ export interface WatchingItem {
   episodeInfo?: string;
 }
 
+// « Continuer à regarder », favoris et recherches sont désormais portés par le
+// profil actif (voir profile-storage.ts). Chaque profil a sa propre liste ;
+// le mode invité retombe sur la clé historique partagée.
+
 export function getContinueWatching(): WatchingItem[] {
-  try {
-    return JSON.parse(localStorage.getItem('continueWatching') || '[]');
-  } catch {
-    return [];
-  }
+  const v = readScopedJson<WatchingItem[]>(SCOPED.continueWatching, []);
+  return Array.isArray(v) ? v : [];
 }
 
 export function saveProgress(item: Omit<WatchingItem, 'lastWatched'>) {
@@ -343,7 +345,7 @@ export function saveProgress(item: Omit<WatchingItem, 'lastWatched'>) {
     continueWatching.unshift(updatedItem);
   }
 
-  localStorage.setItem('continueWatching', JSON.stringify(continueWatching.slice(0, 20)));
+  writeScopedJson(SCOPED.continueWatching, continueWatching.slice(0, 20));
 }
 
 export function updateWatchProgress(url: string, currentTime: number, duration: number) {
@@ -359,13 +361,13 @@ export function updateWatchProgress(url: string, currentTime: number, duration: 
       duration,
       lastWatched: Date.now(),
     };
-    localStorage.setItem('continueWatching', JSON.stringify(continueWatching));
+    writeScopedJson(SCOPED.continueWatching, continueWatching);
   }
 }
 
 export function removeFromContinueWatching(url: string) {
   const continueWatching = getContinueWatching().filter((i) => i.url !== url);
-  localStorage.setItem('continueWatching', JSON.stringify(continueWatching));
+  writeScopedJson(SCOPED.continueWatching, continueWatching);
 }
 
 export interface FavoriteItem {
@@ -377,11 +379,8 @@ export interface FavoriteItem {
 }
 
 export function getFavorites(): FavoriteItem[] {
-  try {
-    return JSON.parse(localStorage.getItem('favorites') || '[]');
-  } catch {
-    return [];
-  }
+  const v = readScopedJson<FavoriteItem[]>(SCOPED.favorites, []);
+  return Array.isArray(v) ? v : [];
 }
 
 export function toggleFavorite(item: Omit<FavoriteItem, 'addedAt'>): boolean {
@@ -390,11 +389,11 @@ export function toggleFavorite(item: Omit<FavoriteItem, 'addedAt'>): boolean {
 
   if (index > -1) {
     favorites.splice(index, 1);
-    localStorage.setItem('favorites', JSON.stringify(favorites));
+    writeScopedJson(SCOPED.favorites, favorites);
     return false;
   } else {
     favorites.push({ ...item, addedAt: Date.now() });
-    localStorage.setItem('favorites', JSON.stringify(favorites));
+    writeScopedJson(SCOPED.favorites, favorites);
     return true;
   }
 }
@@ -404,19 +403,16 @@ export function isFavorite(url: string): boolean {
 }
 
 export function getSearchHistory(): string[] {
-  try {
-    return JSON.parse(localStorage.getItem('searchHistory') || '[]');
-  } catch {
-    return [];
-  }
+  const v = readScopedJson<string[]>(SCOPED.searchHistory, []);
+  return Array.isArray(v) ? v : [];
 }
 
 export function saveSearchHistory(query: string) {
   const history = getSearchHistory().filter((q) => q !== query);
   history.unshift(query);
-  localStorage.setItem('searchHistory', JSON.stringify(history.slice(0, 10)));
+  writeScopedJson(SCOPED.searchHistory, history.slice(0, 10));
 }
 
 export function clearSearchHistory() {
-  localStorage.removeItem('searchHistory');
+  removeScoped(SCOPED.searchHistory);
 }
