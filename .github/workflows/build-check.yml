@@ -5,6 +5,13 @@ on:
   push:
     branches: [main]
 
+concurrency:
+  group: build-check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -15,12 +22,24 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Runner sanity (doit s'afficher meme si la suite casse)
+        run: |
+          echo "runner        : $RUNNER_OS $RUNNER_ARCH"
+          echo "node          : $(node -v)"
+          echo "npm           : $(npm -v)"
+          echo "commit        : $GITHUB_SHA"
       - name: Install
-        run: npm ci
+        run: npm ci --prefer-offline --no-audit --fund=false
       - name: Typecheck (informatif)
         continue-on-error: true
         run: npx tsc --noEmit -p tsconfig.app.json
       - name: Build
         run: npm run build
-      - name: Bundle contient le pont fenêtre
-        run: grep -rq "pb-windowed" dist/assets
+      - name: Bundle contient le pont fenetre
+        run: |
+          if grep -r "pb-windowed" dist/assets > /dev/null 2>&1; then
+            echo "ok: pb-windowed present dans dist/assets"
+          else
+            echo "!! pb-windowed absent de dist/assets"
+            exit 1
+          fi
