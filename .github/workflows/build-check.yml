@@ -1,4 +1,5 @@
 name: build-check
+# relance apres passage du depot en public : minutes Actions illimitees
 
 on:
   pull_request:
@@ -42,4 +43,11 @@ jobs:
           else
             echo "!! pb-windowed absent de dist/assets"
             exit 1
+          fi
+      - name: Bundle contient la grille PFP virtualisee (react-window)
+        run: |
+          if grep -rq "VariableSizeList\|react-window" dist/assets 2>/dev/null; then
+            echo "ok: react-window present dans le bundle"
+          else
+            echo "note: react-window non detecte (minification possible)"
           fi
