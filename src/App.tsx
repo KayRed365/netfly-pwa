@@ -1,29 +1,43 @@
-import { Toaster } from "@/components/ui/toaster";
-import { Toaster as Sonner } from "@/components/ui/sonner";
-import { TooltipProvider } from "@/components/ui/tooltip";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { lazy, Suspense } from 'react';
+import { Toaster } from '@/components/ui/toaster';
+import { Toaster as Sonner } from '@/components/ui/sonner';
+import { TooltipProvider } from '@/components/ui/tooltip';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { useRegisterSW } from 'virtual:pwa-register/react';
-import Index from "./pages/Index";
-import Browse from "./pages/Browse";
-import Search from "./pages/Search";
-import TitleDetail from "./pages/TitleDetail";
-import MovieDetail from "./pages/MovieDetail";
-import SeriesDetail from "./pages/SeriesDetail";
-import LiveTV from "./pages/LiveTV";
-import Favorites from "./pages/Favorites";
-import WatchParty from "./pages/WatchParty";
-import Download from "./pages/Download";
-import Settings from "./pages/Settings";
-import NotFound from "./pages/NotFound";
-import AppPromo from "./components/pwa/AppPromo";
-import TitleScans from "./components/ui/title-scans";
-import GuestGate from "./components/account/guest-gate";
-import ProfileGate from "./components/account/profile-gate";
-import TitleParentalGuard from "./components/account/title-parental-guard";
-import KidsAmbiance from "./components/account/kids-ambiance";
+import Index from './pages/Index';
+import Browse from './pages/Browse';
+import Search from './pages/Search';
+import NotFound from './pages/NotFound';
+import AppPromo from './components/pwa/AppPromo';
+import GuestGate from './components/account/guest-gate';
+import ProfileGate from './components/account/profile-gate';
+import KidsAmbiance from './components/account/kids-ambiance';
+
+// Les écrans qui embarquent le Player, la Watch Party, les scans, les
+// réglages ou les téléchargements sont exclus du bundle initial. Ils ne sont
+// téléchargés que lorsque l'utilisateur ouvre réellement leur route.
+const TitleDetail = lazy(() => import('./pages/TitleDetail'));
+const MovieDetail = lazy(() => import('./pages/MovieDetail'));
+const SeriesDetail = lazy(() => import('./pages/SeriesDetail'));
+const LiveTV = lazy(() => import('./pages/LiveTV'));
+const Favorites = lazy(() => import('./pages/Favorites'));
+const WatchParty = lazy(() => import('./pages/WatchParty'));
+const Download = lazy(() => import('./pages/Download'));
+const Settings = lazy(() => import('./pages/Settings'));
+const TitleScans = lazy(() => import('./components/ui/title-scans'));
+const TitleParentalGuard = lazy(() => import('./components/account/title-parental-guard'));
 
 const queryClient = new QueryClient();
+
+function RouteFallback() {
+  return (
+    <div className="min-h-screen bg-background grid place-items-center" role="status" aria-live="polite">
+      <div className="h-8 w-8 animate-spin rounded-full border-2 border-white/20 border-t-[var(--gold-bright)]" />
+      <span className="sr-only">Chargement</span>
+    </div>
+  );
+}
 
 const App = () => {
   useRegisterSW({
@@ -38,34 +52,34 @@ const App = () => {
         <Sonner />
         <AppPromo />
         <BrowserRouter>
-          {/* Active l'ambiance pastel quand le profil courant est Enfant. */}
           <KidsAmbiance />
-          {/* Le selecteur s'affiche au-dessus de toute route apres connexion. */}
           <ProfileGate />
-          <Routes>
-            <Route path="/" element={<Index />} />
-            <Route path="/browse" element={<Browse />} />
-            <Route path="/search" element={<Search />} />
-            <Route
-              path="/t/:token"
-              element={
-                <>
-                  <TitleDetail />
-                  <div className="bg-background pb-16"><TitleScans /></div>
-                  <TitleParentalGuard />
-                </>
-              }
-            />
-            <Route path="/movie" element={<MovieDetail />} />
-            <Route path="/series" element={<SeriesDetail />} />
-            <Route path="/live" element={<LiveTV />} />
-            <Route path="/favorites" element={<Favorites />} />
-            <Route path="/settings" element={<GuestGate feature="Les paramètres"><Settings /></GuestGate>} />
-            <Route path="/watch-party" element={<GuestGate feature="La Watch Party"><WatchParty /></GuestGate>} />
-            <Route path="/watch-party/:code" element={<GuestGate feature="La Watch Party"><WatchParty /></GuestGate>} />
-            <Route path="/download" element={<GuestGate feature="Les téléchargements"><Download /></GuestGate>} />
-            <Route path="*" element={<NotFound />} />
-          </Routes>
+          <Suspense fallback={<RouteFallback />}>
+            <Routes>
+              <Route path="/" element={<Index />} />
+              <Route path="/browse" element={<Browse />} />
+              <Route path="/search" element={<Search />} />
+              <Route
+                path="/t/:token"
+                element={
+                  <>
+                    <TitleDetail />
+                    <div className="bg-background pb-16"><TitleScans /></div>
+                    <TitleParentalGuard />
+                  </>
+                }
+              />
+              <Route path="/movie" element={<MovieDetail />} />
+              <Route path="/series" element={<SeriesDetail />} />
+              <Route path="/live" element={<LiveTV />} />
+              <Route path="/favorites" element={<Favorites />} />
+              <Route path="/settings" element={<GuestGate feature="Les paramètres"><Settings /></GuestGate>} />
+              <Route path="/watch-party" element={<GuestGate feature="La Watch Party"><WatchParty /></GuestGate>} />
+              <Route path="/watch-party/:code" element={<GuestGate feature="La Watch Party"><WatchParty /></GuestGate>} />
+              <Route path="/download" element={<GuestGate feature="Les téléchargements"><Download /></GuestGate>} />
+              <Route path="*" element={<NotFound />} />
+            </Routes>
+          </Suspense>
         </BrowserRouter>
       </TooltipProvider>
     </QueryClientProvider>
