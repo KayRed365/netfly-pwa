@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { VariableSizeList, type ListChildComponentProps } from 'react-window';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Search, Loader2, Check } from 'lucide-react';
 import { loadCatalogPfps, buildCategories, NEUTRAL_PFP, type Pfp, type PfpCategory } from '@/lib/pfp-catalog';
@@ -10,17 +11,11 @@ import type { AccountAvatar } from '@/lib/account';
 import '@/styles/account.css';
 
 /**
- * Selecteur « Icones de profil ».
+ * Sélecteur « Icônes de profil ».
  *
- * Performance (surchauffe mobile) : on ne monte jamais les 641 images d'un coup.
- * Chaque groupe (serie) est une section dont les vignettes ne sont rendues que
- * lorsqu'elle entre dans la zone visible (IntersectionObserver, marge 600 px).
- * Hors ecran, le groupe n'est qu'un bloc vide a la bonne hauteur estimee, donc
- * le defilement reste stable et le DOM reste leger.
- *
- * Mode Enfant : seules les icones de dessins animes tout public sont proposees.
- * Recherche : elle parcourt TOUTES les categories (ex. « Stranger Things »), pas
- * seulement l'onglet courant.
+ * La liste entière est virtualisée avec react-window. Seules les lignes visibles
+ * (plus un petit overscan) sont montées : même avec 641 icônes, le DOM reste
+ * borné à quelques dizaines de boutons et le mobile ne chauffe plus.
  */
 
 function PfpThumb({ p }: { p: Pfp }) {
@@ -33,37 +28,29 @@ function PfpThumb({ p }: { p: Pfp }) {
   return <img src={src} alt={p.name} loading="lazy" decoding="async" onError={() => setSrc(NEUTRAL_PFP)} />;
 }
 
-/** Groupe rendu seulement quand il est (presque) visible. */
-function LazyGroup({ show, count, root, children }: { show: string; count: number; root: Element | null; children: () => React.ReactNode }) {
-  const ref = useRef<HTMLElement>(null);
-  const [visible, setVisible] = useState(false);
+type VirtualRow =
+  | { kind: 'header'; key: string; show: string }
+  | { kind: 'items'; key: string; items: Pfp[] };
+
+function useBoxSize<T extends HTMLElement>() {
+  const ref = useRef<T>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const io = new IntersectionObserver(
-      (entries) => entries.forEach((e) => setVisible(e.isIntersecting)),
-      { root, rootMargin: '600px 0px' },
-    );
-    io.observe(el);
-    return () => io.disconnect();
-  }, [root]);
-  // Hauteur estimee : ~6 colonnes desktop, ~3 mobile, 110 px par ligne.
-  const cols = typeof window !== 'undefined' && window.innerWidth <= 640 ? 3 : 6;
-  const est = 36 + Math.ceil(count / cols) * 116;
-  return (
-    <section ref={ref} className="pfp-group" style={visible ? undefined : { minHeight: est }}>
-      <h3 className="pfp-group-title">{show}</h3>
-      {visible && children()}
-    </section>
-  );
+    const update = () => setSize({ width: el.clientWidth, height: el.clientHeight });
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return { ref, size };
 }
 
 interface Props {
   open: boolean;
   onOpenChange: (v: boolean) => void;
-  /** Icone actuellement selectionnee (pour la coche). Par defaut : avatar du compte. */
   currentId?: string;
-  /** Cible personnalisee (ex. un profil). Par defaut : avatar du compte. */
   onPick?: (avatar: AccountAvatar) => Promise<unknown> | unknown;
 }
 
@@ -75,7 +62,8 @@ export default function PfpPicker({ open, onOpenChange, currentId, onPick }: Pro
   const [q, setQ] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState('');
-  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const listRef = useRef<VariableSizeList>(null);
+  const box = useBoxSize<HTMLDivElement>();
   const selected = currentId ?? user?.avatar?.id;
 
   useEffect(() => {
@@ -98,72 +86,58 @@ export default function PfpPicker({ open, onOpenChange, currentId, onPick }: Pro
   const current = useMemo(() => cats.find((c) => c.id === tab) || cats[0], [cats, tab]);
   const groups = useMemo(() => {
     if (!needle) return current?.groups || [];
-    // Recherche globale, toutes categories confondues.
     return cats
       .flatMap((c) => c.groups)
       .map((g) => ({ show: g.show, items: g.items.filter((i) => i.name.toLowerCase().includes(needle) || i.show.toLowerCase().includes(needle)) }))
       .filter((g) => g.items.length);
   }, [cats, current, needle]);
   const total = useMemo(() => cats.reduce((n, c) => n + c.groups.reduce((m, g) => m + g.items.length, 0), 0), [cats]);
+  const cols = box.size.width > 0 && box.size.width <= 520 ? 3 : box.size.width <= 680 ? 5 : 6;
+  const rows = useMemo<VirtualRow[]>(() => groups.flatMap((g) => {
+    const out: VirtualRow[] = [{ kind: 'header', key: `h:${g.show}`, show: g.show }];
+    for (let i = 0; i < g.items.length; i += cols) out.push({ kind: 'items', key: `r:${g.show}:${i}`, items: g.items.slice(i, i + cols) });
+    return out;
+  }), [groups, cols]);
+
+  useEffect(() => { listRef.current?.resetAfterIndex(0, true); listRef.current?.scrollTo(0); }, [rows]);
 
   async function choose(p: Pfp) {
     const avatar: AccountAvatar = { kind: p.kind, id: p.id, url: p.url, name: p.name, show: p.show };
     setSaving(p.id);
-    // Fermeture immediate : l'UI est deja a jour (mise a jour optimiste).
     onOpenChange(false);
     try {
       if (onPick) await onPick(avatar);
       else await updateAvatar(avatar);
-    } finally {
-      setSaving('');
-    }
+    } finally { setSaving(''); }
   }
+
+  const Row = ({ index, style }: ListChildComponentProps) => {
+    const row = rows[index];
+    if (row.kind === 'header') return <div style={style} className="pfp-virtual-header">{row.show}</div>;
+    return (
+      <div style={style} className="pfp-virtual-row" role="row">
+        {row.items.map((p) => (
+          <button key={p.id} type="button" className={`pfp-item ${selected === p.id ? 'active' : ''}`} onClick={() => choose(p)} title={`${p.name} · ${p.show}`} role="gridcell">
+            <PfpThumb p={p} />
+            {saving === p.id && <span className="pfp-busy"><Loader2 className="h-4 w-4 animate-spin" /></span>}
+            {selected === p.id && saving !== p.id && <span className="pfp-check"><Check className="h-3.5 w-3.5" /></span>}
+            <span className="pfp-name">{p.name}</span>
+          </button>
+        ))}
+      </div>
+    );
+  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="pfp-dialog">
-        <DialogHeader>
-          <DialogTitle className="text-lg">
-            {isKid ? 'Choisis ton personnage' : 'Icônes de profil'}
-            {total > 0 && <span className="pfp-count">{total} disponibles</span>}
-          </DialogTitle>
-        </DialogHeader>
-        <div className="pfp-search">
-          <Search className="h-4 w-4 text-white/40" />
-          <input className="pfp-search-input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Chercher un personnage ou une série" />
-        </div>
-        {!needle && (
-          <div className="pfp-tabs">
-            {cats.map((c) => (
-              <button key={c.id} type="button" className={`pfp-tab ${c.id === current?.id ? 'active' : ''}`} onClick={() => { setTab(c.id); scroller?.scrollTo({ top: 0 }); }}>
-                {c.label}
-              </button>
-            ))}
-          </div>
-        )}
-        <div className="pfp-scroll" ref={setScroller}>
-          {loading ? (
-            <div className="flex h-40 items-center justify-center"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]" /></div>
-          ) : !groups.length ? (
-            <p className="py-10 text-center text-sm text-white/50">Aucun résultat.</p>
-          ) : (
-            groups.map((g) => (
-              <LazyGroup key={`${tab}-${needle}-${g.show}`} show={g.show} count={g.items.length} root={scroller}>
-                {() => (
-                  <div className="pfp-grid">
-                    {g.items.map((p) => (
-                      <button key={p.id} type="button" className={`pfp-item ${selected === p.id ? 'active' : ''}`} onClick={() => choose(p)} title={`${p.name} · ${p.show}`}>
-                        <PfpThumb p={p} />
-                        {saving === p.id && <span className="pfp-busy"><Loader2 className="h-4 w-4 animate-spin" /></span>}
-                        {selected === p.id && saving !== p.id && <span className="pfp-check"><Check className="h-3.5 w-3.5" /></span>}
-                        <span className="pfp-name">{p.name}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </LazyGroup>
-            ))
-          )}
+        <DialogHeader><DialogTitle className="text-lg">{isKid ? 'Choisis ton personnage' : 'Icônes de profil'}{total > 0 && <span className="pfp-count">{total} disponibles</span>}</DialogTitle></DialogHeader>
+        <div className="pfp-search"><Search className="h-4 w-4 text-white/40" /><input className="pfp-search-input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Chercher un personnage ou une série" /></div>
+        {!needle && <div className="pfp-tabs">{cats.map((c) => <button key={c.id} type="button" className={`pfp-tab ${c.id === current?.id ? 'active' : ''}`} onClick={() => { setTab(c.id); listRef.current?.scrollTo(0); }}>{c.label}</button>)}</div>}
+        <div className="pfp-virtual-host" ref={box.ref}>
+          {loading ? <div className="flex h-40 items-center justify-center"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]" /></div>
+            : !rows.length ? <p className="py-10 text-center text-sm text-white/50">Aucun résultat.</p>
+              : box.size.height > 0 && box.size.width > 0 && <VariableSizeList ref={listRef} height={box.size.height} width={box.size.width} itemCount={rows.length} itemKey={(i) => rows[i].key} itemSize={(i) => rows[i].kind === 'header' ? 38 : 118} overscanCount={3} className="pfp-window" role="grid">{Row}</VariableSizeList>}
         </div>
       </DialogContent>
     </Dialog>
