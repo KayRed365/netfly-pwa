@@ -1,5 +1,5 @@
 name: build-check
-# relance apres passage du depot en public : minutes Actions illimitees
+# depot public : utilise un runner GitHub standard sans cache setup-node
 
 on:
   pull_request:
@@ -19,18 +19,19 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Runner sanity (premiere commande du job)
+        run: |
+          echo "runner        : $RUNNER_OS $RUNNER_ARCH"
+          echo "node preinst. : $(node -v)"
+          echo "npm preinst.  : $(npm -v)"
+          echo "commit        : $GITHUB_SHA"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-      - name: Runner sanity (doit s'afficher meme si la suite casse)
-        run: |
-          echo "runner        : $RUNNER_OS $RUNNER_ARCH"
-          echo "node          : $(node -v)"
-          echo "npm           : $(npm -v)"
-          echo "commit        : $GITHUB_SHA"
       - name: Install
-        run: npm ci --prefer-offline --no-audit --fund=false
+        run: |
+          echo "npm install commence"
+          npm ci --prefer-offline --no-audit --fund=false
       - name: Typecheck (informatif)
         continue-on-error: true
         run: npx tsc --noEmit -p tsconfig.app.json
@@ -44,10 +45,7 @@ jobs:
             echo "!! pb-windowed absent de dist/assets"
             exit 1
           fi
-      - name: Bundle contient la grille PFP virtualisee (react-window)
+      - name: Statistiques du bundle
         run: |
-          if grep -rq "VariableSizeList\|react-window" dist/assets 2>/dev/null; then
-            echo "ok: react-window present dans le bundle"
-          else
-            echo "note: react-window non detecte (minification possible)"
-          fi
+          du -sh dist
+          find dist/assets -maxdepth 1 -type f -printf '%f %k KiB\n' | sort -k2 -nr | head -20
