@@ -43,6 +43,7 @@ jobs:
         continue-on-error: true
         run: npx tsc --noEmit -p tsconfig.app.json
 
+      # Build de PRODUCTION (sans VITE_E2E) : celui que Railway sert.
       - name: Build
         run: npm run build
 
@@ -54,3 +55,11 @@ jobs:
             echo "ECHEC: pb-windowed absent de dist/assets"
             exit 1
           fi
+
+      - name: Le banc d'essai est absent de la production
+        run: |
+          if grep -rl "harness-title" dist/assets >/dev/null 2>&1; then
+            echo "ECHEC: /__harness a fuite dans le bundle de production"
+            exit 1
+          fi
+          echo "OK: aucun banc d'essai dans le bundle de production"
