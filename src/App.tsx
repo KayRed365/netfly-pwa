@@ -10,6 +10,7 @@ import Browse from './pages/Browse';
 import Search from './pages/Search';
 import NotFound from './pages/NotFound';
 import AppPromo from './components/pwa/AppPromo';
+import NativeUpdatePrompt from './components/pwa/NativeUpdatePrompt';
 import GuestGate from './components/account/guest-gate';
 import ProfileGate from './components/account/profile-gate';
 import KidsAmbiance from './components/account/kids-ambiance';
@@ -53,6 +54,7 @@ const App = () => {
         <Toaster />
         <Sonner />
         <AppPromo />
+        <NativeUpdatePrompt />
         <BrowserRouter>
           <KidsAmbiance />
           <ProfileGate />
