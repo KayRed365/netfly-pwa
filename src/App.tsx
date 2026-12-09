@@ -25,6 +25,7 @@ const LiveTV = lazy(() => import('./pages/LiveTV'));
 const Favorites = lazy(() => import('./pages/Favorites'));
 const WatchParty = lazy(() => import('./pages/WatchParty'));
 const Download = lazy(() => import('./pages/Download'));
+const Offline = lazy(() => import('./pages/Offline'));
 const Settings = lazy(() => import('./pages/Settings'));
 const Extensions = lazy(() => import('./pages/Extensions'));
 const Terms = lazy(() => import('./pages/Terms'));
@@ -57,6 +58,9 @@ const App = () => {
         <NativeUpdatePrompt />
         <BrowserRouter>
           <KidsAmbiance />
+          {/* Barrière globale : bloque tout le site tant que les conditions
+              courantes ne sont pas acceptées (sauf /terms et /conditions). */}
+          <TermsGate />
           <ProfileGate />
           <Suspense fallback={<RouteFallback />}>
             <Routes>
@@ -80,7 +84,8 @@ const App = () => {
               <Route path="/live" element={<LiveTV />} />
               <Route path="/favorites" element={<Favorites />} />
               <Route path="/settings" element={<GuestGate feature="Les paramètres"><Settings /></GuestGate>} />
-              <Route path="/extensions" element={<GuestGate feature="Les extensions"><TermsGate><Extensions /></TermsGate></GuestGate>} />
+              <Route path="/extensions" element={<GuestGate feature="Les extensions"><Extensions /></GuestGate>} />
+              <Route path="/downloads" element={<GuestGate feature="Les téléchargements hors-ligne"><Offline /></GuestGate>} />
               <Route path="/watch-party" element={<GuestGate feature="La Watch Party"><WatchParty /></GuestGate>} />
               <Route path="/watch-party/:code" element={<GuestGate feature="La Watch Party"><WatchParty /></GuestGate>} />
               <Route path="/download" element={<GuestGate feature="Les téléchargements"><Download /></GuestGate>} />
