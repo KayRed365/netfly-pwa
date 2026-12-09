@@ -1,5 +1,16 @@
-import { describe, it, expect } from 'vitest';
-import { EXPIRY_PRESETS, formatCountdown, msRemaining, isExpired } from '@/lib/watch-party-expiry';
+import { describe, it, expect, vi } from 'vitest';
+
+// La config vitest tourne en environnement Node : `localStorage` n'existe pas,
+// et le client Supabase y fait référence AU moment de l'import du module. Sans
+// ce stub, la simple importation de watch-party-expiry.ts jette un
+// ReferenceError avant que les tests ne tournent.
+vi.mock('@/integrations/supabase/client', () => ({
+  supabase: { rpc: async () => ({ data: null, error: null }) },
+}));
+
+const { EXPIRY_PRESETS, formatCountdown, msRemaining, isExpired } = await import(
+  '@/lib/watch-party-expiry'
+);
 
 describe('watch party timer presets', () => {
   it('offers a 30 minutes preset that maps to 30 minutes', () => {
