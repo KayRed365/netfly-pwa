@@ -16,8 +16,7 @@ import KidsAmbiance from './components/account/kids-ambiance';
 import TermsGate from './components/legal/TermsGate';
 
 // Les écrans qui embarquent le Player, la Watch Party, les scans, les
-// réglages ou les téléchargements sont exclus du bundle initial. Ils ne sont
-// téléchargés que lorsque l'utilisateur ouvre réellement leur route.
+// réglages, les extensions ou les téléchargements sont exclus du bundle initial.
 const TitleDetail = lazy(() => import('./pages/TitleDetail'));
 const MovieDetail = lazy(() => import('./pages/MovieDetail'));
 const SeriesDetail = lazy(() => import('./pages/SeriesDetail'));
@@ -63,6 +62,7 @@ const App = () => {
               <Route path="/browse" element={<Browse />} />
               <Route path="/search" element={<Search />} />
               <Route path="/terms" element={<Terms />} />
+              <Route path="/conditions" element={<Terms />} />
               <Route
                 path="/t/:token"
                 element={
