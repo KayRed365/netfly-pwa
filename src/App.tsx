@@ -34,6 +34,14 @@ const Terms = lazy(() => import('./pages/Terms'));
 const TitleScans = lazy(() => import('./components/ui/title-scans'));
 const TitleParentalGuard = lazy(() => import('./components/account/title-parental-guard'));
 
+/**
+ * Banc d'essai des tests de bout en bout. Le drapeau est lu à la compilation :
+ * dans le build de production il vaut faux, donc Rollup supprime la route ET
+ * le module Harness du bundle. Les utilisateurs ne peuvent pas y accéder.
+ */
+const E2E = import.meta.env.VITE_E2E === '1';
+const Harness = E2E ? lazy(() => import('./pages/Harness')) : null;
+
 const queryClient = new QueryClient();
 
 function RouteFallback() {
@@ -76,6 +84,7 @@ const App = () => {
                 <Route path="/search" element={<Search />} />
                 <Route path="/terms" element={<Terms />} />
                 <Route path="/conditions" element={<Terms />} />
+                {Harness ? <Route path="/__harness" element={<Harness />} /> : null}
                 <Route
                   path="/t/:token"
                   element={
