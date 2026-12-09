@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, Check, ChevronRight, FileText, Loader2, Puzzle, ShieldCheck, Trash2 } from 'lucide-react';
+import { Activity, ArrowLeft, Check, ChevronRight, FileText, Loader2, Puzzle, ShieldCheck, Trash2 } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import { useAccount } from '@/hooks/use-account';
 import { useProfile, setActiveProfile } from '@/hooks/use-profile';
@@ -125,6 +125,16 @@ export default function Settings() {
                   Extensions
                 </p>
                 <span>Dépôts de sources, téléchargés automatiquement et liés à ce profil</span>
+              </div>
+              <ChevronRight className="h-4 w-4 text-white/35" strokeWidth={1.75} />
+            </Link>
+            <Link to="/native-status" className="pf-row !no-underline">
+              <div className="pf-row-text">
+                <p className="flex items-center gap-2">
+                  <Activity className="h-4 w-4 text-[var(--gold-bright)]" strokeWidth={1.75} />
+                  État de l'application native
+                </p>
+                <span>Version installée, mise à jour disponible et sources prêtes</span>
               </div>
               <ChevronRight className="h-4 w-4 text-white/35" strokeWidth={1.75} />
             </Link>
