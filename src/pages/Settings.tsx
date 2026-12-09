@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, Check, Loader2, ShieldCheck, Trash2 } from 'lucide-react';
+import { ArrowLeft, Check, ChevronRight, Loader2, Puzzle, ShieldCheck, Trash2 } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import { useAccount } from '@/hooks/use-account';
 import { useProfile, setActiveProfile } from '@/hooks/use-profile';
@@ -114,6 +114,22 @@ export default function Settings() {
             </p>
           </div>
         </div>
+
+        <section className="set-sec">
+          <h2>Sources</h2>
+          <div className="set-card">
+            <Link to="/extensions" className="pf-row !no-underline">
+              <div className="pf-row-text">
+                <p className="flex items-center gap-2">
+                  <Puzzle className="h-4 w-4 text-[var(--gold-bright)]" strokeWidth={1.75} />
+                  Extensions
+                </p>
+                <span>Dépôts de sources, téléchargés automatiquement et liés à ce profil</span>
+              </div>
+              <ChevronRight className="h-4 w-4 text-white/35" strokeWidth={1.75} />
+            </Link>
+          </div>
+        </section>
 
         <section className="set-sec">
           <h2>Lecture</h2>
