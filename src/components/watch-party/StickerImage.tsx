@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import TgsSticker from './TgsSticker';
 import { useCachedSticker } from '@/lib/sticker-blobs';
+import { stickerKind } from '@/lib/sticker-kind';
 
 /**
  * Affiche un sticker d'après son URL, avec le bon élément selon l'extension :
@@ -21,8 +22,9 @@ export default function StickerImage({
   size?: number;
   alt?: string;
 }) {
-  const isTgs = /\.tgs(\?|$)/i.test(src);
-  const isVideo = /\.webm(\?|$)/i.test(src);
+  const kind = stickerKind(src);
+  const isTgs = kind === 'tgs';
+  const isVideo = kind === 'video';
   const local = useCachedSticker(src);
   const vidRef = useRef<HTMLVideoElement>(null);
   const [visible, setVisible] = useState(false);
