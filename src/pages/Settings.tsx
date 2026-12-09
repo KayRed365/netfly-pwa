@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, Check, ChevronRight, Loader2, Puzzle, ShieldCheck, Trash2 } from 'lucide-react';
+import { ArrowLeft, Check, ChevronRight, FileText, Loader2, Puzzle, ShieldCheck, Trash2 } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import { useAccount } from '@/hooks/use-account';
 import { useProfile, setActiveProfile } from '@/hooks/use-profile';
@@ -222,6 +222,16 @@ export default function Settings() {
             <Row title="Statistiques d'usage anonymes">
               <Toggle on={s.analytics} onChange={(v) => set('analytics', v)} label="Statistiques" />
             </Row>
+            <Link to="/terms" className="pf-row !no-underline">
+              <div className="pf-row-text">
+                <p className="flex items-center gap-2">
+                  <FileText className="h-4 w-4 text-[var(--gold-bright)]" strokeWidth={1.75} />
+                  Conditions d'utilisation
+                </p>
+                <span>Contenu tiers, extensions, données personnelles</span>
+              </div>
+              <ChevronRight className="h-4 w-4 text-white/35" strokeWidth={1.75} />
+            </Link>
           </div>
         </section>
 
