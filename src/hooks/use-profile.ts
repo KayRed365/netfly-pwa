@@ -17,10 +17,31 @@ function emit(next: State) {
   listeners.forEach((l) => l(state));
 }
 
+/**
+ * Aligne silencieusement les .cs3 locaux sur les dépôts du nouveau profil.
+ * Import dynamique volontaire : hors shell natif, ce chemin reste inerte et
+ * n'alourdit pas le bundle initial. L'écran Extensions conserve sa barre de
+ * progression détaillée ; ici on garantit seulement le Zero-Config au switch.
+ */
+async function reconcileNativeExtensions(): Promise<void> {
+  try {
+    const ext = await import('@/lib/native-extensions');
+    if (!ext.nativeExtensionsAvailable()) return;
+    const repos = await ext.loadProfileRepos();
+    await ext.reconcile(repos);
+    window.dispatchEvent(new CustomEvent('netfly:extensions-reconciled', { detail: { count: repos.length } }));
+  } catch (error) {
+    console.warn('[extensions] profile reconciliation failed', error);
+  }
+}
+
 export function setActiveProfile(p: Profile | null) {
   writeActive(p);
   emit({ ...state, active: p });
-  if (p) void hydrateContinueWatching();
+  if (p) {
+    void hydrateContinueWatching();
+    void reconcileNativeExtensions();
+  }
   window.dispatchEvent(new CustomEvent('netfly:profile-changed', { detail: p }));
 }
 
@@ -58,7 +79,10 @@ export function useProfile() {
         const fresh = r.data.profiles.find((p) => p.id === cur.id);
         if (!fresh) setActiveProfile(null);
         else if (JSON.stringify(fresh) !== JSON.stringify(cur)) setActiveProfile(fresh);
-        else void hydrateContinueWatching();
+        else {
+          void hydrateContinueWatching();
+          void reconcileNativeExtensions();
+        }
       }
       refreshLocks();
     })();

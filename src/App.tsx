@@ -27,6 +27,7 @@ const WatchParty = lazy(() => import('./pages/WatchParty'));
 const Download = lazy(() => import('./pages/Download'));
 const Settings = lazy(() => import('./pages/Settings'));
 const Extensions = lazy(() => import('./pages/Extensions'));
+const NativeStatus = lazy(() => import('./pages/NativeStatus'));
 const Terms = lazy(() => import('./pages/Terms'));
 const TitleScans = lazy(() => import('./components/ui/title-scans'));
 const TitleParentalGuard = lazy(() => import('./components/account/title-parental-guard'));
@@ -81,6 +82,7 @@ const App = () => {
               <Route path="/favorites" element={<Favorites />} />
               <Route path="/settings" element={<GuestGate feature="Les paramètres"><Settings /></GuestGate>} />
               <Route path="/extensions" element={<GuestGate feature="Les extensions"><TermsGate><Extensions /></TermsGate></GuestGate>} />
+              <Route path="/native-status" element={<GuestGate feature="Le diagnostic natif"><NativeStatus /></GuestGate>} />
               <Route path="/watch-party" element={<GuestGate feature="La Watch Party"><WatchParty /></GuestGate>} />
               <Route path="/watch-party/:code" element={<GuestGate feature="La Watch Party"><WatchParty /></GuestGate>} />
               <Route path="/download" element={<GuestGate feature="Les téléchargements"><Download /></GuestGate>} />
