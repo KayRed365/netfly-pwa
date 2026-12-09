@@ -1,0 +1,16 @@
+[phases.setup]
+nixPkgs = ["nodejs_20"]
+
+[phases.install]
+# package-lock.json n'inclut pas react-window / @types/react-window : `npm ci` echoue.
+# On resynchronise le lockfile (sans toucher node_modules), puis installation stricte.
+cmds = [
+  "npm install --package-lock-only --no-audit --no-fund",
+  "npm ci --no-audit --no-fund"
+]
+
+[phases.build]
+cmds = ["npm run build"]
+
+[start]
+cmd = "npm start"
