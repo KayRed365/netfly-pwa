@@ -1,0 +1,271 @@
+/**
+ * Extensions CloudStream par profil : Supabase <-> disque natif.
+ *
+ * Pourquoi ce module vit dans la PWA : la fenêtre Tauri charge cette PWA
+ * depuis Railway. L'écran Extensions que l'utilisateur voit réellement est
+ * donc celui de la PWA, pas l'UI de démonstration du dépôt natif. La PWA ne
+ * peut pas importer @tauri-apps/api (bundle web), elle passe par
+ * window.__TAURI__.core.invoke, injecté grâce à `withGlobalTauri: true`, et le
+ * domaine Railway est autorisé dans `capabilities.remote.urls`.
+ *
+ * Modèle :
+ * - La liste des dépôts (URL, nom, activé) est propre au PROFIL et stockée dans
+ *   app_profile_repos via les RPC SECURITY DEFINER existantes. Le navigateur ne
+ *   touche jamais la table.
+ * - Les fichiers .cs3 vivent sur le disque de l'appareil. `reconcile()` aligne
+ *   le disque sur la liste du profil : un dépôt activé est téléchargé
+ *   (repo_install_all, cache d'une heure côté Rust, plugins déjà à jour
+ *   ignorés), un dépôt désactivé ou supprimé voit ses .cs3 effacés
+ *   (repo_remove_repo).
+ * - Hors application native (navigateur classique), tout est inactif : on ne
+ *   lit ni n'écrit rien côté disque, et l'écran affiche un message explicatif.
+ */
+
+import { supabase, isSupabaseConfigured } from '@/integrations/supabase/client';
+import { sessionToken } from '@/lib/account';
+import { activeProfileId } from '@/lib/profile-storage';
+
+/* ------------------------------------------------------------------ */
+/* Dépôts intégrés                                                     */
+/* ------------------------------------------------------------------ */
+
+export interface ExtRepo {
+  url: string;
+  name: string;
+  note?: string;
+  enabled: boolean;
+  builtin: boolean;
+}
+
+/** Mêmes 7 dépôts que le shell natif (`repos.ts`), mêmes URL vérifiées. */
+export const BUILTIN_REPOS: Array<Omit<ExtRepo, 'enabled' | 'builtin'> & { defaultEnabled: boolean }> = [
+  { url: 'https://raw.githubusercontent.com/ycngmn/CuxPlug/main/repo.json', name: 'CuxPlug', note: 'Anime + FR', defaultEnabled: true },
+  { url: 'https://raw.githubusercontent.com/zzikozz/frenchCS/main/repo.json', name: 'frenchCS (zzikozz)', note: 'Contenu FR', defaultEnabled: true },
+  { url: 'https://raw.githubusercontent.com/self-similarity/MegaRepo/builds/repo.json', name: 'MegaRepo', note: 'Le plus gros', defaultEnabled: false },
+  { url: 'https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json', name: 'Phisher', note: 'Anime + IPTV + Films', defaultEnabled: true },
+  { url: 'https://raw.githubusercontent.com/Sushan64/NetMirror-Extension/builds/Netflix.json', name: 'NetMirror', note: 'Miroirs OTT', defaultEnabled: true },
+  { url: 'https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/main/CNC.json', name: 'CNC Verse', note: 'OTT + MovieBox', defaultEnabled: false },
+  { url: 'https://raw.githubusercontent.com/SaurabhKaperwan/CSX/builds/CS.json', name: 'CSX', note: 'CineStream', defaultEnabled: false },
+];
+
+const BUILTIN_URLS = new Set(BUILTIN_REPOS.map((r) => r.url));
+
+/* ------------------------------------------------------------------ */
+/* Accès au shell natif                                                */
+/* ------------------------------------------------------------------ */
+
+type TauriWindow = Window & {
+  __TAURI__?: {
+    core?: { invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T> };
+    event?: {
+      listen?: <T>(event: string, cb: (e: { payload: T }) => void) => Promise<() => void>;
+    };
+  };
+};
+
+function tauri() {
+  if (typeof window === 'undefined') return null;
+  const t = (window as TauriWindow).__TAURI__;
+  return t?.core?.invoke ? t : null;
+}
+
+/** Vrai uniquement dans l'EXE / l'APK, quand les commandes Rust sont joignables. */
+export function nativeExtensionsAvailable(): boolean {
+  return tauri() !== null;
+}
+
+async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const t = tauri();
+  if (!t?.core?.invoke) throw new Error('shell_natif_absent');
+  return t.core.invoke<T>(cmd, args);
+}
+
+export interface InstalledPlugin {
+  name: string;
+  version?: string;
+  language?: string;
+  types: string[];
+  url: string;
+  repository: string;
+  installedPath?: string;
+  repoUrl?: string;
+}
+
+export interface InstallProgress {
+  repo: string;
+  name: string;
+  done: number;
+  total: number;
+  ok: boolean;
+  error?: string;
+}
+
+const LANGS = ['fr', 'en'];
+const TYPES = ['Movie', 'TvSeries', 'Anime'];
+
+export const nativeExt = {
+  installed: () => invoke<InstalledPlugin[]>('repo_installed_plugins'),
+  installAll: (repoUrl: string, force = false) =>
+    invoke<InstalledPlugin[]>('repo_install_all', { repoUrl, languages: LANGS, types: TYPES, force }),
+  removeRepo: (repoUrl: string) => invoke<number>('repo_remove_repo', { repoUrl }),
+  async onProgress(cb: (p: InstallProgress) => void): Promise<() => void> {
+    const listen = tauri()?.event?.listen;
+    if (!listen) return () => undefined;
+    return listen<InstallProgress>('plugin-install-progress', (e) => cb(e.payload));
+  },
+};
+
+/* ------------------------------------------------------------------ */
+/* Supabase (par profil)                                               */
+/* ------------------------------------------------------------------ */
+
+type Rpc = Record<string, unknown>;
+
+async function rpc(fn: string, args: Rpc): Promise<Rpc | null> {
+  if (!isSupabaseConfigured) return null;
+  const { data, error } = await (supabase as unknown as {
+    rpc: (f: string, a: Rpc) => Promise<{ data: unknown; error: unknown }>;
+  }).rpc(fn, args);
+  if (error) return null;
+  return (data || null) as Rpc | null;
+}
+
+function ctx() {
+  const token = sessionToken();
+  const profileId = activeProfileId();
+  return token && profileId ? { p_token: token, p_profile_id: profileId } : null;
+}
+
+type StoredRepo = { url: string; name: string | null; enabled: boolean };
+
+async function fetchStored(): Promise<StoredRepo[] | null> {
+  const c = ctx();
+  if (!c) return null;
+  const d = await rpc('profile_repos_list', c);
+  if (!d || d.ok !== true || !Array.isArray(d.items)) return null;
+  return (d.items as Rpc[]).map((i) => ({
+    url: String(i.url || ''),
+    name: i.name ? String(i.name) : null,
+    enabled: i.enabled !== false,
+  }));
+}
+
+async function storeRepo(url: string, name: string, enabled: boolean): Promise<boolean> {
+  const c = ctx();
+  if (!c) return false;
+  const d = await rpc('profile_repos_set', { ...c, p_repo_url: url, p_repo_name: name, p_enabled: enabled });
+  return Boolean(d && d.ok === true);
+}
+
+async function unstoreRepo(url: string): Promise<boolean> {
+  const c = ctx();
+  if (!c) return false;
+  const d = await rpc('profile_repos_remove', { ...c, p_repo_url: url });
+  return Boolean(d && d.ok === true);
+}
+
+/**
+ * Liste des dépôts du profil actif, fusionnée avec les dépôts intégrés.
+ * Un profil qui n'a encore rien enregistré reçoit les valeurs par défaut,
+ * écrites une fois en base pour que ses autres appareils les retrouvent.
+ */
+export async function loadProfileRepos(): Promise<ExtRepo[]> {
+  const stored = await fetchStored();
+  const byUrl = new Map<string, StoredRepo>((stored || []).map((s) => [s.url, s]));
+
+  if (stored && stored.length === 0) {
+    await Promise.all(BUILTIN_REPOS.map((b) => storeRepo(b.url, b.name, b.defaultEnabled)));
+    BUILTIN_REPOS.forEach((b) => byUrl.set(b.url, { url: b.url, name: b.name, enabled: b.defaultEnabled }));
+  }
+
+  const builtins: ExtRepo[] = BUILTIN_REPOS.map((b) => ({
+    url: b.url,
+    name: b.name,
+    note: b.note,
+    builtin: true,
+    enabled: byUrl.get(b.url)?.enabled ?? b.defaultEnabled,
+  }));
+  const custom: ExtRepo[] = [...byUrl.values()]
+    .filter((s) => !BUILTIN_URLS.has(s.url))
+    .map((s) => ({ url: s.url, name: s.name || hostOf(s.url), builtin: false, enabled: s.enabled }));
+
+  return [...builtins, ...custom];
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return url;
+  }
+}
+
+/** Valide une URL de dépôt avant tout appel réseau. Renvoie un message lisible ou null. */
+export function validateRepoUrl(url: string): string | null {
+  const u = url.trim();
+  if (!/^https?:\/\//i.test(u)) return "L'adresse doit commencer par https://";
+  try {
+    const parsed = new URL(u);
+    if (!/\.json$/i.test(parsed.pathname)) return 'Il faut le lien direct vers le fichier repo.json.';
+  } catch {
+    return 'Adresse invalide.';
+  }
+  return null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Actions utilisateur                                                 */
+/* ------------------------------------------------------------------ */
+
+/** Active / désactive un dépôt : enregistre en base puis aligne le disque. */
+export async function setRepoEnabled(repo: ExtRepo, enabled: boolean): Promise<void> {
+  await storeRepo(repo.url, repo.name, enabled);
+  if (!nativeExtensionsAvailable()) return;
+  if (enabled) await nativeExt.installAll(repo.url);
+  else await nativeExt.removeRepo(repo.url);
+}
+
+/** Ajoute un dépôt personnalisé, activé, et lance son téléchargement. */
+export async function addCustomRepo(url: string, name: string): Promise<{ ok: boolean; error?: string }> {
+  const err = validateRepoUrl(url);
+  if (err) return { ok: false, error: err };
+  const clean = url.trim();
+  const ok = await storeRepo(clean, name.trim() || hostOf(clean), true);
+  if (!ok) return { ok: false, error: "Impossible d'enregistrer le dépôt sur ton compte." };
+  if (nativeExtensionsAvailable()) {
+    try {
+      await nativeExt.installAll(clean, true);
+    } catch (e) {
+      return { ok: false, error: `Dépôt enregistré, mais le téléchargement a échoué : ${String(e)}` };
+    }
+  }
+  return { ok: true };
+}
+
+/** Supprime un dépôt personnalisé : base + fichiers .cs3 sur le disque. */
+export async function removeCustomRepo(repo: ExtRepo): Promise<void> {
+  if (repo.builtin) return;
+  await unstoreRepo(repo.url);
+  if (nativeExtensionsAvailable()) await nativeExt.removeRepo(repo.url);
+}
+
+/**
+ * Aligne le disque de l'appareil sur la liste du profil.
+ * Appelé à l'ouverture de l'écran et à chaque changement de profil.
+ * Séquentiel entre dépôts (barre de progression lisible), parallèle à
+ * l'intérieur d'un dépôt côté Rust (4 téléchargements simultanés).
+ */
+export async function reconcile(repos: ExtRepo[]): Promise<{ installed: number; removed: number }> {
+  if (!nativeExtensionsAvailable()) return { installed: 0, removed: 0 };
+  let removed = 0;
+  for (const r of repos.filter((x) => !x.enabled)) {
+    // eslint-disable-next-line no-await-in-loop
+    removed += await nativeExt.removeRepo(r.url).catch(() => 0);
+  }
+  for (const r of repos.filter((x) => x.enabled)) {
+    // eslint-disable-next-line no-await-in-loop
+    await nativeExt.installAll(r.url).catch(() => []);
+  }
+  const installed = (await nativeExt.installed().catch(() => [])).length;
+  return { installed, removed };
+}
