@@ -20,21 +20,21 @@ jobs:
         run: |
           echo "os      : $(uname -a)"
           echo "node    : $(node -v 2>/dev/null || echo 'not yet installed')"
-          echo "runner  : ${{ runner.os }}"
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      # package.json et package-lock.json peuvent diverger quand une
-      # dependance est ajoutee sans regenerer le lock (cas react-window).
-      # `npm ci` echoue alors en quelques secondes. On resynchronise le lock
-      # d'abord, puis on garde l'installation stricte.
       - name: Resync lockfile
         run: npm install --package-lock-only --no-audit --no-fund
 
       - name: Install
         run: npm ci --prefer-offline --no-audit --no-fund
+
+      # Outils de test installes a la volee : pas de modification du lockfile
+      # (Railway reste sur exactement les memes dependances).
+      - name: Install test runner
+        run: npm install --no-save --no-audit --no-fund vitest@^2.1.9
 
       - name: Unit tests (vitest)
         run: npx vitest run

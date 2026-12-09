@@ -22,14 +22,16 @@ jobs:
         run: npm install --package-lock-only --no-audit --no-fund
       - name: Install
         run: npm ci --prefer-offline --no-audit --no-fund
-      - name: Install Playwright browser
-        run: npx playwright install --with-deps chromium
+      - name: Install Playwright
+        run: |
+          npm install --no-save --no-audit --no-fund @playwright/test@^1.49.0
+          npx playwright install --with-deps chromium
       - name: Build
         run: npm run build
       - name: E2E (Playwright)
         run: npx playwright test
-      - name: Rapport en cas d'echec
-        if: failure()
+      - name: Rapport
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: playwright-report
