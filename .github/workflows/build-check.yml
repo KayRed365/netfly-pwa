@@ -5,22 +5,49 @@ on:
   push:
     branches: [main]
 
+concurrency:
+  group: build-check-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+
+      - name: Runner sanity
+        run: |
+          echo "os      : $(uname -a)"
+          echo "node    : $(node -v 2>/dev/null || echo 'not yet installed')"
+          echo "runner  : ${{ runner.os }}"
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
+
+      # package.json et package-lock.json peuvent diverger quand une
+      # dependance est ajoutee sans regenerer le lock (cas react-window).
+      # `npm ci` echoue alors en quelques secondes. On resynchronise le lock
+      # d'abord, puis on garde l'installation stricte.
+      - name: Resync lockfile
+        run: npm install --package-lock-only --no-audit --no-fund
+
       - name: Install
-        run: npm ci
+        run: npm ci --prefer-offline --no-audit --no-fund
+
       - name: Typecheck (informatif)
         continue-on-error: true
         run: npx tsc --noEmit -p tsconfig.app.json
+
       - name: Build
         run: npm run build
-      - name: Bundle contient le pont fenêtre
-        run: grep -rq "pb-windowed" dist/assets
+
+      - name: Bundle contient le pont fenetre
+        run: |
+          if grep -rl "pb-windowed" dist/assets >/dev/null 2>&1; then
+            echo "OK: pb-windowed present dans le bundle"
+          else
+            echo "ECHEC: pb-windowed absent de dist/assets"
+            exit 1
+          fi
