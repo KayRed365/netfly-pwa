@@ -19,7 +19,7 @@ import {
 } from '@/lib/native-extensions';
 import '@/styles/profiles.css';
 
-/** Plugins mis en avant : ceux qui couvrent le plus de contenu FR / anime. */
+/** Modules mis en avant : ceux qui couvrent le plus de contenu FR / anime. */
 const PRIORITY = ['senpaistream', 'crunchyroll', 'torrastream', 'netmirror', 'cinetmdb', 'streamplay'];
 
 function isPriority(name: string): boolean {
@@ -59,15 +59,12 @@ export default function Extensions() {
           setTimeout(() => setProgress((cur) => (cur && cur.done >= cur.total ? null : cur)), 1500);
         }
       })
-      .then((fn) => {
-        off = fn;
-      })
+      .then((fn) => { off = fn; })
       .catch(() => undefined);
     return () => off?.();
   }, [native, refreshPlugins]);
 
-  // Chargement de la liste du profil, puis alignement du disque une seule fois
-  // par profil (changer de profil relance la réconciliation).
+  // Liste du profil puis alignement du stockage local une fois par profil.
   useEffect(() => {
     if (isGuest || !active) return;
     let cancelled = false;
@@ -85,18 +82,15 @@ export default function Extensions() {
         refreshPlugins();
       }
     })();
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
   }, [active?.id, isGuest, native, refreshPlugins]);
 
   const toggle = async (repo: ExtRepo) => {
     const next = !repo.enabled;
     setRepos((r) => r.map((x) => (x.url === repo.url ? { ...x, enabled: next } : x)));
     setBusy((b) => ({ ...b, [repo.url]: true }));
-    try {
-      await setRepoEnabled(repo, next);
-    } finally {
+    try { await setRepoEnabled(repo, next); }
+    finally {
       setBusy((b) => ({ ...b, [repo.url]: false }));
       refreshPlugins();
     }
@@ -104,18 +98,12 @@ export default function Extensions() {
 
   const submit = async () => {
     const err = validateRepoUrl(url);
-    if (err) {
-      setError(err);
-      return;
-    }
+    if (err) { setError(err); return; }
     setError(null);
     setBusy((b) => ({ ...b, __add: true }));
     const r = await addCustomRepo(url, name);
     setBusy((b) => ({ ...b, __add: false }));
-    if (!r.ok) {
-      setError(r.error || 'Échec.');
-      return;
-    }
+    if (!r.ok) { setError(r.error || 'Échec.'); return; }
     setUrl('');
     setName('');
     setAdding(false);
@@ -143,7 +131,7 @@ export default function Extensions() {
         <Navbar />
         <div className="set-page text-center">
           <p className="pf-title">Extensions</p>
-          <p className="pf-sub">Connecte-toi pour gérer tes dépôts de sources.</p>
+          <p className="pf-sub">Connecte-toi pour gérer tes dépôts de sources tierces.</p>
         </div>
       </>
     );
@@ -164,17 +152,17 @@ export default function Extensions() {
           <div>
             <p className="text-xl font-semibold">Extensions</p>
             <p className="text-[13px] text-white/45">
-              Active un dépôt : toutes ses sources se téléchargent automatiquement. Aucun bouton
-              « Installer » à cliquer source par source.
+              Active un dépôt : ses modules sont préparés automatiquement. Aucun réglage technique
+              n'est nécessaire source par source.
             </p>
           </div>
         </div>
 
         {!native && (
           <div className="set-card mb-5 py-4 text-[13px] text-white/60">
-            Les sources CloudStream ne s'exécutent que dans l'application Netfly (Windows ou Android).
-            Ici, tu peux déjà choisir tes dépôts : ils suivront ton profil et se téléchargeront tout
-            seuls à l'ouverture de l'application.
+            Les modules de lecture sont disponibles dans l'application Netfly. Tu peux déjà choisir
+            tes dépôts ici : ils suivent ton profil et seront préparés automatiquement à l'ouverture
+            de l'application.
           </div>
         )}
 
@@ -188,7 +176,7 @@ export default function Extensions() {
             </div>
             <p className="text-[13px] text-white/70">
               {showProgress
-                ? `Téléchargement des sources : ${progress!.done}/${progress!.total}${progress!.name ? ` · ${progress!.name}` : ''}`
+                ? `Préparation des modules : ${progress!.done}/${progress!.total}${progress!.name ? ` · ${progress!.name}` : ''}`
                 : 'Synchronisation avec ton profil…'}
             </p>
           </div>
@@ -200,28 +188,14 @@ export default function Extensions() {
             {repos.map((repo) => (
               <div key={repo.url} className="pf-row">
                 <div className="pf-row-text">
-                  <p>
-                    {repo.name}
-                    {!repo.builtin && <span className="ml-2 text-[11px] text-white/40">perso</span>}
-                  </p>
+                  <p>{repo.name}{!repo.builtin && <span className="ml-2 text-[11px] text-white/40">personnel</span>}</p>
                   <span>{repo.note || repo.url.replace(/^https?:\/\//, '').slice(0, 56)}</span>
                 </div>
                 <div className="flex items-center gap-2">
                   {busy[repo.url] && <Loader2 className="h-4 w-4 animate-spin text-white/40" />}
-                  <button
-                    type="button"
-                    className={`pf-switch ${repo.enabled ? 'on' : ''}`}
-                    aria-pressed={repo.enabled}
-                    aria-label={`Activer ${repo.name}`}
-                    onClick={() => toggle(repo)}
-                  />
+                  <button type="button" className={`pf-switch ${repo.enabled ? 'on' : ''}`} aria-pressed={repo.enabled} aria-label={`Activer ${repo.name}`} onClick={() => toggle(repo)} />
                   {!repo.builtin && (
-                    <button
-                      type="button"
-                      className="pf-btn danger !px-3 !py-1.5"
-                      onClick={() => drop(repo)}
-                      aria-label={`Supprimer ${repo.name}`}
-                    >
+                    <button type="button" className="pf-btn danger !px-3 !py-1.5" onClick={() => drop(repo)} aria-label={`Supprimer ${repo.name}`}>
                       <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
                     </button>
                   )}
@@ -232,13 +206,7 @@ export default function Extensions() {
             <div className="px-1 py-3">
               {adding ? (
                 <div className="grid gap-3 sm:grid-cols-[1fr_180px_auto]">
-                  <input
-                    className="pf-input"
-                    placeholder="https://.../repo.json"
-                    value={url}
-                    onChange={(e) => setUrl(e.target.value)}
-                    autoFocus
-                  />
+                  <input className="pf-input" placeholder="Adresse du dépôt" value={url} onChange={(e) => setUrl(e.target.value)} autoFocus />
                   <input className="pf-input" placeholder="Nom (facultatif)" value={name} onChange={(e) => setName(e.target.value)} />
                   <button type="button" className="pf-btn primary justify-center" onClick={submit} disabled={busy.__add}>
                     {busy.__add ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" strokeWidth={1.75} />}
@@ -247,15 +215,9 @@ export default function Extensions() {
                 </div>
               ) : (
                 <div className="flex flex-wrap gap-2">
-                  <button type="button" className="pf-btn" onClick={() => setAdding(true)}>
-                    <Plus className="h-4 w-4" strokeWidth={1.75} />
-                    Ajouter un dépôt
-                  </button>
+                  <button type="button" className="pf-btn" onClick={() => setAdding(true)}><Plus className="h-4 w-4" strokeWidth={1.75} />Ajouter un dépôt</button>
                   {native && (
-                    <button type="button" className="pf-btn" onClick={resync} disabled={syncing}>
-                      <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} strokeWidth={1.75} />
-                      Resynchroniser
-                    </button>
+                    <button type="button" className="pf-btn" onClick={resync} disabled={syncing}><RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} strokeWidth={1.75} />Resynchroniser</button>
                   )}
                 </div>
               )}
@@ -266,27 +228,19 @@ export default function Extensions() {
 
         {native && (
           <section className="set-sec">
-            <h2>Sources prêtes ({plugins.length})</h2>
+            <h2>Modules prêts ({plugins.length})</h2>
             <div className="set-card">
               {plugins.length === 0 ? (
-                <p className="px-1 py-4 text-[13px] text-white/45">
-                  Aucune source pour l'instant. Active un dépôt, le téléchargement démarre tout seul.
-                </p>
+                <p className="px-1 py-4 text-[13px] text-white/45">Aucun module pour l'instant. Active un dépôt : la préparation démarre automatiquement.</p>
               ) : (
                 plugins.map((p) => (
                   <div key={p.name} className="pf-row">
                     <div className="pf-row-text">
                       <p>
                         {p.name}
-                        {isPriority(p.name) && (
-                          <span className="ml-2 rounded-full bg-[var(--gold-bright)]/15 px-2 py-0.5 text-[11px] text-[var(--gold-bright)]">
-                            prioritaire
-                          </span>
-                        )}
+                        {isPriority(p.name) && <span className="ml-2 rounded-full bg-[var(--gold-bright)]/15 px-2 py-0.5 text-[11px] text-[var(--gold-bright)]">prioritaire</span>}
                       </p>
-                      <span>
-                        {(p.language || '??').toUpperCase()} · {(p.types || []).join(', ') || 'tous types'}
-                      </span>
+                      <span>{(p.language || '??').toUpperCase()} · {(p.types || []).join(', ') || 'tous types'}</span>
                     </div>
                     <span className="rounded-full bg-[#7fd1a0]/15 px-2.5 py-1 text-[11px] text-[#7fd1a0]">Prêt</span>
                   </div>
