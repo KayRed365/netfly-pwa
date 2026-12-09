@@ -172,7 +172,7 @@ export default function Extensions() {
 
         {!native && (
           <div className="set-card mb-5 py-4 text-[13px] text-white/60">
-            Les sources CloudStream ne s'exécutent que dans l'application Netfly (Windows ou Android).
+            Les sources ne s'exécutent que dans l'application Netfly (Windows ou Android).
             Ici, tu peux déjà choisir tes dépôts : ils suivront ton profil et se téléchargeront tout
             seuls à l'ouverture de l'application.
           </div>
