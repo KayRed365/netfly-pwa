@@ -11,6 +11,10 @@
 
 import { supabase, isSupabaseConfigured } from '@/integrations/supabase/client';
 import { sessionToken, type AccountAvatar } from '@/lib/account';
+import {
+  ageOf as strictAgeOf,
+  ageFromCertifications as strictAgeFromCertifications,
+} from '@/lib/age-rating';
 
 export type AgeRating = 7 | 10 | 12 | 13 | 16 | 18;
 
@@ -207,42 +211,32 @@ export function settingsOf(p: Profile | null): Required<ProfileSettings> {
 }
 
 /* ------------------------------------------------------------------ */
-/* Filtrage par age (mode Enfant)                                      */
+/* Filtrage par age (mode Enfant) : une seule source de verite         */
 /* ------------------------------------------------------------------ */
 
-/** Mapping large des classifications IMDb (pays:valeur) vers age. */
-const CERT_LABELS: Record<string, number> = {
-  G: 0, U: 0, TP: 0, ALL: 0, AL: 0, A: 0, L: 0, T: 0, TE: 0, AA: 0,
-  PG: 10, M: 12, MA: 15, 'M/12': 12,
-  'PG-13': 13, 'TV-Y': 0, 'TV-G': 0, 'TV-Y7': 7, 'TV-Y7-FV': 7, 'TV-PG': 10, 'TV-14': 14,
-  R: 17, 'TV-MA': 18, 'NC-17': 18, X: 18, XXX: 18,
-  '12A': 12, '15A': 15, '16+': 16, '18+': 18,
-};
-
+/** Âge d'une classification unique. Inconnu = 18. Voir age-rating.ts. */
 export function ageOf(rating?: string | number | null): number {
-  if (rating === null || rating === undefined || rating === '') return 18;
-  if (typeof rating === 'number') return rating;
-  const r = String(rating).toUpperCase().trim();
-  const val = r.includes(':') ? r.split(':').pop() || r : r;
-  const clean = val.replace(/\s+/g, '').replace(/^TV-/, 'TV-');
-  if (clean in CERT_LABELS) return CERT_LABELS[clean];
-  const n = parseInt(clean.replace(/[^0-9]/g, ''), 10);
-  return Number.isFinite(n) ? n : 18;
+  return strictAgeOf(rating);
 }
 
 /**
- * Certifications IMDb : ["AR:13","AU:M","AT:12"]. On ignore les valeurs non
- * parsables et on garde l'age minimal credible. Inconnu complet = 18.
+ * Certifications IMDb multi-pays. Mode STRICT (age-rating.ts) : l'âge le plus
+ * élevé parmi les pays reconnus est retenu. Aucune classification = 18.
  */
 export function ageFromCertifications(certs?: string[] | null): number {
-  if (!certs?.length) return 18;
-  const ages = certs
-    .map((c) => ageOf(c))
-    .filter((n) => Number.isFinite(n) && n >= 0 && n <= 21);
-  return ages.length ? Math.min(...ages) : 18;
+  return strictAgeFromCertifications(certs);
 }
 
-export function allowedFor(p: Profile | null, rating?: string | number | null): boolean {
+/**
+ * Accepte une classification unique ou la liste complète des certifications.
+ * Un profil adulte voit tout ; un profil Enfant n'accède qu'aux titres dont
+ * l'âge strict est inférieur ou égal à son âge maximal.
+ */
+export function allowedFor(
+  p: Profile | null,
+  rating?: string | number | string[] | null,
+): boolean {
   if (!p || !p.is_kid) return true;
-  return ageOf(rating) <= p.max_age;
+  const age = Array.isArray(rating) ? strictAgeFromCertifications(rating) : strictAgeOf(rating);
+  return age <= p.max_age;
 }

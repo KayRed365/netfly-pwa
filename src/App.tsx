@@ -13,6 +13,8 @@ import AppPromo from './components/pwa/AppPromo';
 import NativeUpdatePrompt from './components/pwa/NativeUpdatePrompt';
 import GuestGate from './components/account/guest-gate';
 import ProfileGate from './components/account/profile-gate';
+import AuthGate from './components/account/auth-gate';
+import DriveBanner from './components/account/drive-banner';
 import KidsAmbiance from './components/account/kids-ambiance';
 import TermsGate from './components/legal/TermsGate';
 
@@ -58,37 +60,46 @@ const App = () => {
         <NativeUpdatePrompt />
         <BrowserRouter>
           <KidsAmbiance />
+          {/* Le sélecteur de profil se rend en overlay, indépendamment du gate. */}
           <ProfileGate />
-          <Suspense fallback={<RouteFallback />}>
-            <Routes>
-              <Route path="/" element={<Index />} />
-              <Route path="/browse" element={<Browse />} />
-              <Route path="/search" element={<Search />} />
-              <Route path="/terms" element={<Terms />} />
-              <Route path="/conditions" element={<Terms />} />
-              <Route
-                path="/t/:token"
-                element={
-                  <>
-                    <TitleDetail />
-                    <div className="bg-background pb-16"><TitleScans /></div>
-                    <TitleParentalGuard />
-                  </>
-                }
-              />
-              <Route path="/movie" element={<MovieDetail />} />
-              <Route path="/series" element={<SeriesDetail />} />
-              <Route path="/live" element={<LiveTV />} />
-              <Route path="/favorites" element={<Favorites />} />
-              <Route path="/settings" element={<GuestGate feature="Les paramètres"><Settings /></GuestGate>} />
-              <Route path="/extensions" element={<GuestGate feature="Les extensions"><TermsGate><Extensions /></TermsGate></GuestGate>} />
-              <Route path="/native-status" element={<GuestGate feature="Le diagnostic natif"><NativeStatus /></GuestGate>} />
-              <Route path="/watch-party" element={<GuestGate feature="La Watch Party"><WatchParty /></GuestGate>} />
-              <Route path="/watch-party/:code" element={<GuestGate feature="La Watch Party"><WatchParty /></GuestGate>} />
-              <Route path="/download" element={<GuestGate feature="Les téléchargements"><Download /></GuestGate>} />
-              <Route path="*" element={<NotFound />} />
-            </Routes>
-          </Suspense>
+          <DriveBanner />
+          {/*
+           * AuthGate ne monte le routeur qu'une fois la session confirmée et un
+           * profil choisi. Avant ce point : écran logo (loading) ou rien (pick),
+           * donc ni navbar, ni catalogue, ni recherche ne clignotent.
+           */}
+          <AuthGate>
+            <Suspense fallback={<RouteFallback />}>
+              <Routes>
+                <Route path="/" element={<Index />} />
+                <Route path="/browse" element={<Browse />} />
+                <Route path="/search" element={<Search />} />
+                <Route path="/terms" element={<Terms />} />
+                <Route path="/conditions" element={<Terms />} />
+                <Route
+                  path="/t/:token"
+                  element={
+                    <>
+                      <TitleDetail />
+                      <div className="bg-background pb-16"><TitleScans /></div>
+                      <TitleParentalGuard />
+                    </>
+                  }
+                />
+                <Route path="/movie" element={<MovieDetail />} />
+                <Route path="/series" element={<SeriesDetail />} />
+                <Route path="/live" element={<LiveTV />} />
+                <Route path="/favorites" element={<Favorites />} />
+                <Route path="/settings" element={<GuestGate feature="Les paramètres"><Settings /></GuestGate>} />
+                <Route path="/extensions" element={<GuestGate feature="Les extensions"><TermsGate><Extensions /></TermsGate></GuestGate>} />
+                <Route path="/native-status" element={<GuestGate feature="Le diagnostic natif"><NativeStatus /></GuestGate>} />
+                <Route path="/watch-party" element={<GuestGate feature="La Watch Party"><WatchParty /></GuestGate>} />
+                <Route path="/watch-party/:code" element={<GuestGate feature="La Watch Party"><WatchParty /></GuestGate>} />
+                <Route path="/download" element={<GuestGate feature="Les téléchargements"><Download /></GuestGate>} />
+                <Route path="*" element={<NotFound />} />
+              </Routes>
+            </Suspense>
+          </AuthGate>
         </BrowserRouter>
       </TooltipProvider>
     </QueryClientProvider>
