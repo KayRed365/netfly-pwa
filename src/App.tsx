@@ -25,6 +25,7 @@ const Favorites = lazy(() => import('./pages/Favorites'));
 const WatchParty = lazy(() => import('./pages/WatchParty'));
 const Download = lazy(() => import('./pages/Download'));
 const Settings = lazy(() => import('./pages/Settings'));
+const Extensions = lazy(() => import('./pages/Extensions'));
 const TitleScans = lazy(() => import('./components/ui/title-scans'));
 const TitleParentalGuard = lazy(() => import('./components/account/title-parental-guard'));
 
@@ -74,6 +75,7 @@ const App = () => {
               <Route path="/live" element={<LiveTV />} />
               <Route path="/favorites" element={<Favorites />} />
               <Route path="/settings" element={<GuestGate feature="Les paramètres"><Settings /></GuestGate>} />
+              <Route path="/extensions" element={<GuestGate feature="Les extensions"><Extensions /></GuestGate>} />
               <Route path="/watch-party" element={<GuestGate feature="La Watch Party"><WatchParty /></GuestGate>} />
               <Route path="/watch-party/:code" element={<GuestGate feature="La Watch Party"><WatchParty /></GuestGate>} />
               <Route path="/download" element={<GuestGate feature="Les téléchargements"><Download /></GuestGate>} />
