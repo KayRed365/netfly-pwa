@@ -13,6 +13,7 @@ import AppPromo from './components/pwa/AppPromo';
 import GuestGate from './components/account/guest-gate';
 import ProfileGate from './components/account/profile-gate';
 import KidsAmbiance from './components/account/kids-ambiance';
+import TermsGate from './components/legal/TermsGate';
 
 // Les écrans qui embarquent le Player, la Watch Party, les scans, les
 // réglages ou les téléchargements sont exclus du bundle initial. Ils ne sont
@@ -26,6 +27,7 @@ const WatchParty = lazy(() => import('./pages/WatchParty'));
 const Download = lazy(() => import('./pages/Download'));
 const Settings = lazy(() => import('./pages/Settings'));
 const Extensions = lazy(() => import('./pages/Extensions'));
+const Terms = lazy(() => import('./pages/Terms'));
 const TitleScans = lazy(() => import('./components/ui/title-scans'));
 const TitleParentalGuard = lazy(() => import('./components/account/title-parental-guard'));
 
@@ -60,6 +62,7 @@ const App = () => {
               <Route path="/" element={<Index />} />
               <Route path="/browse" element={<Browse />} />
               <Route path="/search" element={<Search />} />
+              <Route path="/terms" element={<Terms />} />
               <Route
                 path="/t/:token"
                 element={
@@ -75,7 +78,7 @@ const App = () => {
               <Route path="/live" element={<LiveTV />} />
               <Route path="/favorites" element={<Favorites />} />
               <Route path="/settings" element={<GuestGate feature="Les paramètres"><Settings /></GuestGate>} />
-              <Route path="/extensions" element={<GuestGate feature="Les extensions"><Extensions /></GuestGate>} />
+              <Route path="/extensions" element={<GuestGate feature="Les extensions"><TermsGate><Extensions /></TermsGate></GuestGate>} />
               <Route path="/watch-party" element={<GuestGate feature="La Watch Party"><WatchParty /></GuestGate>} />
               <Route path="/watch-party/:code" element={<GuestGate feature="La Watch Party"><WatchParty /></GuestGate>} />
               <Route path="/download" element={<GuestGate feature="Les téléchargements"><Download /></GuestGate>} />
