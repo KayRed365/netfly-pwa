@@ -1,5 +1,9 @@
 import { nativeExtensionsAvailable, nativeExt, type InstalledPlugin } from '@/lib/native-extensions';
 import { dedupeSources, type ExtractedSource } from '@/lib/extractors';
+import { isDirectStream, normalizeNativeLinks as normalizePure } from '@/lib/native-sources-pure';
+
+// Réexport pour compatibilité des imports existants et des tests.
+export { isDirectStream } from '@/lib/native-sources-pure';
 
 type TauriWindow = Window & {
   __TAURI__?: {
@@ -11,7 +15,19 @@ type TauriWindow = Window & {
 type BridgeResponse<T = unknown> = { ok: boolean; result?: T; error?: { code?: string; message?: string; details?: string } };
 type SearchPayload = { event?: string; plugin?: string; results?: Array<{ name?: string; title?: string; url?: string; data?: string }> };
 type SearchEnvelope = SearchPayload & { data?: SearchPayload };
-type LinkResult = { host?: string; source?: string; name?: string; url?: string; type?: string; quality?: string | number; lang?: string };
+
+/** Réponse `loadLinks()` du pont -> flux directs (ExtractedSource). */
+export function normalizeNativeLinks(result: unknown): ExtractedSource[] {
+  return normalizePure(result).map((s) => ({
+    url: s.url,
+    hoster: s.hoster,
+    lang: s.lang,
+    quality: s.quality,
+    type: s.type,
+    provider: s.provider,
+    direct: true,
+  }));
+}
 
 function tauri() {
   if (typeof window === 'undefined') return null;
@@ -23,28 +39,6 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
   const t = tauri();
   if (!t?.core?.invoke) throw new Error('shell_natif_absent');
   return t.core.invoke<T>(cmd, args);
-}
-
-export function isDirectStream(url: string, type?: string) {
-  const u = url.toLowerCase().split('?')[0];
-  const t = String(type || '').toLowerCase();
-  return t === 'hls' || t === 'mp4' || u.endsWith('.m3u8') || u.endsWith('.mp4');
-}
-
-export function normalizeNativeLinks(result: unknown): ExtractedSource[] {
-  const obj = (result || {}) as { links?: unknown[]; sources?: unknown[] };
-  const raw = Array.isArray(result) ? result : Array.isArray(obj.links) ? obj.links : Array.isArray(obj.sources) ? obj.sources : [];
-  return (raw as LinkResult[])
-    .map((x) => ({
-      url: String(x.url || ''),
-      hoster: String(x.host || x.source || x.name || 'Plugin'),
-      lang: x.lang || undefined,
-      quality: x.quality ? String(x.quality) : undefined,
-      type: (String(x.type || '').toLowerCase().includes('hls') || String(x.url || '').toLowerCase().includes('.m3u8') ? 'hls' : 'mp4') as 'hls' | 'mp4',
-      provider: x.source || x.host || undefined,
-      direct: true,
-    }))
-    .filter((x) => x.url && isDirectStream(x.url, x.type));
 }
 
 async function searchInstalled(plugins: InstalledPlugin[], query: string, timeoutMs = 6500) {
@@ -91,3 +85,5 @@ export async function nativeDirectSources(query: { title: string; originalTitle?
   }
   return dedupeSources(links).slice(0, 12);
 }
+
+void isDirectStream;
