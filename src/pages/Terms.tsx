@@ -1,9 +1,10 @@
 import { Link } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
+import { TERMS_VERSION } from '@/lib/terms';
 import '@/styles/profiles.css';
 
-export const TERMS_VERSION = '2026-12-09';
+export { TERMS_VERSION };
 
 const SECTIONS: Array<{ title: string; body: string[] }> = [
   {
