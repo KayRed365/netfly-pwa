@@ -2,20 +2,17 @@ import { PLAYER_URL } from './player-bridge';
 import { pickStrictCandidate, sourceFingerprint } from './source-match';
 
 /**
- * Sources extraites par le Netfly Player (via Onyx).
+ * Sources d'un titre, fusionnées depuis deux origines :
  *
- * 1. recherche du titre chez le Player (/api/catalog/search), groupes vod ET anime
- *    interrogés EN PARALLÈLE puis fusionnés ;
- * 2. choix STRICT de l'entrée (source-match.ts) : IMDb exact si connu, type exact
- *    (film ≠ série), année compatible (±1). AUCUN repli vers une année différente
- *    ni vers « le premier homonyme » : c'est ce repli qui faisait lancer un film
- *    de 3 h sans rapport à la place d'Avengers: Doomsday ;
- * 3. extraction des flux (/api/catalog/sources) ;
- * 4. leurres écartés (Voe : vidéo de test), doublons retirés par empreinte
- *    (même hash/chemin média + même langue), HLS puis MP4. Les lecteurs iframe
- *    ne sont jamais renvoyés, sauf demande explicite `embeds: true`.
+ * A. Application native (fenêtre Tauri) : les modules installés sur le disque
+ *    sont interrogés via le pont (recherche parallèle puis loadLinks). Seuls les
+ *    flux directs .m3u8 / .mp4 sont conservés. Ils passent EN PREMIER.
+ * B. Netfly Player (via Onyx) : recherche du titre, choix STRICT de l'entrée
+ *    (IMDb exact, type exact, année ±1, aucun repli vers un homonyme), puis
+ *    extraction des flux.
  *
- * La clé d'API reste côté serveur du Player. En cas d'échec, renvoie [].
+ * Les lecteurs iframe ne sont jamais renvoyés, sauf demande explicite
+ * `embeds: true`. Doublons retirés par empreinte (hash/chemin média + langue).
  */
 
 export interface ExtractedSource {
@@ -31,11 +28,9 @@ export interface ExtractedSource {
 
 export interface ExtractQuery {
   title: string;
-  /** Titre original (IMDb) : souvent celui qu'utilisent les sites anime. */
   originalTitle?: string;
   year?: number;
   kind: 'movie' | 'series';
-  /** Identifiant IMDb (tt…) : prioritaire sur le titre quand le catalogue le fournit. */
   imdbId?: string;
   season?: number;
   episode?: number;
@@ -48,11 +43,6 @@ const CACHE = new Map<string, { at: number; data: ExtractedSource[] }>();
 const TTL = 10 * 60 * 1000;
 const KNOWN = /^(uqload|voe|dood|vidzy|vidmoly|filemoon|ansembed|vidara|streamtape|mixdrop|sibnet|sendvid|frembed|multiup|smoothpre)/i;
 
-/**
- * Vrai nom de l'hébergeur à partir de l'URL. L'API se trompe souvent : tous les
- * liens `trakx.lol` sont étiquetés « Dood » alors que le segment de chemin dit
- * lequel c'est réellement (voe1 → Voe, moon2 → DoodStream, fembed44 → Fembed).
- */
 function hosterName(raw: string, url: string): string {
   const name = String(raw || '').trim();
   let host = '';
@@ -64,7 +54,6 @@ function hosterName(raw: string, url: string): string {
   } catch {
     /* URL invalide : on garde le nom fourni */
   }
-
   if (/trakx\.lol$/i.test(host)) {
     const seg = pathname.replace(/\/+/g, '/').split('/').filter(Boolean)[0] || '';
     if (/^voe/i.test(seg)) return 'Voe';
@@ -81,7 +70,6 @@ function hosterName(raw: string, url: string): string {
   if (/smoothpre/i.test(host)) return 'Smoothpre';
   if (/dood|d0o0d|ds2play|dsvplay/i.test(host)) return 'Dood';
   if (/^\/e\/[a-z0-9]{10,16}\/?$/i.test(pathname)) return 'Voe';
-
   if (KNOWN.test(name)) return name;
   return name || 'Lecteur';
 }
@@ -113,7 +101,6 @@ export function normTitle(s: string): string {
     .replace(/\s+/g, ' ');
 }
 
-/** Variantes de recherche, de la plus précise à la plus large. */
 function searchVariants(p: ExtractQuery): string[] {
   const base = [p.title, p.originalTitle].filter(Boolean) as string[];
   const out: string[] = [];
@@ -138,15 +125,8 @@ function searchVariants(p: ExtractQuery): string[] {
 }
 
 function pickEntry(entries: any[], p: ExtractQuery, group?: 'anime'): any | null {
-  // Le groupe anime n'expose pas toujours le type : on ne filtre alors pas dessus,
-  // mais l'année et l'IMDb restent strictes.
   const normalized = group === 'anime' ? entries.map((e) => ({ ...e, kind: e?.kind ?? null })) : entries;
-  return pickStrictCandidate(normalized, {
-    titles: searchVariants(p),
-    year: p.year,
-    kind: p.kind,
-    imdbId: p.imdbId,
-  });
+  return pickStrictCandidate(normalized, { titles: searchVariants(p), year: p.year, kind: p.kind, imdbId: p.imdbId });
 }
 
 async function sourcesForGroup(p: ExtractQuery, group?: 'anime'): Promise<ExtractedSource[]> {
@@ -162,15 +142,9 @@ async function sourcesForGroup(p: ExtractQuery, group?: 'anime'): Promise<Extrac
     if (pick) break;
   }
   if (!pick?.refs?.length) return [];
-
-  const q = new URLSearchParams({
-    refs: JSON.stringify(pick.refs),
-    sa: String(p.season || 1),
-    epi: String(p.episode || 1),
-  });
+  const q = new URLSearchParams({ refs: JSON.stringify(pick.refs), sa: String(p.season || 1), epi: String(p.episode || 1) });
   const r = await getJson(`${PLAYER_URL}/api/catalog/sources?${q.toString()}`, 30000);
   const list: any[] = Array.isArray(r?.sources) ? r.sources : [];
-
   return list
     .filter((x) => x?.success !== false && x?.url && !DECOY.test(String(x.url)))
     .filter((x) => x.type === 'hls' || x.type === 'mp4' || (withEmbeds && x.type === 'embed'))
@@ -198,23 +172,48 @@ export function dedupeSources<T extends { url: string; lang?: string }>(list: T[
   });
 }
 
+/**
+ * Fusion finale, testée hors réseau : natifs d'abord (flux directs des modules
+ * installés), puis Player. Un iframe n'est conservé que si `embeds` est vrai.
+ */
+export function mergeSourceLists(native: ExtractedSource[], player: ExtractedSource[], embeds = false): ExtractedSource[] {
+  const all = [...native.map((s) => ({ ...s, direct: true })), ...player];
+  const kept = all.filter((s) => s.url && (s.type === 'hls' || s.type === 'mp4' || (embeds && s.type === 'embed')));
+  const nativeKeys = new Set(native.map((s) => sourceFingerprint(s.url, s.lang)));
+  return dedupeSources(kept).sort((a, b) => {
+    const na = nativeKeys.has(sourceFingerprint(a.url, a.lang)) ? 0 : 1;
+    const nb = nativeKeys.has(sourceFingerprint(b.url, b.lang)) ? 0 : 1;
+    if (na !== nb) return na - nb;
+    const ra = RANK[a.type] * 2 - (a.direct && a.type === 'hls' ? 1 : 0);
+    const rb = RANK[b.type] * 2 - (b.direct && b.type === 'hls' ? 1 : 0);
+    return ra - rb;
+  });
+}
+
+/** Sources natives, chargées paresseusement : hors application native, []. */
+async function nativeSources(p: ExtractQuery): Promise<ExtractedSource[]> {
+  if (typeof window === 'undefined' || !(window as { __TAURI__?: unknown }).__TAURI__) return [];
+  try {
+    const m = await import('./native-sources');
+    return await m.nativeDirectSources({ title: p.title, originalTitle: p.originalTitle, season: p.season, episode: p.episode });
+  } catch {
+    return [];
+  }
+}
+
 export async function extractedSources(p: ExtractQuery): Promise<ExtractedSource[]> {
-  if (!PLAYER_URL || !p.title) return [];
+  if (!p.title) return [];
   const key = JSON.stringify(p);
   const hit = CACHE.get(key);
   if (hit && Date.now() - hit.at < TTL) return hit.data;
-
   try {
-    const [vod, anime] = await Promise.all([
-      sourcesForGroup(p).catch(() => [] as ExtractedSource[]),
-      sourcesForGroup(p, 'anime').catch(() => [] as ExtractedSource[]),
+    const [native, vod, anime] = await Promise.all([
+      nativeSources(p).catch(() => [] as ExtractedSource[]),
+      PLAYER_URL ? sourcesForGroup(p).catch(() => [] as ExtractedSource[]) : Promise.resolve([] as ExtractedSource[]),
+      PLAYER_URL ? sourcesForGroup(p, 'anime').catch(() => [] as ExtractedSource[]) : Promise.resolve([] as ExtractedSource[]),
     ]);
-    const data = dedupeSources([...vod, ...anime]).sort((a, b) => {
-      const ra = RANK[a.type] * 2 - (a.direct && a.type === 'hls' ? 1 : 0);
-      const rb = RANK[b.type] * 2 - (b.direct && b.type === 'hls' ? 1 : 0);
-      return ra - rb;
-    });
-    CACHE.set(key, { at: Date.now(), data });
+    const data = mergeSourceLists(native, [...vod, ...anime], p.embeds === true);
+    if (data.length) CACHE.set(key, { at: Date.now(), data });
     return data;
   } catch {
     return [];

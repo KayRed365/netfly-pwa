@@ -5,6 +5,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { readActive, writeActive, listProfiles, listTitleLocks, type Profile } from '@/lib/profiles';
 import { hydrateContinueWatching } from '@/lib/profile-storage';
+import { clearApiCache } from '@/lib/api';
+import { clearCatalogCache } from '@/lib/catalog';
 import { useAccount } from '@/hooks/use-account';
 
 type State = { active: Profile | null; locks: Set<string> };
@@ -18,10 +20,19 @@ function emit(next: State) {
 }
 
 /**
+ * Isolation des profils : les caches de l'API (recherches, listes, fiches)
+ * étaient globaux. Un profil Enfant pouvait donc recevoir une recherche ou une
+ * liste mise en cache par un profil adulte. On les vide à chaque changement.
+ */
+function flushCaches() {
+  try { clearApiCache(); } catch { /* stockage indisponible */ }
+  try { clearCatalogCache(); } catch { /* stockage indisponible */ }
+}
+
+/**
  * Aligne silencieusement les .cs3 locaux sur les dépôts du nouveau profil.
  * Import dynamique volontaire : hors shell natif, ce chemin reste inerte et
- * n'alourdit pas le bundle initial. L'écran Extensions conserve sa barre de
- * progression détaillée ; ici on garantit seulement le Zero-Config au switch.
+ * n'alourdit pas le bundle initial.
  */
 async function reconcileNativeExtensions(): Promise<void> {
   try {
@@ -36,7 +47,9 @@ async function reconcileNativeExtensions(): Promise<void> {
 }
 
 export function setActiveProfile(p: Profile | null) {
+  const changed = (state.active?.id ?? null) !== (p?.id ?? null);
   writeActive(p);
+  if (changed) flushCaches();
   emit({ ...state, active: p });
   if (p) {
     void hydrateContinueWatching();
