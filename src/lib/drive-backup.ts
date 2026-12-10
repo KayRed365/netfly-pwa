@@ -2,13 +2,26 @@
  * Sauvegarde Google Drive, chiffrée de bout en bout.
  *
  * Portée minimale : drive.appdata uniquement. Tout le contenu de sauvegarde
- * Netfly est chiffré en AES-256-GCM côté client avant l'envoi. Le jeton OAuth
- * reste en mémoire et n'est jamais écrit dans localStorage.
+ * Netfly est chiffré en AES-256-GCM côté client avant l'envoi.
+ *
+ * Connexion :
+ * - Navigateur de bureau : popup Google Identity Services.
+ * - Application native (EXE/APK) et mobile : redirection pleine page. La
+ *   WebView Tauri bloque les popups, et sur mobile le retour du popup n'était
+ *   lu par personne (écran blanc). Le jeton revient dans l'URL
+ *   (#access_token=…), `completeDriveRedirect()` le lit au démarrage puis
+ *   nettoie l'URL avant que le routeur ne la voie.
+ * - Le jeton vit en mémoire et en sessionStorage (il doit survivre au
+ *   rechargement causé par la redirection), jamais en localStorage. Il expire
+ *   au bout d'une heure, comme le jeton Google.
  */
 
 const SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
 const FILE_NAME = 'netfly-backup.enc';
 const PBKDF2_ITER = 210_000;
+const TOKEN_KEY = 'nf_drive_token';
+const STATE_KEY = 'nf_drive_state';
+const RETURN_KEY = 'nf_drive_return';
 
 export interface BackupPayload {
   v: 1;
@@ -52,18 +65,127 @@ export async function decryptBackup(buf: ArrayBuffer, passphrase: string): Promi
   } catch { return null; }
 }
 
+/* ------------------------------------------------------------------ */
+/* Jeton                                                               */
+/* ------------------------------------------------------------------ */
+
 let accessToken: string | null = null;
-export function driveToken(): string | null { return accessToken; }
+
+function loadStoredToken(): string | null {
+  try {
+    const raw = sessionStorage.getItem(TOKEN_KEY);
+    if (!raw) return null;
+    const { t, exp } = JSON.parse(raw) as { t: string; exp: number };
+    if (!t || Date.now() > exp) { sessionStorage.removeItem(TOKEN_KEY); return null; }
+    return t;
+  } catch { return null; }
+}
+
+function storeToken(token: string, expiresInSec: number) {
+  accessToken = token;
+  try {
+    sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ t: token, exp: Date.now() + Math.max(60, expiresInSec - 60) * 1000 }));
+  } catch { /* sessionStorage indisponible : le jeton reste en mémoire */ }
+  try { window.dispatchEvent(new CustomEvent('netfly:drive-connected')); } catch { /* ignore */ }
+}
+
+export function driveToken(): string | null {
+  if (!accessToken) accessToken = loadStoredToken();
+  return accessToken;
+}
 
 function clientId(): string {
   return (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) || '';
 }
 export function driveAvailable(): boolean { return Boolean(clientId()); }
 
+/* ------------------------------------------------------------------ */
+/* Redirection (EXE, APK, mobile)                                      */
+/* ------------------------------------------------------------------ */
+
+function isNativeShell(): boolean {
+  try { return Boolean((window as { __TAURI__?: unknown }).__TAURI__) || new URLSearchParams(location.search).get('native') === '1'; }
+  catch { return false; }
+}
+
+function isMobile(): boolean {
+  try { return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent); } catch { return false; }
+}
+
+/** Vrai quand un popup ne peut pas fonctionner : WebView native ou mobile. */
+export function prefersRedirect(): boolean {
+  return isNativeShell() || isMobile();
+}
+
+function startRedirect(id: string) {
+  const state = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+  try {
+    sessionStorage.setItem(STATE_KEY, state);
+    sessionStorage.setItem(RETURN_KEY, location.pathname + location.search);
+  } catch { /* ignore */ }
+  const params = new URLSearchParams({
+    client_id: id,
+    redirect_uri: `${location.origin}/`,
+    response_type: 'token',
+    scope: SCOPE,
+    include_granted_scopes: 'true',
+    prompt: 'consent',
+    state,
+  });
+  location.assign(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
+}
+
+/**
+ * À appeler une fois au démarrage, AVANT que le routeur ne lise l'URL.
+ * Lit `#access_token=…` renvoyé par Google, vérifie le `state`, stocke le
+ * jeton, puis remet l'URL d'origine. Ne lève jamais : un retour OAuth
+ * corrompu ne doit jamais produire d'écran blanc.
+ */
+export function completeDriveRedirect(): boolean {
+  try {
+    const hash = location.hash.startsWith('#') ? location.hash.slice(1) : '';
+    if (!hash || (!hash.includes('access_token=') && !hash.includes('error='))) return false;
+    const p = new URLSearchParams(hash);
+    const expected = sessionStorage.getItem(STATE_KEY);
+    const back = sessionStorage.getItem(RETURN_KEY) || '/';
+    sessionStorage.removeItem(STATE_KEY);
+    sessionStorage.removeItem(RETURN_KEY);
+    history.replaceState(null, '', back);
+
+    const token = p.get('access_token');
+    if (p.get('error') || !token) {
+      console.warn('[drive] connexion refusée', p.get('error'));
+      return false;
+    }
+    if (!expected || p.get('state') !== expected) {
+      console.warn('[drive] state OAuth invalide, jeton ignoré');
+      return false;
+    }
+    storeToken(token, Number(p.get('expires_in') || 3600));
+    console.info('[drive] connecté par redirection');
+    return true;
+  } catch (error) {
+    console.error('[drive] lecture du retour OAuth impossible', error);
+    try { history.replaceState(null, '', '/'); } catch { /* ignore */ }
+    return false;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Connexion                                                           */
+/* ------------------------------------------------------------------ */
+
 export async function connectDrive(): Promise<boolean> {
   const id = clientId();
   if (!id) return false;
-  if (accessToken) return true;
+  if (driveToken()) return true;
+
+  if (prefersRedirect()) {
+    // La page part chez Google et revient : la promesse ne se résout pas ici.
+    startRedirect(id);
+    return false;
+  }
+
   await new Promise<void>((resolve, reject) => {
     if ((window as { google?: unknown }).google) return resolve();
     const s = document.createElement('script');
@@ -72,28 +194,36 @@ export async function connectDrive(): Promise<boolean> {
     document.head.appendChild(s);
   }).catch(() => undefined);
   const oauth = (window as unknown as { google?: { accounts?: { oauth2?: { initTokenClient: (o: Record<string, unknown>) => { requestAccessToken: () => void } } } } }).google?.accounts?.oauth2;
-  if (!oauth) return false;
+  if (!oauth) { startRedirect(id); return false; }
   return new Promise<boolean>((resolve) => {
     oauth.initTokenClient({
       client_id: id, scope: SCOPE,
-      callback: (resp: { access_token?: string }) => { accessToken = resp.access_token || null; resolve(Boolean(accessToken)); },
-      error_callback: () => resolve(false),
+      callback: (resp: { access_token?: string; expires_in?: number }) => {
+        if (resp.access_token) storeToken(resp.access_token, Number(resp.expires_in || 3600));
+        resolve(Boolean(resp.access_token));
+      },
+      // Popup bloqué ou fermé : on bascule sur la redirection au lieu d'échouer.
+      error_callback: () => { startRedirect(id); resolve(false); },
     }).requestAccessToken();
   });
 }
 
-export function disconnectDrive() { accessToken = null; }
+export function disconnectDrive() {
+  accessToken = null;
+  try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ }
+}
 
 async function findFileId(): Promise<string | null> {
-  if (!accessToken) return null;
+  const t = driveToken();
+  if (!t) return null;
   const url = 'https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&fields=files(id,name)&q=' + encodeURIComponent(`name='${FILE_NAME}'`);
-  const r = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+  const r = await fetch(url, { headers: { Authorization: `Bearer ${t}` } });
   if (!r.ok) return null;
   return ((await r.json()) as { files?: { id: string }[] }).files?.[0]?.id || null;
 }
 
 export async function uploadBackup(data: BackupPayload, passphrase: string): Promise<boolean> {
-  if (!accessToken && !(await connectDrive())) return false;
+  if (!driveToken() && !(await connectDrive())) return false;
   const blob = await encryptBackup(data, passphrase);
   const existing = await findFileId();
   const meta = existing ? { name: FILE_NAME } : { name: FILE_NAME, parents: ['appDataFolder'] };
@@ -101,14 +231,14 @@ export async function uploadBackup(data: BackupPayload, passphrase: string): Pro
   form.append('metadata', new Blob([JSON.stringify(meta)], { type: 'application/json' }));
   form.append('file', blob);
   const url = existing ? `https://www.googleapis.com/upload/drive/v3/files/${existing}?uploadType=multipart` : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart';
-  const r = await fetch(url, { method: existing ? 'PATCH' : 'POST', headers: { Authorization: `Bearer ${accessToken}` }, body: form });
+  const r = await fetch(url, { method: existing ? 'PATCH' : 'POST', headers: { Authorization: `Bearer ${driveToken()}` }, body: form });
   return r.ok;
 }
 
 export async function downloadBackup(passphrase: string): Promise<BackupPayload | null> {
-  if (!accessToken && !(await connectDrive())) return null;
+  if (!driveToken() && !(await connectDrive())) return null;
   const id = await findFileId();
   if (!id) return null;
-  const r = await fetch(`https://www.googleapis.com/drive/v3/files/${id}?alt=media`, { headers: { Authorization: `Bearer ${accessToken}` } });
+  const r = await fetch(`https://www.googleapis.com/drive/v3/files/${id}?alt=media`, { headers: { Authorization: `Bearer ${driveToken()}` } });
   return r.ok ? decryptBackup(await r.arrayBuffer(), passphrase) : null;
 }
