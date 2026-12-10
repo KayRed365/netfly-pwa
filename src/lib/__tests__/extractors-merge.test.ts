@@ -1,6 +1,16 @@
-import { describe, it, expect } from 'vitest';
-import { mergeSourceLists, type ExtractedSource } from '@/lib/extractors';
-import { isDirectStream, normalizeNativeLinks } from '@/lib/native-sources-pure';
+import { describe, it, expect, vi } from 'vitest';
+
+// extractors.ts -> player-bridge.ts -> profiles.ts crée le client Supabase au
+// chargement, et ce client lit `localStorage` (absent sous Node). On isole le
+// test de cette chaîne, comme kids-filter.test.ts.
+vi.mock('@/lib/profiles', () => ({
+  readActive: () => null,
+  settingsOf: () => ({ autoSkipIntro: false, autoplayNext: false, defaultQuality: 'auto', dataSaver: false, audioLang: '', subLang: '', subSize: 100, subColor: '#ffffff', subBg: 0 }),
+}));
+
+const { mergeSourceLists } = await import('@/lib/extractors');
+type ExtractedSource = import('@/lib/extractors').ExtractedSource;
+const { isDirectStream, normalizeNativeLinks } = await import('@/lib/native-sources-pure');
 
 const hls = (url: string, extra: Partial<ExtractedSource> = {}): ExtractedSource => ({ url, hoster: 'H', type: 'hls', ...extra });
 const embed = (url: string): ExtractedSource => ({ url, hoster: 'Fsprotect', type: 'embed' });
