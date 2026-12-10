@@ -11,12 +11,24 @@
  * (`server.mjs`) ajoute l'en-tête X-API-Key avant de relayer vers l'upstream.
  * Aucune clé n'est exposée au navigateur.
  *
- * Profil Enfant : trending, charts et recherche passent par filterForKids, qui
- * retire les titres au-dessus de l'âge maximal du profil actif.
+ * Profil Enfant — barrière SERVEUR
+ * --------------------------------
+ * Avant, le filtrage se faisait ici, après réception : l'affiche d'un film
+ * interdit descendait jusqu'au navigateur puis était retirée. L'enfant pouvait
+ * donc l'apercevoir. Désormais, trending / charts / search ajoutent
+ * `kids=1&max_age=N` quand le profil actif est un profil Enfant : le serveur
+ * ne renvoie jamais les titres au-dessus de l'âge (voir modules/kids_gate.py).
+ *
+ * `filterForKids` reste appliqué en seconde barrière : si l'API répond depuis
+ * une version plus ancienne (déploiement en cours), le client filtre quand même.
+ * Deux barrières valent mieux qu'une pour un contrôle parental.
+ *
+ * Cache : la clé inclut les paramètres kids, donc un profil Enfant et un profil
+ * adulte ne partagent jamais la même entrée.
  */
 
 import { fixObjectEncoding } from './encoding';
-import { filterForKids } from './kids-filter';
+import { filterForKids, kidMaxAge } from './kids-filter';
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '');
 
@@ -104,6 +116,15 @@ export type ChartName =
   | 'top_movies'
   | 'top_series';
 
+/** Rangées Jeunesse : toujours filtrées par l'API, même hors profil Enfant. */
+export type KidsChartName = 'kids_animation' | 'kids_pixar' | 'kids_cartoons';
+
+export const KIDS_ROWS: { name: KidsChartName; label: string }[] = [
+  { name: 'kids_animation', label: 'Top Dessins Animés' },
+  { name: 'kids_pixar', label: 'Pixar' },
+  { name: 'kids_cartoons', label: 'Cartoons' },
+];
+
 const CACHE_KEY = 'netfly_v2_cache_v1';
 const MAX_ENTRIES = 160;
 
@@ -147,6 +168,14 @@ export function clearCatalogCache() {
   }
 }
 
+/**
+ * Suffixe `&kids=1&max_age=N` quand le profil actif est un profil Enfant.
+ * Testable : `kidsParams(10)` renvoie la chaîne sans dépendre du profil.
+ */
+export function kidsParams(max: number | null): string {
+  return max === null ? '' : `&kids=1&max_age=${max}`;
+}
+
 async function get<T>(path: string, ttl: number): Promise<T> {
   const url = `${API_BASE_URL}${path}`;
   const hit = cache.get(url);
@@ -182,29 +211,40 @@ async function kidSafe<R extends { items: TitleCard[]; count: number }>(r: R): P
 
 /** Classement « du moment » IMDb : popularité réelle, mise à jour quotidienne. */
 export async function getTrending(kind: 'movie' | 'series', limit = 24) {
+  const max = kidMaxAge();
   return kidSafe(
     await get<{ kind: string; count: number; items: TitleCard[] }>(
-      `/v2/trending?kind=${kind}&limit=${limit}`,
+      `/v2/trending?kind=${kind}&limit=${limit}${kidsParams(max)}`,
       TTL.trending
     )
   );
 }
 
 /** Classement nommé (Explorateur) : populaires ou mieux notés. */
-export async function getChart(name: ChartName, limit = 40) {
+export async function getChart(name: ChartName | KidsChartName, limit = 40) {
+  const max = kidMaxAge();
   return kidSafe(
     await get<{ name: string; count: number; items: TitleCard[] }>(
-      `/v2/charts?name=${name}&limit=${limit}`,
+      `/v2/charts?name=${name}&limit=${limit}${kidsParams(max)}`,
       TTL.charts
     )
   );
 }
 
+/** Rangée Jeunesse : toujours filtrée côté API, même pour un profil adulte. */
+export async function getKidsRow(name: KidsChartName, limit = 24) {
+  return get<{ name: string; count: number; items: TitleCard[] }>(
+    `/v2/charts?name=${name}&limit=${limit}`,
+    TTL.charts
+  );
+}
+
 export async function searchTitles(query: string, kind?: 'movie' | 'series') {
   const suffix = kind ? `&kind=${kind}` : '';
+  const max = kidMaxAge();
   return kidSafe(
     await get<{ query: string; count: number; items: TitleCard[] }>(
-      `/v2/search?q=${encodeURIComponent(query)}${suffix}`,
+      `/v2/search?q=${encodeURIComponent(query)}${suffix}${kidsParams(max)}`,
       TTL.search
     )
   );
