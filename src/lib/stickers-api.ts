@@ -14,6 +14,11 @@ const STORE = 'packs';
 const FAV_STORE = 'favorites';
 const CACHE_PREFIX = 'netfly_tg_pack_v3_';
 
+/** Délai maximal par hôte pour une lecture. Au-delà, on passe au suivant. */
+export const STICKER_TIMEOUT_MS = 5000;
+/** Le téléchargement côté serveur (récupération chez Telegram) peut être plus long. */
+const DOWNLOAD_TIMEOUT_MS = 25000;
+
 export interface RemoteSticker {
   url: string;
   ext: string;
@@ -32,6 +37,9 @@ export interface PackDownloadResult {
   status: 'cached' | 'downloaded';
   items: RemoteSticker[];
 }
+
+/** Erreur avec un message déjà lisible pour l'utilisateur. */
+export class StickerApiError extends Error {}
 
 const RENDERABLE = new Set(['webp', 'png', 'gif', 'webm', 'jpg', 'jpeg', 'tgs']);
 
@@ -126,6 +134,14 @@ export function getStickerFromCache(packName: string): Promise<RemoteSticker[] |
   return readCache(normaliseName(packName));
 }
 
+/** Traduit une erreur réseau brute en message compréhensible. */
+function readable(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (err instanceof DOMException && err.name === 'AbortError') return 'Le service de stickers ne répond pas (délai dépassé).';
+  if (/failed to fetch|networkerror|load failed/i.test(msg)) return 'Service de stickers injoignable pour le moment.';
+  return msg;
+}
+
 async function requestOnce(url: string, init: RequestInit, timeoutMs: number): Promise<unknown> {
   const ctrl = new AbortController();
   const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
@@ -139,8 +155,8 @@ async function requestOnce(url: string, init: RequestInit, timeoutMs: number): P
   }
 }
 
-/** Essaie chaque hôte dans l'ordre ; mémorise celui qui répond. */
-async function requestJson(path: string, init: RequestInit = {}, timeoutMs = 15000): Promise<unknown> {
+/** Essaie chaque hôte dans l'ordre, `timeoutMs` chacun ; mémorise celui qui répond. */
+async function requestJson(path: string, init: RequestInit = {}, timeoutMs = STICKER_TIMEOUT_MS): Promise<unknown> {
   let lastErr: unknown = new Error('API stickers injoignable');
   for (const host of orderedHosts()) {
     try {
@@ -151,52 +167,57 @@ async function requestJson(path: string, init: RequestInit = {}, timeoutMs = 150
       lastErr = err;
     }
   }
-  throw lastErr;
+  throw new StickerApiError(readable(lastErr));
 }
 
 /**
- * Récupère un pack. Cache local d'abord (IndexedDB puis localStorage), réseau ensuite
- * avec bascule d'hôte et une seconde tentative.
+ * Récupère un pack. Cache local d'abord, puis réseau (5 s par hôte).
+ * Ne lève jamais : renvoie [] en cas d'échec pour que l'UI affiche son repli.
  */
-export async function fetchPack(nameInput: string, timeoutMs = 15000, force = false): Promise<RemoteSticker[]> {
+export async function fetchPack(nameInput: string, timeoutMs = STICKER_TIMEOUT_MS, force = false): Promise<RemoteSticker[]> {
   const name = normaliseName(nameInput);
   if (!name) return [];
   if (!force) {
     const cached = await readCache(name);
     if (cached) return cached;
   }
-  for (let attempt = 0; attempt < 2; attempt++) {
+  try {
+    const items = parseFiles(await requestJson(`/get/${encodeURIComponent(name)}`, {}, timeoutMs));
+    if (items.length) await writeCache(name, items);
+    return items;
+  } catch {
+    // Repli : un ancien cache expiré vaut mieux que rien.
     try {
-      const data = await requestJson(`/get/${encodeURIComponent(name)}`, {}, timeoutMs);
-      const items = parseFiles(data);
-      if (items.length) {
-        await writeCache(name, items);
-        return items;
-      }
-      return [];
+      const raw = localStorage.getItem(CACHE_PREFIX + name);
+      const row = raw ? (JSON.parse(raw) as CachedPack) : null;
+      return row?.items || [];
     } catch {
-      if (attempt === 0) await new Promise((r) => setTimeout(r, 900));
+      return [];
     }
   }
-  return [];
 }
 
 export async function downloadPack(nameInput: string): Promise<PackDownloadResult> {
   const name = normaliseName(nameInput);
-  if (!name) throw new Error('Saisis un nom de pack Telegram valide.');
+  if (!name) throw new StickerApiError('Saisis un nom de pack Telegram valide.');
 
-  const quick = await fetchPack(name, 12000, true);
+  const quick = await fetchPack(name, STICKER_TIMEOUT_MS, true);
   if (quick.length) return { name, status: 'cached', items: quick };
 
-  const data = await requestJson('/download', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ pack: name }),
-  }, 90000) as { status?: string; pack?: { files?: unknown[] } };
+  let data: { status?: string; pack?: { files?: unknown[] } };
+  try {
+    data = await requestJson('/download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pack: name }),
+    }, DOWNLOAD_TIMEOUT_MS) as typeof data;
+  } catch (err) {
+    throw err instanceof StickerApiError ? err : new StickerApiError(readable(err));
+  }
 
   let items = parseFiles(data.pack || {});
-  if (!items.length) items = await fetchPack(name, 30000, true);
-  if (!items.length) throw new Error('Pack introuvable ou sans sticker affichable.');
+  if (!items.length) items = await fetchPack(name, STICKER_TIMEOUT_MS, true);
+  if (!items.length) throw new StickerApiError('Pack introuvable ou sans sticker affichable.');
   await writeCache(name, items);
   return { name, status: data.status === 'cached' ? 'cached' : 'downloaded', items };
 }
