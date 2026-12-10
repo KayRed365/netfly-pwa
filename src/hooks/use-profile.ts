@@ -27,6 +27,15 @@ function emit(next: State) {
 function flushCaches() {
   try { clearApiCache(); } catch { /* stockage indisponible */ }
   try { clearCatalogCache(); } catch { /* stockage indisponible */ }
+  // Caches annexes posés par d'autres modules (catalogue PFP, listes héritées).
+  try {
+    const drop: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && (k.startsWith('netfly_v2_cache') || k.startsWith('netfly_api_cache') || k.startsWith('nf_catalog_'))) drop.push(k);
+    }
+    drop.forEach((k) => localStorage.removeItem(k));
+  } catch { /* stockage indisponible */ }
 }
 
 /**
@@ -46,11 +55,39 @@ async function reconcileNativeExtensions(): Promise<void> {
   }
 }
 
+/**
+ * Pourquoi un rechargement complet.
+ *
+ * Vider localStorage ne suffit pas : les composants déjà montés (accueil,
+ * Explorateur, sélecteur d'icônes) gardent leurs cartes dans le state React.
+ * Après un passage adulte -> enfant, les affiches adultes restaient donc à
+ * l'écran jusqu'au prochain fetch, et certains composants avaient déjà lu
+ * `kidMaxAge()` au premier rendu avec l'ancienne valeur.
+ *
+ * Un rechargement est la seule garantie qu'aucun état filtré pour un autre
+ * profil ne survit. Il n'a lieu que si le MODE change (adulte <-> enfant) :
+ * passer d'un profil adulte à un autre profil adulte ne recharge pas.
+ */
+function hardReloadForModeChange() {
+  try {
+    window.location.reload();
+  } catch { /* environnement sans window (tests) */ }
+}
+
 export function setActiveProfile(p: Profile | null) {
-  const changed = (state.active?.id ?? null) !== (p?.id ?? null);
+  const previous = state.active;
+  const changed = (previous?.id ?? null) !== (p?.id ?? null);
+  const modeChanged = changed && Boolean(previous?.is_kid) !== Boolean(p?.is_kid);
+
   writeActive(p);
   if (changed) flushCaches();
   emit({ ...state, active: p });
+
+  if (modeChanged) {
+    hardReloadForModeChange();
+    return;
+  }
+
   if (p) {
     void hydrateContinueWatching();
     void reconcileNativeExtensions();
