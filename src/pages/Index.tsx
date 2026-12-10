@@ -17,12 +17,15 @@ import { getEpisodeSources } from '@/lib/catalog-episodes';
 import {
   getTrending,
   getChart,
+  getKidsRow,
   getTitle,
   getSources,
   resolvePlayUrl,
+  KIDS_ROWS,
   type TitleCard as Card,
   type TitleDetails,
 } from '@/lib/catalog';
+import { readActive } from '@/lib/profiles';
 import {
   getLiveChannels,
   getContinueWatching,
@@ -65,6 +68,7 @@ export default function Index() {
   const [movies, setMovies] = useState<Card[]>([]);
   const [series, setSeries] = useState<Card[]>([]);
   const [personal, setPersonal] = useState<{ genres: string[]; items: Card[] }>({ genres: [], items: [] });
+  const [kidsRows, setKidsRows] = useState<{ label: string; items: Card[] }[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [hero, setHero] = useState<TitleDetails | null>(null);
   const [continueWatching, setContinueWatching] = useState<WatchingItem[]>([]);
@@ -75,6 +79,8 @@ export default function Index() {
   const [resuming, setResuming] = useState<string | null>(null);
   const [clearArmed, setClearArmed] = useState(false);
   const clearTimer = useRef<number | null>(null);
+
+  const isKid = !!readActive()?.is_kid;
 
   useEffect(() => {
     let cancelled = false;
@@ -95,11 +101,27 @@ export default function Index() {
       setCatalogError(topMovies.length === 0 && topSeries.length === 0);
 
       if (liveRes.status === 'fulfilled') {
-        setChannels(liveRes.value.all_channels.slice(0, 12));
+        // Un profil Enfant ne voit pas les chaînes TV live (non filtrables par âge).
+        setChannels(isKid ? [] : liveRes.value.all_channels.slice(0, 12));
       }
 
       setContinueWatching(getContinueWatching());
       setIsLoading(false);
+
+      // Rangées Jeunesse : chargées uniquement sur un profil Enfant.
+      if (isKid) {
+        Promise.allSettled(KIDS_ROWS.map((r) => getKidsRow(r.name, 24))).then((rows) => {
+          if (cancelled) return;
+          setKidsRows(
+            rows
+              .map((r, i) => ({
+                label: KIDS_ROWS[i].label,
+                items: r.status === 'fulfilled' ? r.value.items : [],
+              }))
+              .filter((r) => r.items.length >= 4)
+          );
+        });
+      }
 
       const first = forYou([...topMovies, ...topSeries]);
       if (!cancelled) setPersonal(first);
@@ -133,7 +155,7 @@ export default function Index() {
       cancelled = true;
       if (clearTimer.current) window.clearTimeout(clearTimer.current);
     };
-  }, []);
+  }, [isKid]);
 
   /**
    * Reprise depuis « Continuer à regarder ».
@@ -289,6 +311,14 @@ export default function Index() {
           </Carousel>
         ) : null}
 
+        {/* Rangées Jeunesse : uniquement sur un profil Enfant, au-dessus du reste. */}
+        {isKid &&
+          kidsRows.map((row) => (
+            <Carousel key={`kids-${row.label}`} title={row.label}>
+              {row.items.map((item) => <TitleCard key={`kids-${item.id}`} item={item} />)}
+            </Carousel>
+          ))}
+
         {personal.items.length >= 4 && (
           <Carousel title={forYouTitle}>
             {personal.items.map((item) => <TitleCard key={`fy-${item.id}`} item={item} />)}
@@ -307,32 +337,34 @@ export default function Index() {
             : series.map((item) => <TitleCard key={item.id} item={item} />)}
         </Carousel>
 
-        <section className="section">
-          <div className="row-head">
-            <div className="flex items-center gap-3">
-              <h2 className="row-title">Chaînes TV</h2>
-              <span className="live-badge">
-                <span className="live-dot" />
-                En direct
-              </span>
+        {!isKid && (
+          <section className="section">
+            <div className="row-head">
+              <div className="flex items-center gap-3">
+                <h2 className="row-title">Chaînes TV</h2>
+                <span className="live-badge">
+                  <span className="live-dot" />
+                  En direct
+                </span>
+              </div>
+              <Link
+                to="/live"
+                className="inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground transition-colors hover:text-[var(--gold-bright)]"
+              >
+                Voir tout
+                <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+              </Link>
             </div>
-            <Link
-              to="/live"
-              className="inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground transition-colors hover:text-[var(--gold-bright)]"
-            >
-              Voir tout
-              <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
-            </Link>
-          </div>
 
-          <div className="row">
-            {isLoading
-              ? Array.from({ length: 8 }).map((_, i) => <ChannelCardSkeleton key={i} />)
-              : channels.map((channel) => (
-                  <ChannelCard key={channel.newsid} channel={channel} onClick={setSelectedChannel} />
-                ))}
-          </div>
-        </section>
+            <div className="row">
+              {isLoading
+                ? Array.from({ length: 8 }).map((_, i) => <ChannelCardSkeleton key={i} />)
+                : channels.map((channel) => (
+                    <ChannelCard key={channel.newsid} channel={channel} onClick={setSelectedChannel} />
+                  ))}
+            </div>
+          </section>
+        )}
 
         {(isLoading || topRated.length > 0) && (
           <Carousel title="Les mieux notés">
