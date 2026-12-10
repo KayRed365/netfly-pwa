@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { mergeSourceLists, type ExtractedSource } from '@/lib/extractors';
-import { isDirectStream, normalizeNativeLinks } from '@/lib/native-sources';
+import { isDirectStream, normalizeNativeLinks } from '@/lib/native-sources-pure';
 
 const hls = (url: string, extra: Partial<ExtractedSource> = {}): ExtractedSource => ({ url, hoster: 'H', type: 'hls', ...extra });
 const embed = (url: string): ExtractedSource => ({ url, hoster: 'Fsprotect', type: 'embed' });
