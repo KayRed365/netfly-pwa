@@ -80,6 +80,12 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
   return t.core.invoke<T>(cmd, args);
 }
 
+/** Invoque une commande Rust du shell natif (ex. devtools_open).
+ * Exporté pour native-bootstrap : F12, journalisation, diagnostics. */
+export async function nativeInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  return invoke<T>(cmd, args);
+}
+
 export interface InstalledPlugin {
   name: string;
   version?: string;
@@ -217,7 +223,8 @@ export function validateRepoUrl(url: string): string | null {
 /* Actions utilisateur                                                 */
 /* ------------------------------------------------------------------ */
 
-/** Active / désactive un dépôt : enregistre en base puis aligne le disque. */
+/** Active / désactive un dépôt : enregistre en base puis aligne le disque.
+ * Lève en cas d'échec d'installation : l'appelant (Extensions.tsx) l'affiche. */
 export async function setRepoEnabled(repo: ExtRepo, enabled: boolean): Promise<void> {
   await storeRepo(repo.url, repo.name, enabled);
   if (!nativeExtensionsAvailable()) return;
@@ -249,23 +256,56 @@ export async function removeCustomRepo(repo: ExtRepo): Promise<void> {
   if (nativeExtensionsAvailable()) await nativeExt.removeRepo(repo.url);
 }
 
+/** Résultat d'une synchronisation : les échecs NE sont plus avalés.
+ * Chaque dépôt en erreur est listé avec son message, pour affichage à l'écran
+ * (bouton « Resynchroniser ») et journalisation côté natif. */
+export interface ReconcileReport {
+  installed: number;
+  removed: number;
+  failures: Array<{ repo: string; error: string }>;
+}
+
+/** Message d'erreur lisible : décode les rejets de l'ACL Tauri, qui arrivent
+ * sous la forme « command X not allowed on window ... » ou d'objets Error. */
+function readableError(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  const s = String(e);
+  return s === '[object Object]' ? JSON.stringify(e) : s;
+}
+
 /**
  * Aligne le disque de l'appareil sur la liste du profil.
  * Appelé à l'ouverture de l'écran et à chaque changement de profil.
  * Séquentiel entre dépôts (barre de progression lisible), parallèle à
  * l'intérieur d'un dépôt côté Rust (4 téléchargements simultanés).
+ * CHANTIER 2 : plus aucun `.catch(() => [])` — chaque échec est collecté,
+ * remonté à l'appelant et affiché à l'écran.
  */
-export async function reconcile(repos: ExtRepo[]): Promise<{ installed: number; removed: number }> {
-  if (!nativeExtensionsAvailable()) return { installed: 0, removed: 0 };
+export async function reconcile(repos: ExtRepo[]): Promise<ReconcileReport> {
+  if (!nativeExtensionsAvailable()) return { installed: 0, removed: 0, failures: [] };
   let removed = 0;
+  const failures: ReconcileReport['failures'] = [];
   for (const r of repos.filter((x) => !x.enabled)) {
     // eslint-disable-next-line no-await-in-loop
-    removed += await nativeExt.removeRepo(r.url).catch(() => 0);
+    try {
+      removed += await nativeExt.removeRepo(r.url);
+    } catch (e) {
+      failures.push({ repo: r.name, error: readableError(e) });
+    }
   }
+  let installedCount = 0;
   for (const r of repos.filter((x) => x.enabled)) {
     // eslint-disable-next-line no-await-in-loop
-    await nativeExt.installAll(r.url).catch(() => []);
+    try {
+      await nativeExt.installAll(r.url);
+    } catch (e) {
+      failures.push({ repo: r.name, error: readableError(e) });
+    }
   }
-  const installed = (await nativeExt.installed().catch(() => [])).length;
-  return { installed, removed };
+  try {
+    installedCount = (await nativeExt.installed()).length;
+  } catch (e) {
+    failures.push({ repo: 'inventaire', error: readableError(e) });
+  }
+  return { installed: installedCount, removed, failures };
 }
