@@ -23,6 +23,17 @@ const TOKEN_KEY = 'nf_drive_token';
 const STATE_KEY = 'nf_drive_state';
 const RETURN_KEY = 'nf_drive_return';
 
+/**
+ * redirect_uri EXACT enregistré dans Google Cloud Console (contrainte
+ * "URI de redirection autorisés"). L'ancien code envoyait
+ * `${location.origin}/` : dès que la PWA était ouverte depuis un autre domaine
+ * (miroir Netlify/Vercel, aperçu local), Google renvoyait
+ * « Erreur 400 : redirect_uri_mismatch » puis un écran blanc au retour.
+ * On envoie désormais TOUJOURS cette chaîne, avec le slash final, depuis
+ * n'importe quel domaine : la redirection revient sur l'application canonique.
+ */
+const REDIRECT_URI = 'https://netfly-pwa-temp-production.up.railway.app/';
+
 export interface BackupPayload {
   v: 1;
   savedAt: number;
@@ -125,7 +136,7 @@ function startRedirect(id: string) {
   } catch { /* ignore */ }
   const params = new URLSearchParams({
     client_id: id,
-    redirect_uri: `${location.origin}/`,
+    redirect_uri: REDIRECT_URI,
     response_type: 'token',
     scope: SCOPE,
     include_granted_scopes: 'true',

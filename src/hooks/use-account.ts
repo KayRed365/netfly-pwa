@@ -1,10 +1,13 @@
 /**
- * Etat de connexion partage par toute l'application.
+ * Etat de connexion partagé par toute l'application.
  */
 
 import { useEffect, useState, useCallback } from 'react';
 import {
   restore,
+  cachedUser,
+  rememberUser,
+  sessionToken,
   logout as doLogout,
   setAvatar as doSetAvatar,
   type AccountUser,
@@ -23,12 +26,17 @@ function emit(next: State) {
 }
 
 export function setAccount(user: AccountUser | null) {
+  rememberUser(user);
   emit({ user, loading: false });
 }
 
 function boot() {
   if (started) return;
   started = true;
+  // Hydratation instantanée depuis le miroir local : l'avatar et le pseudo
+  // s'affichent au démarrage sans attendre Supabase (et hors ligne).
+  const cached = cachedUser();
+  if (cached && sessionToken()) emit({ user: cached, loading: false });
   restore()
     .then((u) => emit({ user: u, loading: false }))
     .catch(() => emit({ user: null, loading: false }));
@@ -54,11 +62,16 @@ export function useAccount() {
   const updateAvatar = useCallback(async (avatar: AccountAvatar) => {
     const previous = state.user;
     if (!previous) return false;
-    // Mise à jour immédiate de la navbar et du menu, sans rechargement.
-    emit({ user: { ...previous, avatar }, loading: false });
+    // Mise à jour immédiate de la navbar et du menu, sans rechargement
+    // (UI optimiste), puis écriture Supabase + miroir local persistant.
+    const next = { ...previous, avatar };
+    emit({ user: next, loading: false });
+    rememberUser(next);
     const ok = await doSetAvatar(avatar);
     if (!ok && state.user?.username === previous.username) {
+      // Rollback si Supabase refuse : on rend l'avatar précédent.
       emit({ user: previous, loading: false });
+      rememberUser(previous);
     }
     return ok;
   }, []);
