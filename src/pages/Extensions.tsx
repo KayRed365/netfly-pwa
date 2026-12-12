@@ -68,6 +68,7 @@ export default function Extensions() {
 
   // Chargement de la liste du profil, puis alignement du disque une seule fois
   // par profil (changer de profil relance la réconciliation).
+  // Les échecs de synchronisation sont affichés, jamais avalés (CHANTIER 2).
   useEffect(() => {
     if (isGuest || !active) return;
     let cancelled = false;
@@ -79,8 +80,12 @@ export default function Extensions() {
       if (native && didReconcile.current !== active.id) {
         didReconcile.current = active.id;
         setSyncing(true);
-        await reconcile(list);
+        setError(null);
+        const report = await reconcile(list);
         if (cancelled) return;
+        if (report.failures.length) {
+          setError(report.failures.map((f) => `${f.repo} : ${f.error}`).join(' · '));
+        }
         setSyncing(false);
         refreshPlugins();
       }
@@ -96,6 +101,9 @@ export default function Extensions() {
     setBusy((b) => ({ ...b, [repo.url]: true }));
     try {
       await setRepoEnabled(repo, next);
+    } catch (e) {
+      // CHANTIER 2 : l'échec de la commande remonte à l'écran, plus d'échec muet.
+      setError(`${repo.name} : ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setBusy((b) => ({ ...b, [repo.url]: false }));
       refreshPlugins();
@@ -131,9 +139,18 @@ export default function Extensions() {
 
   const resync = async () => {
     setSyncing(true);
-    await reconcile(repos);
-    setSyncing(false);
-    refreshPlugins();
+    setError(null);
+    try {
+      const report = await reconcile(repos);
+      if (report.failures.length) {
+        setError(report.failures.map((f) => `${f.repo} : ${f.error}`).join(' · '));
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSyncing(false);
+      refreshPlugins();
+    }
   };
 
   if (loading) return null;
@@ -179,7 +196,7 @@ export default function Extensions() {
         )}
 
         {(showProgress || syncing) && (
-          <div className="set-card mb-5 py-4" role="status" aria-live="polite">
+          <div className="set-card mb-5 py-4" role="status" aria-live="polite" data-testid="sync-progress">
             <div className="mb-2 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
               <div
                 className="h-full rounded-full bg-[var(--gold-bright)] transition-[width] duration-300"
@@ -252,21 +269,25 @@ export default function Extensions() {
                     Ajouter un dépôt
                   </button>
                   {native && (
-                    <button type="button" className="pf-btn" onClick={resync} disabled={syncing}>
+                    <button type="button" className="pf-btn" onClick={resync} disabled={syncing} data-testid="sync-button">
                       <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} strokeWidth={1.75} />
                       Resynchroniser
                     </button>
                   )}
                 </div>
               )}
-              {error && <p className="mt-2 text-[13px] text-[#ff8a8a]">{error}</p>}
+              {error && (
+                <p className="mt-2 text-[13px] leading-relaxed text-[#ff8a8a]" data-testid="sync-error" role="alert">
+                  Synchronisation en échec : {error}
+                </p>
+              )}
             </div>
           </div>
         </section>
 
         {native && (
           <section className="set-sec">
-            <h2>Sources prêtes ({plugins.length})</h2>
+            <h2 data-testid="sources-count">Sources prêtes ({plugins.length})</h2>
             <div className="set-card">
               {plugins.length === 0 ? (
                 <p className="px-1 py-4 text-[13px] text-white/45">
