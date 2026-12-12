@@ -83,6 +83,8 @@ export async function nativeDirectSources(query: { title: string; originalTitle?
     if (res?.ok) links.push(...normalizeNativeLinks(res.result).map((s) => ({ ...s, provider: h.plugin })));
     if (links.length >= 12) break;
   }
+  // Preuve CI (app.log) : la chaîne plugin -> loadLinks -> sources directes.
+  console.log(`[native-sources] loadLinks ${hits.length} plugin(s) interrogé(s) -> ${links.length} flux direct(s) pour « ${query.title} »`);
   return dedupeSources(links).slice(0, 12);
 }
 
