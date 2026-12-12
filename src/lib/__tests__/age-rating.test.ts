@@ -36,6 +36,13 @@ describe('allowedForKid', () => {
   it('refuse un film PG-13 à un profil 10 ans, même si un pays l’autorise', () => {
     expect(allowedForKid(['FR:U', 'US:PG-13'], 10)).toBe(false);
   });
+  it('refuse un film PG à un profil Enfant de 12 ans (Pride and Prejudice)', () => {
+    // CHANTIER 5 : PG = 13 (avant 10) : un profil de 12 ans ne voit que du
+    // tout public ; PG et PG-13 arrivent à partir de 13 ans.
+    expect(allowedForKid(['GB:PG', 'FR:U'], 12)).toBe(false);
+    expect(allowedForKid(['US:TV-PG'], 12)).toBe(false);
+    expect(allowedForKid(['GB:PG'], 13)).toBe(true);
+  });
   it('refuse tout titre non classé', () => {
     expect(allowedForKid(undefined, 12)).toBe(false);
   });
