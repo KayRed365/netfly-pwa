@@ -87,3 +87,17 @@ export async function nativeDirectSources(query: { title: string; originalTitle?
 }
 
 void isDirectStream;
+
+/**
+ * Ticket test Android #2 : extrait un flux direct depuis n'importe quelle URL
+ * (embed « Fsprotect », iframe hébergeur) via le registre d'extracteurs natif
+ * de la librairie CloudStream (Uqload, Dood, Voe, ...) — même chaîne que les
+ * plugins. Retourne [] si aucun extracteur ne matche : l'embed reste alors
+ * disponible en repli.
+ */
+export async function extractEmbed(url: string, referer?: string): Promise<ExtractedSource[]> {
+  if (!nativeExtensionsAvailable() || !url) return [];
+  const res = await invoke<BridgeResponse>('jvm_extract_url', { url, referer }).catch(() => null);
+  if (!res?.ok) return [];
+  return normalizeNativeLinks(res.result);
+}

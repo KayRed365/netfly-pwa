@@ -21,6 +21,7 @@ import { recordTaste } from '@/lib/taste';
 import { getTitleExtra, type TitleExtra } from '@/lib/catalog-extra';
 import { getEpisodeSources, getSeasonAvailable } from '@/lib/catalog-episodes';
 import { extractedSources, type ExtractedSource } from '@/lib/extractors';
+import { extractEmbed } from '@/lib/native-sources';
 import {
   getSeason,
   getSources,
@@ -112,6 +113,32 @@ function extractedToOptions(list: ExtractedSource[]): PlayOption[] {
 function mergeOptions(direct: PlayOption[], hosted: PlayOption[]): PlayOption[] {
   const seen = new Set<string>();
   return [...direct, ...hosted].filter((o) => (seen.has(o.url) ? false : (seen.add(o.url), true)));
+}
+
+/**
+ * Ticket test Android #2 : chaque option « hosted » (embed/iframe) passe par
+ * les extracteurs natifs (Uqload, Dood, Voe, ...) — les flux directs trouvés
+ * passent en tête, l'embed reste en repli si l'extraction échoue.
+ */
+async function withExtractedDirect(hosted: PlayOption[]): Promise<PlayOption[]> {
+  if (hosted.length === 0) return hosted;
+  const targets = hosted.slice(0, 3);
+  const results = await Promise.allSettled(targets.map((o) => extractEmbed(o.url)));
+  const direct: PlayOption[] = [];
+  const seen = new Set<string>();
+  results.forEach((r, i) => {
+    if (r.status !== 'fulfilled') return;
+    for (const s of r.value.slice(0, 3)) {
+      if (seen.has(s.url)) continue;
+      seen.add(s.url);
+      direct.push({
+        url: s.url,
+        player: `${s.hoster} · Flux direct${s.quality ? ` · ${s.quality}` : ''}`,
+        version: s.lang || targets[i].version,
+      });
+    }
+  });
+  return [...direct, ...hosted.filter((o) => !seen.has(o.url))];
 }
 
 interface LightboxState {
@@ -305,7 +332,7 @@ export default function TitleDetail() {
     setMoviePending(true);
     try {
       const hosted = await resolveOptions(playableSources);
-      const options = mergeOptions(extractedToOptions(extracted), hosted);
+      const options = await withExtractedDirect(mergeOptions(extractedToOptions(extracted), hosted));
       if (options.length === 0) {
         setPlayError('Les sources de ce titre ne répondent pas pour l’instant. Réessaie dans un moment.');
         return;
@@ -346,7 +373,7 @@ export default function TitleDetail() {
         }),
       ]);
       const hosted = await resolveOptions(fsList);
-      const options = mergeOptions(extractedToOptions(direct), hosted);
+      const options = await withExtractedDirect(mergeOptions(extractedToOptions(direct), hosted));
       if (options.length === 0) {
         setPlayableEpisodes((current) => current.filter((n) => n !== episode));
         setPlayError(`L’épisode ${episode} n’a pas encore de source qui répond. Il repasse en « Bientôt sur Netfly ».`);

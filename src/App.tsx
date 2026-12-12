@@ -25,5 +25,11 @@ function RouteFallback(){return <div className="min-h-screen bg-background grid 
 const App=()=>{useRegisterSW({onRegistered(){console.log('SW Registered');},onRegisterError(error){console.error('SW registration error',error);}});
 // Retour OAuth Google (mobile) puis téléchargement des plugins dans l'EXE/APK.
 // Les deux sont sans effet dans un navigateur classique sans retour OAuth.
-useEffect(()=>{completeDriveRedirect();void bootstrapNativePlugins();},[]);
+useEffect(()=>{completeDriveRedirect();void bootstrapNativePlugins();
+// Ticket test Android #5 : tout changement de profil vide aussi le cache
+// React Query (fiches, listes) en plus des caches localStorage vidés par
+// flushCaches() — aucune donnée d'un profil ne fuite vers l'autre.
+const onProfileChanged=()=>{queryClient.clear();};
+window.addEventListener('netfly:profile-changed',onProfileChanged);
+return()=>window.removeEventListener('netfly:profile-changed',onProfileChanged);},[]);
 return <QueryClientProvider client={queryClient}><TooltipProvider><Toaster/><Sonner/><AppPromo/><NativeUpdatePrompt/><BrowserRouter><KidsAmbiance/><ProfileGate/><DriveBanner/><TermsGate/><AuthGate><Suspense fallback={<RouteFallback/>}><Routes><Route path="/" element={<Index/>}/><Route path="/browse" element={<Browse/>}/><Route path="/search" element={<Search/>}/><Route path="/terms" element={<Terms/>}/><Route path="/conditions" element={<Terms/>}/>{Harness?<Route path="/__harness" element={<Harness/>}/>:null}<Route path="/t/:token" element={<><TitleDetail/><div className="bg-background pb-16"><TitleScans/></div><TitleParentalGuard/></>}/><Route path="/movie" element={<MovieDetail/>}/><Route path="/series" element={<SeriesDetail/>}/><Route path="/live" element={<LiveTV/>}/><Route path="/favorites" element={<Favorites/>}/><Route path="/settings" element={<GuestGate feature="Les paramètres"><Settings/></GuestGate>}/><Route path="/extensions" element={<GuestGate feature="Les extensions"><Extensions/></GuestGate>}/><Route path="/native-status" element={<GuestGate feature="Le diagnostic natif"><NativeStatus/></GuestGate>}/><Route path="/watch-party" element={<GuestGate feature="La Watch Party"><WatchParty/></GuestGate>}/><Route path="/watch-party/:code" element={<GuestGate feature="La Watch Party"><WatchParty/></GuestGate>}/><Route path="/download" element={<GuestGate feature="Les téléchargements"><Download/></GuestGate>}/><Route path="*" element={<NotFound/>}/></Routes></Suspense></AuthGate></BrowserRouter></TooltipProvider></QueryClientProvider>}; export default App;

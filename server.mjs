@@ -21,6 +21,31 @@ const API_KEY = process.env.API_KEY || '';
 if (!API_UPSTREAM || !API_KEY) {
   console.warn('[server] API_UPSTREAM ou API_KEY manquante : /api/* répondra 503.');
 }
+
+// === Proxy avatars (/pfp/*) ============================================
+// Le shell natif (WebView Tauri Android) ne peut pas fetcher le bucket R2 en
+// direct : son origine n'est pas dans la politique CORS du bucket, les icônes
+// de profil restaient invisibles (ticket test Android #4). /pfp/* relaie le
+// bucket en même origine, avec CORS permissif et cache immuable sur les icônes.
+const PFP_UPSTREAM = (process.env.PFP_BASE || 'https://pub-3ba022b187ce417b91ce25d44f6798fd.r2.dev').replace(/\/+$/, '');
+const PFP_PATH_RE = /^\/(?:catalog\.json|icons\/[0-9a-fA-F][0-9a-fA-F-]{7,71}\.(?:png|webp|jpg|jpeg))$/;
+
+async function proxyPfp(res, subPath) {
+  const cors = { 'Access-Control-Allow-Origin': '*' };
+  if (!PFP_PATH_RE.test(subPath)) return send(res, 404, 'Not found', { 'Content-Type': 'text/plain', ...cors });
+  try {
+    const upstream = await fetch(PFP_UPSTREAM + subPath, { redirect: 'follow' });
+    if (!upstream.ok || !upstream.body) {
+      return send(res, upstream.status === 404 ? 404 : 502, 'pfp upstream ' + upstream.status, { 'Content-Type': 'text/plain', ...cors });
+    }
+    const body = Buffer.from(await upstream.arrayBuffer());
+    const type = subPath.endsWith('.json') ? 'application/json' : upstream.headers.get('content-type') || 'image/png';
+    const cache = subPath.endsWith('.json') ? 'public, max-age=1800' : 'public, max-age=604800, immutable';
+    send(res, 200, body, { 'Content-Type': type, 'Cache-Control': cache, ...cors });
+  } catch {
+    send(res, 502, 'pfp proxy error', { 'Content-Type': 'text/plain', ...cors });
+  }
+}
 // =======================================================================
 
 if (!fs.existsSync(INDEX)) {
@@ -251,6 +276,7 @@ http.createServer((req, res) => {
 
   if (pathname === '/probe') return void handleProbe(req, res);
   if (pathname === '/api' || pathname.startsWith('/api/')) return proxyApi(req, res, req.url);
+  if (pathname === '/pfp' || pathname.startsWith('/pfp/')) return void proxyPfp(res, pathname.slice('/pfp'.length) || '/catalog.json');
 
   // Anti traversée de répertoire : le chemin résolu doit rester sous dist/
   const file = path.normalize(path.join(ROOT, pathname));

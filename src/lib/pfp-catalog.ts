@@ -4,12 +4,32 @@ export type PfpKind = 'catalog';
 export interface Pfp { id: string; kind: PfpKind; name: string; show: string; url: string }
 export interface PfpCategory { id: string; label: string; groups: { show: string; items: Pfp[] }[] }
 
+/** Base R2 d'origine — utilisée hors shell natif (fonctionne déjà au web). */
 export const PFP_BASE: string = ((import.meta.env.VITE_PFP_BASE as string | undefined) || 'https://pub-3ba022b187ce417b91ce25d44f6798fd.r2.dev').replace(/\/$/, '');
-const CATALOG_URL = `${PFP_BASE}/catalog.json`;
+
+/**
+ * Shell natif (WebView Tauri Android) : le bucket R2 n'autorise pas l'origine
+ * du WebView dans sa politique CORS, et les icônes de profil restaient
+ * invisibles (ticket test Android #4). On passe alors par le proxy `/pfp/*`
+ * du BFF, en même origine : plus de CORS, icônes identiques. Le navigateur
+ * classique garde le bucket en direct.
+ */
+function pfpBase(): string {
+  if (
+    typeof window !== 'undefined' &&
+    !!(window as { __TAURI__?: unknown }).__TAURI__ &&
+    window.location.origin.startsWith('http')
+  ) {
+    return `${window.location.origin}/pfp`;
+  }
+  return PFP_BASE;
+}
+
+const CATALOG_URL = `${pfpBase()}/catalog.json`;
 const LS_KEY = 'nf_pfp_hayafin_catalog_v1';
 const LS_TTL = 24 * 3600 * 1000;
 
-export function pfpUrl(uuid: string): string { return `${PFP_BASE}/icons/${uuid}.png`; }
+export function pfpUrl(uuid: string): string { return `${pfpBase()}/icons/${uuid}.png`; }
 export const NEUTRAL_PFP = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1a1306"/><circle cx="32" cy="25" r="11" fill="#C9993F"/><path d="M12 56c2-11 10-17 20-17s18 6 20 17z" fill="#C9993F"/></svg>');
 
 const ANIME = ['aggretsuko','alice in borderland','arcane','beastars','castlevania','cowboy bebop','cyberpunk','devilman','dragon prince','kakegurui','one piece','pokémon','pokemon','sakamoto','she-ra','ultraman','yasuke'];
@@ -38,4 +58,4 @@ export function buildCategories(items:Pfp[],opts?:{kidsOnly?:boolean}):PfpCatego
   for(const p of src){const c=category(p.show);if(!m.has(c))m.set(c,new Map());const g=m.get(c)!;if(!g.has(p.show))g.set(p.show,[]);g.get(p.show)!.push(p);}
   return['films','series','animes','autres'].filter(c=>m.has(c)).map(c=>({id:c,label:LABELS[c],groups:[...m.get(c)!.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([show,list])=>({show,items:list}))}));
 }
-export function avatarUrlOf(avatar:{kind?:string;id?:string;url?:string}|null|undefined,_seed?:string):string{if(!avatar)return NEUTRAL_PFP;if(avatar.id&&/^[0-9a-f-]{36}$/i.test(avatar.id))return cachedPfpUrl(avatar.id)||pfpUrl(avatar.id);if(typeof avatar.url==='string'&&avatar.url.startsWith(PFP_BASE))return avatar.url;return NEUTRAL_PFP;}
+export function avatarUrlOf(avatar:{kind?:string;id?:string;url?:string}|null|undefined,_seed?:string):string{if(!avatar)return NEUTRAL_PFP;if(avatar.id&&/^[0-9a-f-]{36}$/i.test(avatar.id))return cachedPfpUrl(avatar.id)||pfpUrl(avatar.id);if(typeof avatar.url==='string'&&(avatar.url.startsWith(PFP_BASE)||avatar.url.startsWith('/pfp/')))return avatar.url;return NEUTRAL_PFP;}

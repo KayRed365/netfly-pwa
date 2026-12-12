@@ -81,14 +81,22 @@ export default function Index() {
   const clearTimer = useRef<number | null>(null);
 
   const isKid = !!readActive()?.is_kid;
+  // Identifiant du profil actif : refetch des rangées à CHAQUE changement de
+  // profil (avant, un passage adulte -> adulte ne rechargeait rien).
+  const [activeId, setActiveId] = useState<string | null>(() => readActive()?.id ?? null);
+  useEffect(() => {
+    const onProfileChanged = () => setActiveId(readActive()?.id ?? null);
+    window.addEventListener('netfly:profile-changed', onProfileChanged);
+    return () => window.removeEventListener('netfly:profile-changed', onProfileChanged);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
 
     async function load() {
       const [moviesRes, seriesRes, liveRes] = await Promise.allSettled([
-        getTrending('movie', 24),
-        getTrending('series', 24),
+        getTrending('movie', 50),
+        getTrending('series', 50),
         getLiveChannels(),
       ]);
       if (cancelled) return;
@@ -109,8 +117,10 @@ export default function Index() {
       setIsLoading(false);
 
       // Rangées Jeunesse : chargées uniquement sur un profil Enfant.
+      // 50 cartes demandées (au lieu de 24) pour compenser le filtrage par
+      // âge fail-closed côté API et tenir >= 20 titres par rangée.
       if (isKid) {
-        Promise.allSettled(KIDS_ROWS.map((r) => getKidsRow(r.name, 24))).then((rows) => {
+        Promise.allSettled(KIDS_ROWS.map((r) => getKidsRow(r.name, 50))).then((rows) => {
           if (cancelled) return;
           setKidsRows(
             rows
@@ -155,7 +165,7 @@ export default function Index() {
       cancelled = true;
       if (clearTimer.current) window.clearTimeout(clearTimer.current);
     };
-  }, [isKid]);
+  }, [isKid, activeId]);
 
   /**
    * Reprise depuis « Continuer à regarder ».

@@ -23,6 +23,17 @@ const TOKEN_KEY = 'nf_drive_token';
 const STATE_KEY = 'nf_drive_state';
 const RETURN_KEY = 'nf_drive_return';
 
+/**
+ * redirect_uri EXACT enregistré dans Google Cloud Console (contrainte
+ * "URI de redirection autorisés"). L'ancien code envoyait
+ * `${location.origin}/` : dès que la PWA était ouverte depuis un autre domaine
+ * (miroir Netlify/Vercel, aperçu local), Google renvoyait
+ * « Erreur 400 : redirect_uri_mismatch » puis un écran blanc au retour.
+ * On envoie désormais TOUJOURS cette chaîne, avec le slash final, depuis
+ * n'importe quel domaine : la redirection revient sur l'application canonique.
+ */
+const REDIRECT_URI = 'https://netfly-pwa-temp-production.up.railway.app/';
+
 export interface BackupPayload {
   v: 1;
   savedAt: number;
@@ -125,7 +136,7 @@ function startRedirect(id: string) {
   } catch { /* ignore */ }
   const params = new URLSearchParams({
     client_id: id,
-    redirect_uri: `${location.origin}/`,
+    redirect_uri: REDIRECT_URI,
     response_type: 'token',
     scope: SCOPE,
     include_granted_scopes: 'true',
@@ -181,9 +192,12 @@ export async function connectDrive(): Promise<boolean> {
   if (driveToken()) return true;
 
   if (prefersRedirect()) {
-    // La page part chez Google et revient : la promesse ne se résout pas ici.
+    // La page part chez Google et revient : la promesse ne se résout JAMAIS
+    // ici. Résoudre `false` affichait « Connexion refusée » pendant que Google
+    // chargeait (ticket test Android #6) ; le retour passe par
+    // completeDriveRedirect() au chargement suivant.
     startRedirect(id);
-    return false;
+    return new Promise<boolean>(() => {});
   }
 
   await new Promise<void>((resolve, reject) => {
@@ -194,7 +208,11 @@ export async function connectDrive(): Promise<boolean> {
     document.head.appendChild(s);
   }).catch(() => undefined);
   const oauth = (window as unknown as { google?: { accounts?: { oauth2?: { initTokenClient: (o: Record<string, unknown>) => { requestAccessToken: () => void } } } } }).google?.accounts?.oauth2;
-  if (!oauth) { startRedirect(id); return false; }
+  if (!oauth) {
+    startRedirect(id);
+    // La redirection prend le relais : promesse volontairement pendante.
+    return new Promise<boolean>(() => {});
+  }
   return new Promise<boolean>((resolve) => {
     oauth.initTokenClient({
       client_id: id, scope: SCOPE,
@@ -202,8 +220,9 @@ export async function connectDrive(): Promise<boolean> {
         if (resp.access_token) storeToken(resp.access_token, Number(resp.expires_in || 3600));
         resolve(Boolean(resp.access_token));
       },
-      // Popup bloqué ou fermé : on bascule sur la redirection au lieu d'échouer.
-      error_callback: () => { startRedirect(id); resolve(false); },
+      // Popup bloqué ou fermé : bascule sur la redirection, qui navigue — la
+      // promesse reste pendante au lieu de résoudre `false` trop tôt.
+      error_callback: () => { startRedirect(id); },
     }).requestAccessToken();
   });
 }
