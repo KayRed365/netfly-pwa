@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type SyntheticEvent } from 'react';
 import { Plus, Lock, Baby, Pencil, Trash2, ArrowLeft, Loader2, ImageIcon } from 'lucide-react';
 import { useAccount } from '@/hooks/use-account';
 import { useProfile, setActiveProfile, refreshLocks } from '@/hooks/use-profile';
 import { listProfiles, saveProfile, deleteProfile, unlockProfile, profileError, type Profile, type AgeRating } from '@/lib/profiles';
-import { avatarUrlOf } from '@/lib/pfp-catalog';
+import { avatarUrlOf, NEUTRAL_PFP } from '@/lib/pfp-catalog';
 import type { AccountAvatar } from '@/lib/account';
 import PinPad from './pin-pad';
 import PfpPicker from './pfp-picker';
@@ -12,6 +12,16 @@ import '@/styles/profiles.css';
 const AGES: AgeRating[] = [7, 10, 12, 13, 16, 18];
 type View = { k: 'pick' } | { k: 'pin'; profile: Profile } | { k: 'edit'; profile: Profile | null } | { k: 'parentPin'; then: 'save' | 'delete'; profile: Profile | null; draft?: Draft };
 interface Draft { name: string; isKid: boolean; maxAge: AgeRating; pin: string; clearPin: boolean; avatar: AccountAvatar | null }
+
+/**
+ * Fallback visuel (ticket PFP Android) : si une icône ne charge pas (réseau,
+ * proxy indisponible, UUID absent du bucket), on affiche l'icône par défaut
+ * au lieu d'une vignette vide. Jamais de boucle : on désactive onError.
+ */
+function avatarFallback(e: SyntheticEvent<HTMLImageElement>) {
+  e.currentTarget.onerror = null;
+  e.currentTarget.src = NEUTRAL_PFP;
+}
 
 export default function ProfileGate() {
   const { user, isGuest, loading: accLoading } = useAccount();
@@ -44,7 +54,7 @@ export default function ProfileGate() {
   };
   const doDelete = async (p: Profile, parentPin?: string) => { setBusy(true); setErr(''); const r = await deleteProfile(p.id, parentPin); setBusy(false); if (r.ok) { await reload(); setView({ k: 'pick' }); } else if (r.error === 'pin_parent_invalide' && !parentPin) setView({ k: 'parentPin', then: 'delete', profile: p }); else setErr(profileError(r.error)); };
 
-  if (view.k === 'pin') return <div className="pf-overlay"><div className="pf-shell"><img src={avatarUrlOf(view.profile.avatar)} alt="" className="mx-auto mb-5 h-20 w-20 rounded-2xl object-cover" /><PinPad title={view.profile.name} subtitle="Entre le code à 4 chiffres de ce profil" error={err} busy={busy} onSubmit={submitPin} onCancel={() => { setErr(''); setView({ k: 'pick' }); }} /></div></div>;
+  if (view.k === 'pin') return <div className="pf-overlay"><div className="pf-shell"><img src={avatarUrlOf(view.profile.avatar)} onError={avatarFallback} alt="" className="mx-auto mb-5 h-20 w-20 rounded-2xl object-cover" /><PinPad title={view.profile.name} subtitle="Entre le code à 4 chiffres de ce profil" error={err} busy={busy} onSubmit={submitPin} onCancel={() => { setErr(''); setView({ k: 'pick' }); }} /></div></div>;
   if (view.k === 'parentPin') return <div className="pf-overlay"><div className="pf-shell"><PinPad title="Code parental" subtitle="Cette action demande le PIN parent" error={err} busy={busy} onSubmit={(pin) => view.then === 'save' ? doSave(pin) : view.profile && doDelete(view.profile, pin)} onCancel={() => { setErr(''); setView({ k: 'pick' }); }} /></div></div>;
 
   if (view.k === 'edit') {
@@ -53,7 +63,7 @@ export default function ProfileGate() {
       <p className="pf-title">{editing ? 'Modifier le profil' : 'Nouveau profil'}</p>
       <p className="pf-sub">{hasParentPin ? "Le PIN parent sera demandé à l'enregistrement." : 'Astuce : définis un PIN parent dans Paramètres.'}</p>
       <button type="button" className="pf-avatar-edit" onClick={() => setPfpOpen(true)} aria-label="Changer la photo">
-        <img src={avatarUrlOf(draft.avatar)} alt="" />
+        <img src={avatarUrlOf(draft.avatar)} onError={avatarFallback} alt="" />
         <span className="pf-avatar-edit-badge"><ImageIcon className="h-3.5 w-3.5" /></span>
       </button>
       <button type="button" className="pf-change-photo" onClick={() => setPfpOpen(true)}>Changer la photo</button>
@@ -61,7 +71,7 @@ export default function ProfileGate() {
         <div className="pf-field"><label className="pf-label" htmlFor="pf-name">Nom du profil</label><input id="pf-name" className="pf-input" value={draft.name} maxLength={20} placeholder="Papa, Maman, Enfants…" onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></div>
         <div className="pf-row"><div className="pf-row-text"><p>Mode Enfant</p><span>Filtre le catalogue et limite l'âge à 12 ans maximum</span></div><button type="button" className={`pf-switch ${draft.isKid ? 'on' : ''}`} aria-pressed={draft.isKid} aria-label="Mode Enfant" onClick={() => setDraft({ ...draft, isKid: !draft.isKid, maxAge: !draft.isKid ? 12 : 18 })} /></div>
         <div className="pf-field"><label className="pf-label" htmlFor="pf-age">Âge maximum du contenu</label><select id="pf-age" className="pf-select" value={draft.maxAge} onChange={(e) => setDraft({ ...draft, maxAge: Number(e.target.value) as AgeRating })}>{AGES.filter((a) => draft.isKid ? a <= 12 : true).map((a) => <option key={a} value={a}>{a} ans et moins</option>)}</select></div>
-        <div className="pf-field"><label className="pf-label" htmlFor="pf-pin">Code du profil (4 chiffres, facultatif)</label><input id="pf-pin" className="pf-input" inputMode="numeric" maxLength={4} value={draft.pin} placeholder={editing?.has_pin ? '•••• (inchangé)' : 'Aucun code'} onChange={(e) => setDraft({ ...draft, pin: e.target.value.replace(/\D/g, '').slice(0, 4), clearPin: false })} />{editing?.has_pin && <button type="button" className="mt-1 text-left text-[12px] text-white/50 underline underline-offset-2" onClick={() => setDraft({ ...draft, pin: '', clearPin: !draft.clearPin })}>{draft.clearPin ? "Code supprimé à l'enregistrement · annuler" : 'Supprimer le code de ce profil'}</button>}</div>
+        <div className="pf-field"><label className="pf-label" htmlFor="pf-pin">Code du profil (4 chiffres, facultatif)</label><input id="pf-pin" className="pf-input" inputMode="numeric" maxLength={4} value={draft.pin} placeholder={editing?.has_pin ? '•••• (inchangé)' : 'Aucun code'} onChange={(e) => setDraft({ ...draft, pin: e.target.value.replace(/\D/g, '').slice(0, 4), clearPin: false })} />{editing?.has_pin && <button type="button" className="mt-1 text-left text-[12px] text-white/50 underline underline-offset-2" onClick={() => setDraft({ ...draft, pin: '', clearPin: !draft.clearPin })} >{draft.clearPin ? "Code supprimé à l'enregistrement · annuler" : 'Supprimer le code de ce profil'}</button>}</div>
         <p className="pin-err">{err}</p>
       </div>
       <div className="pf-actions"><button type="button" className="pf-btn" onClick={() => setView({ k: 'pick' })} disabled={busy}><ArrowLeft className="h-4 w-4" />Retour</button>{editing && profiles.length > 1 && <button type="button" className="pf-btn danger" onClick={() => doDelete(editing)} disabled={busy}><Trash2 className="h-4 w-4" />Supprimer</button>}<button type="button" className="pf-btn primary" onClick={() => doSave()} disabled={busy || draft.name.trim().length < 1}>{busy && <Loader2 className="h-4 w-4 animate-spin" />}Enregistrer</button></div>
@@ -72,7 +82,7 @@ export default function ProfileGate() {
   return <div className="pf-overlay"><div className="pf-shell">
     <p className="pf-title">Qui regarde ?</p><p className="pf-sub">{user?.username} · {profiles.length}/5 profils</p>
     {loading ? <div className="mt-10 flex justify-center"><Loader2 className="h-6 w-6 animate-spin opacity-50" /></div> : <div className="pf-grid">
-      {profiles.map((p) => <button key={p.id} type="button" className="pf-card" onClick={() => manage ? openEdit(p) : pick(p)}><span className="pf-ava"><img src={avatarUrlOf(p.avatar)} alt="" />{manage && <span className="absolute inset-0 grid place-items-center bg-black/55"><Pencil className="h-6 w-6" /></span>}{!manage && p.is_kid && <span className="pf-badge kid"><Baby className="h-3 w-3" />{p.max_age}+</span>}{!manage && !p.is_kid && p.has_pin && <span className="pf-badge pin"><Lock className="h-3 w-3" /></span>}</span><span className="pf-name">{p.name}</span></button>)}
+      {profiles.map((p) => <button key={p.id} type="button" className="pf-card" onClick={() => manage ? openEdit(p) : pick(p)}><span className="pf-ava"><img src={avatarUrlOf(p.avatar)} onError={avatarFallback} alt="" />{manage && <span className="absolute inset-0 grid place-items-center bg-black/55"><Pencil className="h-6 w-6" /></span>}{!manage && p.is_kid && <span className="pf-badge kid"><Baby className="h-3 w-3" />{p.max_age}+</span>}{!manage && !p.is_kid && p.has_pin && <span className="pf-badge pin"><Lock className="h-3 w-3" /></span>}</span><span className="pf-name">{p.name}</span></button>)}
       {profiles.length < 5 && <button type="button" className="pf-card pf-add" onClick={() => openEdit(null)}><span className="pf-ava"><Plus className="h-8 w-8" /></span><span className="pf-name">Ajouter</span></button>}
     </div>}
     <p className="pin-err">{err}</p><div className="pf-actions"><button type="button" className="pf-btn" onClick={() => setManage((v) => !v)}><Pencil className="h-4 w-4" />{manage ? 'Terminé' : 'Gérer les profils'}</button></div>

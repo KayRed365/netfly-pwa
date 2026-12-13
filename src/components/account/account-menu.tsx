@@ -1,12 +1,21 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type SyntheticEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LogIn, LogOut, ImageIcon, Loader2, Users, Settings } from 'lucide-react';
 import { useAccount } from '@/hooks/use-account';
 import { setActiveProfile, useProfile } from '@/hooks/use-profile';
-import { avatarUrlOf } from '@/lib/pfp-catalog';
+import { avatarUrlOf, NEUTRAL_PFP } from '@/lib/pfp-catalog';
 import AuthDialog from './auth-dialog';
 import PfpPicker from './pfp-picker';
 import '@/styles/account.css';
+
+/**
+ * Fallback visuel (ticket PFP Android) : icône par défaut si l'image échoue,
+ * sans boucle (onError désactivé après le premier repli).
+ */
+function avatarFallback(e: SyntheticEvent<HTMLImageElement>) {
+  e.currentTarget.onerror = null;
+  e.currentTarget.src = NEUTRAL_PFP;
+}
 
 /** Bouton compte de la navbar : connexion, avatar, profil, PFP, paramètres. */
 export default function AccountMenu() {
@@ -55,12 +64,12 @@ export default function AccountMenu() {
       ) : (
         <div className="acc-menu-wrap" ref={ref}>
           <button type="button" className="acc-avatar-btn" onClick={() => setMenuOpen((v) => !v)} aria-haspopup="menu" aria-expanded={menuOpen} aria-label="Mon profil">
-            <img src={avatarUrlOf(shownAvatar, shownName)} alt="" referrerPolicy="no-referrer" />
+            <img src={avatarUrlOf(shownAvatar, shownName)} onError={avatarFallback} alt="" referrerPolicy="no-referrer" />
           </button>
           {menuOpen && (
             <div className="acc-menu" role="menu">
               <div className="acc-menu-head">
-                <img src={avatarUrlOf(shownAvatar, shownName)} alt="" referrerPolicy="no-referrer" />
+                <img src={avatarUrlOf(shownAvatar, shownName)} onError={avatarFallback} alt="" referrerPolicy="no-referrer" />
                 <div className="min-w-0">
                   <p className="truncate text-sm font-semibold">{shownName}</p>
                   <p className="truncate text-[11px] text-white/45">Compte {user?.username}</p>
