@@ -409,6 +409,8 @@ export default function SeriesDetail() {
                         <img
                           src={season.cover}
                           alt={season.title}
+                          loading="lazy"
+                          decoding="async"
                           className="h-16 w-12 rounded-lg object-cover"
                         />
                         <div>
@@ -434,6 +436,8 @@ export default function SeriesDetail() {
                       <img
                         src={episode.poster || currentSeason.cover}
                         alt={episode.title}
+                        loading="lazy"
+                        decoding="async"
                         className="h-full w-full object-cover"
                       />
                       <div className="absolute inset-0 flex items-center justify-center bg-background/50 opacity-0 transition-opacity hover:opacity-100">
@@ -510,6 +514,8 @@ export default function SeriesDetail() {
                       <img
                         src={person.image || '/placeholder.svg'}
                         alt={person.name}
+                        loading="lazy"
+                        decoding="async"
                         className="h-full w-full object-cover"
                       />
                     </div>

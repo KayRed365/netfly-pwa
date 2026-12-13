@@ -17,6 +17,16 @@ function avatarFallback(e: SyntheticEvent<HTMLImageElement>) {
   e.currentTarget.src = NEUTRAL_PFP;
 }
 
+/**
+ * Un avatar « vide » ({} après la création d'un compte ou d'un profil) ne doit
+ * JAMAIS masquer l'autre source : sinon, après « Changer la photo du compte »,
+ * la navbar continuait d'afficher l'avatar (vide) du profil actif et la photo
+ * semblait ne pas changer (ticket QA « la photo ne change pas instantanément »).
+ */
+export function hasRealAvatar(a?: { id?: string; url?: string } | null): boolean {
+  return !!(a && (a.id || a.url));
+}
+
 /** Bouton compte de la navbar : connexion, avatar, profil, PFP, paramètres. */
 export default function AccountMenu() {
   const { user, loading, isGuest, logout } = useAccount();
@@ -51,7 +61,7 @@ export default function AccountMenu() {
     return <span className="glass-icon !h-10 !w-10" aria-hidden="true"><Loader2 className="h-4 w-4 animate-spin opacity-60" /></span>;
   }
 
-  const shownAvatar = active?.avatar || user?.avatar;
+  const shownAvatar = hasRealAvatar(active?.avatar) ? active?.avatar : hasRealAvatar(user?.avatar) ? user?.avatar : undefined;
   const shownName = active?.name || user?.username || 'netfly';
 
   return (

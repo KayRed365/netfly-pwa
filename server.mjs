@@ -149,6 +149,19 @@ async function proxyApi(req, res, originalUrl) {
   }
 }
 
+// === Résolution de flux (/extract) =====================================
+// Règle d'or QA (2026-12) : les extracteurs partout. Le navigateur ne charge
+// une iframe hébergeur (Uqload, Voe, Dood, Vidzy…) qu'en DERNIER recours : dès
+// qu'une URL d'hébergeur est détectée, la PWA appelle /extract, qui délègue au
+// résolveur Onyx (mêmes extracteurs que le Player) et renvoie un flux direct
+// .m3u8 / .mp4 jouable dans un <video>.
+const ONYX_UPSTREAM = (process.env.ONYX_UPSTREAM || '').replace(/\/+$/, '');
+const ONYX_RESOLVE_KEY = process.env.ONYX_RESOLVE_KEY || '';
+// Seuls les domaines d'hébergeurs connus sont résolus : pas de proxy générique.
+const HOSTER_RE = /(uqload|voe\.|voe-|dood|dsvplay|d0o0d|ds2play|vidzy|vidmoly|filemoon|moonplayer|kerapoxy|ansembed|vidara|smoothpre|trakx\.lol|fembed|sibnet|sendvid|streamtape|mixdrop|upstream\.to|multiup|frembed)/i;
+const extractCache = new Map();       // url|referer -> { t, v }
+const extractRate = new Map();        // ip -> { n, window }
+
 // === Sonde de résolution côté serveur ===================================
 // GET /probe?u=<url>[&r=<referer>]  ->  { ok, heights:[1080,720,…], height, kind }
 // Ne renvoie JAMAIS le contenu distant, seulement des nombres. Sert à remplir
@@ -254,6 +267,53 @@ async function handleProbe(req, res) {
   }
   send(res, 200, JSON.stringify(out), { 'Content-Type': 'application/json', 'Cache-Control': 'private, max-age=600' });
 }
+
+// GET /extract?url=<embed hébergeur>[&label=Uqload][&referer=...]
+// -> { ok, direct, url, type:'hls'|'mp4', hoster, referer? }
+// Délègue au résolveur Onyx (/resolve/one) : Uqload, Voe, Dood, Vidzy, Filemoon,
+// Ansembed, Vidara, Smoothpre… Anti-abus : domaine d'hébergeur obligatoire,
+// 20 req/min/IP, cache 5 min. Réponse 503 tant que ONYX_UPSTREAM manque.
+async function handleExtract(req, res) {
+  const cors = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'private, max-age=300' };
+  if (!ONYX_UPSTREAM || !ONYX_RESOLVE_KEY) {
+    return send(res, 503, JSON.stringify({ ok: false, error: 'extracteur_non_configure' }), cors);
+  }
+  const q = new URL(req.url, 'http://x').searchParams;
+  const u = q.get('url') || '', label = (q.get('label') || '').slice(0, 60), referer = q.get('referer') || '';
+  if (!u || u.length > 2000) return send(res, 400, JSON.stringify({ ok: false, error: 'url requise' }), cors);
+  const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || '?';
+  const now = Date.now();
+  const rl = extractRate.get(ip);
+  if (!rl || now - rl.window > 60e3) extractRate.set(ip, { n: 1, window: now });
+  else if (++rl.n > 20) return send(res, 429, JSON.stringify({ ok: false, error: 'trop de requêtes' }), cors);
+  if (!HOSTER_RE.test(u)) return send(res, 400, JSON.stringify({ ok: false, error: 'hébergeur non géré' }), cors);
+  const target = await safeUrl(u);
+  if (!target) return send(res, 400, JSON.stringify({ ok: false, error: 'url refusée' }), cors);
+  const key = u + '|' + referer, hit = extractCache.get(key);
+  let out;
+  if (hit && now - hit.t < 5 * 60e3) out = hit.v;
+  else {
+    try {
+      const ps = new URLSearchParams({ url: u, full: '1' });
+      if (label) ps.set('label', label);
+      if (referer && /^https?:\/\//i.test(referer) && referer.length < 300) ps.set('referer', referer);
+      const r = await fetch(`${ONYX_UPSTREAM}/resolve/one?${ps.toString()}`, {
+        headers: { 'x-api-key': ONYX_RESOLVE_KEY },
+        signal: AbortSignal.timeout(30000),
+      });
+      const j = await r.json().catch(() => null);
+      const direct = !!(j && j.success && j.url && /^https?:\/\//i.test(j.url) && !/\.html?(?:\?|#|$)/i.test(new URL(j.url).pathname));
+      out = direct
+        ? { ok: true, direct: true, url: j.url, type: j.type === 'hls' || /\.m3u8/i.test(j.url) ? 'hls' : 'mp4', hoster: j.hoster || label || '', referer: j.referer || undefined }
+        : { ok: false, error: (j && j.error) || 'aucun flux direct', steps: j && j.steps };
+    } catch (e) {
+      out = { ok: false, error: String(e && e.name === 'TimeoutError' ? 'délai résolveur' : 'erreur résolveur') };
+    }
+    extractCache.set(key, { t: now, v: out });
+    if (extractCache.size > 400) extractCache.delete(extractCache.keys().next().value);
+  }
+  send(res, 200, JSON.stringify(out), cors);
+}
 // =======================================================================
 
 const startedAt = Date.now();
@@ -271,10 +331,12 @@ http.createServer((req, res) => {
       uptime_s: Math.round((Date.now() - startedAt) / 1000),
       bff: Boolean(API_UPSTREAM && API_KEY),
       probe: true,
+      extract: Boolean(ONYX_UPSTREAM && ONYX_RESOLVE_KEY),
     }), { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   }
 
   if (pathname === '/probe') return void handleProbe(req, res);
+  if (pathname === '/extract') return void handleExtract(req, res);
   if (pathname === '/api' || pathname.startsWith('/api/')) return proxyApi(req, res, req.url);
   if (pathname === '/pfp' || pathname.startsWith('/pfp/')) return void proxyPfp(res, pathname.slice('/pfp'.length) || '/catalog.json');
 

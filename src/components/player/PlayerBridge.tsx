@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X, Maximize2, Minimize2, CalendarClock, ListVideo, Check } from 'lucide-react';
-import { buildPlayerUrl, isPlayerMessage, postToPlayer, type BridgeKind, type BridgeSource } from '@/lib/player-bridge';
+import { buildPlayerUrl, isPlayerMessage, postToPlayer, extractDirectStream, type BridgeKind, type BridgeSource } from '@/lib/player-bridge';
 import { getSkipSegments } from '@/lib/skip-segments';
 import { getSubtitleTracks, subtitleContentUrl } from '@/lib/subtitle-tracks';
 import { externalAudioFor } from '@/lib/audio-sources';
@@ -83,7 +83,14 @@ type View='player'|'embed';
 
 export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,description,poster,onClose,onProgress,onEnded,onWatchParty,frameRef,onMessage,inline,titleToken,season,episode,hasNext,onNextEpisode}:Props){
   const ownRef=useRef<HTMLIFrameElement|null>(null),ref=frameRef??ownRef;
-  const list=useMemo(()=>expand(sources.filter(s=>s&&/^https?:\/\//i.test(s.url))),[sources]);
+  const base=useMemo(()=>expand(sources.filter(s=>s&&/^https?:\/\//i.test(s.url))),[sources]);
+  // Règle d'or « flux directs par défaut » : chaque source hébergeur (iframe)
+  // est résolue côté BFF (/extract -> extracteurs Onyx). Quand un flux direct
+  // arrive, elle REMPLACE l'iframe dans la liste — le lecteur d'un site
+  // hébergeur ne subsiste que si TOUTES les extractions ont échoué.
+  const [extracted,setExtracted]=useState<Record<number,BridgeSource>>({});
+  const extractTried=useRef<Set<number>>(new Set());
+  const list=useMemo(()=>base.map((s,i)=>extracted[i]?{...s,url:extracted[i].url,label:extracted[i].label||s.label}:s),[base,extracted]);
   const playable=useCallback((url:string)=>kind==='live'||isDirectStream(url),[kind]);
   const [idx,setIdx]=useState(0),idxRef=useRef(0),[view,setView]=useState<View>('player'),viewRef=useRef<View>('player');
   const [playerIdx,setPlayerIdx]=useState(0),playerAlive=useRef(false),[failed,setFailed]=useState(false),[cinema,setCinema]=useState(false),[menu,setMenu]=useState(false),[nonce,setNonce]=useState(0);
@@ -109,6 +116,27 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   },[kind,list,pushSources]);
   // Sonde aussi sans attendre le Player : le menu Sources du mode hébergeur en profite.
   useEffect(()=>{probeThenPush();},[probeThenPush]);
+
+  // Extraction proactive : remplace les iframes hébergeurs par des flux directs
+  // (max 6 en parallèle, hors Live TV). Une source déjà directe n'est pas touchée.
+  useEffect(()=>{
+    if(kind==='live')return;
+    let alive=true;
+    const targets=base
+      .map((s,i)=>({s,i}))
+      .filter(({s,i})=>!playable(s.url)&&!extractTried.current.has(i));
+    if(!targets.length)return;
+    targets.forEach(({i})=>extractTried.current.add(i));
+    const queue=targets.slice(0,6);
+    (async()=>{
+      await Promise.all(queue.map(async({s,i})=>{
+        const got=await extractDirectStream(s.url);
+        if(alive&&got)setExtracted(prev=>({...prev,[i]:{...s,url:got.url,label:got.label||s.label}}));
+      }));
+    })();
+    return()=>{alive=false;};
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[base,kind]);
 
   const answerSkip=useCallback((durationMs:number)=>{if(!skipToken)return;getSkipSegments(skipToken,{season:season??1,episode:episode??1,durationMs}).then(seg=>postToPlayer(ref.current,{netfly:'skip-data',intro:seg.intro,outro:seg.outro,sources:seg.sources}));},[skipToken,season,episode,ref]);
   const answerSubtitles=useCallback(()=>{if(!skipToken)return;getSubtitleTracks(skipToken,{season:season??1,episode:episode??1}).then(tracks=>{if(tracks.length)postToPlayer(ref.current,{netfly:'subtitle-tracks',list:tracks.map(t=>({id:t.id,url:subtitleContentUrl(t.id),label:t.label,lang:t.lang,score:t.score,provider:t.provider}))});});},[skipToken,season,episode,ref]);
