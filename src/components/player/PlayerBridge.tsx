@@ -141,7 +141,10 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   useEffect(()=>{probeThenPush();},[probeThenPush]);
 
   // Extraction proactive : remplace les iframes hébergeurs par des flux directs
-  // (max 6 en parallèle, hors Live TV). Une source déjà directe n'est pas touchée.
+  // (pool de 6 en parallèle, TOUS les embeds traités, hors Live TV). Une source
+  // déjà directe n'est pas touchée. QA 2026-12 : l'ancien `targets.slice(0,6)`
+  // abandonnait les embeds au-delà du 6e — jamais extraits, donc jamais de
+  // badge vert possible sur les deux dernières sources d'un épisode à 10.
   useEffect(()=>{
     if(kind==='live')return;
     let alive=true;
@@ -151,14 +154,19 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     if(!targets.length)return;
     targets.forEach(({i})=>extractTried.current.add(i));
     markPending(targets.map(({i})=>i));
-    const queue=targets.slice(0,6);
+    const queue=targets.slice();
     (async()=>{
-      await Promise.all(queue.map(async({s,i})=>{
-        const got=await extractDirectStream(s.url);
+      const runNext=async()=>{
+        const next=queue.shift();
+        if(!next||!alive)return;
+        const {s,i}=next;
+        const got=await extractDirectStream(s.url).catch(()=>null);
         if(!alive)return;
         if(got)setExtracted(prev=>({...prev,[i]:{...s,url:got.url,label:got.label||s.label}}));
         unmarkPending(i);
-      }));
+        await runNext();
+      };
+      await Promise.all(Array.from({length:Math.min(6,queue.length)},()=>runNext()));
       if(!alive)return;
       // Toutes les extractions demandées sont terminées : si la source
       // courante n'est toujours pas directe, DERNIER recours -> iframe.
