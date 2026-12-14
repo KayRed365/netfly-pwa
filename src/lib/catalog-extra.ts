@@ -7,6 +7,7 @@
  * l'en-tete X-API-Key avant de relayer vers l'upstream.
  */
 import type { PosterSet, TitleCard } from './catalog';
+import { kidMaxAge } from './kids-filter';
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '');
 
@@ -26,7 +27,11 @@ async function v2<T>(path: string): Promise<T> {
 }
 
 export async function getSuggestions(): Promise<string[]> {
-  const data = await v2<{ items?: string[] }>('/suggestions');
+  // BUG 4 (QA 2026-12) : « Les plus chauds » doit suivre le profil actif.
+  // Sans kids=1&max_age=N, l'API renvoyait les mots-clés adultes (Dexter,
+  // Hunger Games, Pride and Prejudice…) même sur un profil Enfant 12 ans.
+  const max = kidMaxAge();
+  const data = await v2<{ items?: string[] }>(`/suggestions${max === null ? '' : `?kids=1&max_age=${max}`}`);
   return data.items || [];
 }
 

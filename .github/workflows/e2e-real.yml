@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   real-prod:
-    name: E2E réels — prod Railway (sources, flux directs, profils, 16+)
+    name: E2E réels — prod Railway (sources, flux directs, profils, 16+, sous-titres, PFP, mots-clés Enfant)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
