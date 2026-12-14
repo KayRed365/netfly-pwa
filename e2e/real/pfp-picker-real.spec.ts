@@ -28,18 +28,24 @@ test('Gérer les profils : « Changer la photo » ouvre le picker complet', asyn
   }
   await installRealSession(page, token, null);
 
-  // 2. La gate réelle.
+  // 2. La gate réelle (sur « / », la gate se monte sans le shell app-root ;
+  //    le bandeau Drive s'affiche à côté — on le ferme s'il est là).
   await page.goto('/');
-  await expect(page.locator('[data-testid="app-root"]')).toBeVisible({ timeout: 45_000 });
-  await expect(page.locator('.pf-overlay')).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator('.pf-overlay')).toBeVisible({ timeout: 45_000 });
+  const later = page.getByRole('button', { name: 'Plus tard' });
+  if (await later.count()) {
+    await later.click({ timeout: 5_000 }).catch(() => undefined);
+  }
 
   // 3. « Gérer les profils » -> mode gestion -> carte du profil -> formulaire.
   await page.getByRole('button', { name: 'Gérer les profils' }).click();
   await page.locator('.pf-card').first().click();
-  await expect(page.getByRole('button', { name: 'Changer la photo' })).toBeVisible({ timeout: 15_000 });
+  // Le formulaire porte DEUX boutons photo (vignette + libellé) — même action.
+  const changePhoto = page.locator('.pf-change-photo');
+  await expect(changePhoto).toBeVisible({ timeout: 15_000 });
 
   // 4. Le formulaire doit ouvrir le PICKER COMPLET — pas un input file nu.
-  await page.getByRole('button', { name: 'Changer la photo' }).click();
+  await changePhoto.click();
   const dialog = page.locator('.pfp-dialog');
   await expect(dialog, 'le pfp-picker complet doit s\'afficher').toBeVisible({ timeout: 15_000 });
 
@@ -54,7 +60,12 @@ test('Gérer les profils : « Changer la photo » ouvre le picker complet', asyn
 
   // 6. La recherche du picker fonctionne (régression setQState : l'ancien code
   //    référençait un setter inexistant -> ReferenceError à chaque frappe).
-  await page.locator('[data-testid="pfp-search"]').fill('toy');
+  //    Le mot-clé vient du CATALOGUE RÉEL (titre de la première vignette) —
+  //    aucun contenu n'est inventé.
+  const firstTitle = (await page.locator('.pfp-dialog .pfp-item').first().getAttribute('title')) || '';
+  const needle = firstTitle.split('·')[0].trim();
+  expect(needle.length, `première vignette sans titre exploitable : "${firstTitle}"`).toBeGreaterThan(1);
+  await page.locator('[data-testid="pfp-search"]').fill(needle);
   await expect
     .poll(async () => page.locator('.pfp-dialog .pfp-item').count(), { timeout: 15_000 })
     .toBeGreaterThan(0);

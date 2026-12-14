@@ -132,6 +132,13 @@ async function proxyApi(req, res, originalUrl) {
       ...SECURITY_HEADERS,
       'Cache-Control': upstream.headers.get('cache-control') || 'no-store',
     };
+    // BUG 2 (QA 2026-12) : les sous-titres VTT sont chargés par le lecteur
+    // Netfly (domaine netfly-player-…) en mode CORS anonyme via <track src>.
+    // Sans cet en-tête, le fetch cross-origin du VTT était bloqué et les cues
+    // n'arrivaient jamais — sous-titres invisibles même après sélection.
+    if (/^\/v2\/subtitles\/content\//.test(upstreamPath)) {
+      outHeaders['Access-Control-Allow-Origin'] = '*';
+    }
     const ct = upstream.headers.get('content-type'); if (ct) outHeaders['Content-Type'] = ct;
     res.writeHead(upstream.status, outHeaders);
     if (req.method === 'HEAD' || !upstream.body) return res.end();

@@ -20,7 +20,14 @@ import { prodStatus, createRealAccount, installRealSession, realSearch } from '.
 
 /** Frame du lecteur Netfly (iframe netfly-player) embarquée par la PWA. */
 async function playerFrame(page: import('@playwright/test').Page): Promise<Frame> {
-  const f = page.frames().find((x) => /netfly-player/.test(x.url()));
+  // Pendant la préparation (recherche Player + extraction), l'iframe n'existe
+  // pas encore : on attend son attachement, puis la frame réelle.
+  await page.locator('iframe.pb-frame').first().waitFor({ state: 'attached', timeout: 90_000 });
+  let f: Frame | undefined;
+  for (let i = 0; i < 20 && !f; i++) {
+    f = page.frames().find((x) => /netfly-player/.test(x.url()));
+    if (!f) await page.waitForTimeout(500);
+  }
   expect(f, 'iframe du lecteur netfly-player introuvable').toBeTruthy();
   return f as Frame;
 }
@@ -89,7 +96,9 @@ test('Vikings S1E1 : cliquer sur un sous-titre l\'active réellement', async ({ 
   }
   const sheet = pf.locator('.nfs-sheet.on');
   await expect(sheet).toBeVisible({ timeout: 10_000 });
-  const item = sheet.locator('[data-testid^="subtitle-item-"]').first();
+  // ATTENTION : la ligne « Désactivés » porte subtitle-item-off — on vise une
+  // piste RÉELLE (langue), pas l'off.
+  const item = sheet.locator('[data-testid^="subtitle-item-"]:not([data-testid="subtitle-item-off"])').first();
   if (!(await item.count())) {
     test.skip(true, 'aucune piste de sous-titres proposée aujourd\'hui (amont OpenSubtitles vide)');
     return;
