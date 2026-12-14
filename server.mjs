@@ -150,15 +150,23 @@ async function proxyApi(req, res, originalUrl) {
 }
 
 // === Résolution de flux (/extract) =====================================
-// Règle d'or QA (2026-12) : les extracteurs partout. Le navigateur ne charge
-// une iframe hébergeur (Uqload, Voe, Dood, Vidzy…) qu'en DERNIER recours : dès
-// qu'une URL d'hébergeur est détectée, la PWA appelle /extract, qui délègue au
-// résolveur Onyx (mêmes extracteurs que le Player) et renvoie un flux direct
-// .m3u8 / .mp4 jouable dans un <video>.
+// Règle d'or QA (2026-12, MISSION FINALE) : LES EXTRACTEURS CLOUDSTREAM JVM
+// PARTOUT, L'IFRAME EN DERNIER RECOURS. Le BFF appelle d'abord le résolveur
+// JVM (netfly-resolver-jvm sur Railway : 324 extracteurs library-jvm +
+// Moviez maison + page-walker P.A.C.K.E.R.), puis Onyx-tv en complément
+// (résolution rapide des sources populaires). L'iframe hébergeur n'est
+// renvoyée que si TOUTES les chaînes ont échoué.
+// Chaque tentative est loggée : [extract] <hébergeur> → tenté extracteur
+// '<nom>' → status: success/fail — et la liste attempts[] est renvoyée au
+// client pour audit.
 const ONYX_UPSTREAM = (process.env.ONYX_UPSTREAM || '').replace(/\/+$/, '');
 const ONYX_RESOLVE_KEY = process.env.ONYX_RESOLVE_KEY || '';
-// Seuls les domaines d'hébergeurs connus sont résolus : pas de proxy générique.
-const HOSTER_RE = /(uqload|voe\.|voe-|dood|dsvplay|d0o0d|ds2play|vidzy|vidmoly|filemoon|moonplayer|kerapoxy|ansembed|vidara|smoothpre|trakx\.lol|fembed|sibnet|sendvid|streamtape|mixdrop|upstream\.to|multiup|frembed)/i;
+// Résolveur JVM CloudStream (324 extracteurs) — LA source principale.
+const RESOLVER_JVM_URL = (process.env.RESOLVER_JVM_URL || '').replace(/\/+$/, '');
+const RESOLVER_JVM_KEY = process.env.RESOLVER_JVM_KEY || '';
+// Domaines d'hébergeurs connus : étendu aux familles couvertes par le registre
+// library-jvm + Moviez/Trakx/MultiUp (la résolution garde safeUrl en garde-fou).
+const HOSTER_RE = /(uqload|voe\.|voe-|dood|dsvplay|d0o0d|ds2play|vidzy|vidmoly|filemoon|moonplayer|kerapoxy|ansembed|vidara|smoothpre|trakx|fembed|sibnet|sendvid|streamtape|mixdrop|upstream\.to|multiup|frembed|moviez|streamwish|vidoza|supervideo|multimovies|bigwarp|okru|mail\.ru)/i;
 const extractCache = new Map();       // url|referer -> { t, v }
 const extractRate = new Map();        // ip -> { n, window }
 
@@ -269,13 +277,56 @@ async function handleProbe(req, res) {
 }
 
 // GET /extract?url=<embed hébergeur>[&label=Uqload][&referer=...]
-// -> { ok, direct, url, type:'hls'|'mp4', hoster, referer? }
-// Délègue au résolveur Onyx (/resolve/one) : Uqload, Voe, Dood, Vidzy, Filemoon,
-// Ansembed, Vidara, Smoothpre… Anti-abus : domaine d'hébergeur obligatoire,
-// 20 req/min/IP, cache 5 min. Réponse 503 tant que ONYX_UPSTREAM manque.
+// -> { ok, direct, url, type:'hls'|'mp4', hoster, extractor?, attempts?, referer? }
+// Chaîne exhaustive (règle QA 2026-12) :
+//   1. Résolveur JVM CloudStream (324 extracteurs + Moviez + page-walker) — LA
+//      source principale ; TOUS les extracteurs compatibles sont essayés, avec
+//      retries de Referer, avant un quelconque repli iframe ;
+//   2. Onyx-tv (/resolve/one) en complément ;
+//   3. sinon { ok:false } — le client garde l'iframe (dernier recours documenté).
+// Anti-abus : domaine d'hébergeur obligatoire, 40 req/min/IP, cache 5 min
+// (succès) / 60 s (échecs, pour retenter vite un hébergeur qui revient).
+async function resolveViaJvm(u, referer) {
+  if (!RESOLVER_JVM_URL) return null;
+  const body = { url: u };
+  if (referer && /^https?:\/\//i.test(referer) && referer.length < 300) body.referer = referer;
+  const r = await fetch(`${RESOLVER_JVM_URL}/extract`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(RESOLVER_JVM_KEY ? { 'x-api-key': RESOLVER_JVM_KEY } : {}) },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(75_000),
+  });
+  if (!r.ok) return { ok: false, error: `résolveur JVM HTTP ${r.status}`, chain: 'jvm' };
+  return await r.json();
+}
+
+async function resolveViaOnyx(u, label, referer) {
+  if (!ONYX_UPSTREAM || !ONYX_RESOLVE_KEY) return { ok: false, error: 'onyx_non_configure', chain: 'onyx' };
+  const ps = new URLSearchParams({ url: u, full: '1' });
+  if (label) ps.set('label', label);
+  if (referer && /^https?:\/\//i.test(referer) && referer.length < 300) ps.set('referer', referer);
+  const r = await fetch(`${ONYX_UPSTREAM}/resolve/one?${ps.toString()}`, {
+    headers: { 'x-api-key': ONYX_RESOLVE_KEY },
+    signal: AbortSignal.timeout(30_000),
+  });
+  const j = await r.json().catch(() => null);
+  const direct = !!(j && j.success && j.url && /^https?:\/\//i.test(j.url) && !/\.html?(?:\?|#|$)/i.test(new URL(j.url).pathname));
+  return direct
+    ? { ok: true, direct: true, url: j.url, type: j.type === 'hls' || /\.m3u8/i.test(j.url) ? 'hls' : 'mp4', hoster: j.hoster || label || '', referer: j.referer || undefined, chain: 'onyx' }
+    : { ok: false, error: (j && j.error) || 'aucun flux direct', steps: j && j.steps, chain: 'onyx' };
+}
+
+function hosterTag(u) {
+  try {
+    const h = new URL(u).hostname.replace(/^www\./, '');
+    const m = h.match(/([a-z0-9-]+)\.(ac|us|org|co|to|sx|vc|watch|lol|net|com|biz|me|cc|site|cloud|pm|sh|ws|wf|yt|la|so)$/i);
+    return (m && m[1]) || h.split('.')[0] || h;
+  } catch { return '?'; }
+}
+
 async function handleExtract(req, res) {
   const cors = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'private, max-age=300' };
-  if (!ONYX_UPSTREAM || !ONYX_RESOLVE_KEY) {
+  if (!RESOLVER_JVM_URL && !(ONYX_UPSTREAM && ONYX_RESOLVE_KEY)) {
     return send(res, 503, JSON.stringify({ ok: false, error: 'extracteur_non_configure' }), cors);
   }
   const q = new URL(req.url, 'http://x').searchParams;
@@ -285,31 +336,56 @@ async function handleExtract(req, res) {
   const now = Date.now();
   const rl = extractRate.get(ip);
   if (!rl || now - rl.window > 60e3) extractRate.set(ip, { n: 1, window: now });
-  else if (++rl.n > 20) return send(res, 429, JSON.stringify({ ok: false, error: 'trop de requêtes' }), cors);
+  else if (++rl.n > 40) return send(res, 429, JSON.stringify({ ok: false, error: 'trop de requêtes' }), cors);
   if (!HOSTER_RE.test(u)) return send(res, 400, JSON.stringify({ ok: false, error: 'hébergeur non géré' }), cors);
   const target = await safeUrl(u);
   if (!target) return send(res, 400, JSON.stringify({ ok: false, error: 'url refusée' }), cors);
   const key = u + '|' + referer, hit = extractCache.get(key);
   let out;
-  if (hit && now - hit.t < 5 * 60e3) out = hit.v;
+  if (hit && now - hit.t < hit.ttlMs) out = hit.v;
   else {
-    try {
-      const ps = new URLSearchParams({ url: u, full: '1' });
-      if (label) ps.set('label', label);
-      if (referer && /^https?:\/\//i.test(referer) && referer.length < 300) ps.set('referer', referer);
-      const r = await fetch(`${ONYX_UPSTREAM}/resolve/one?${ps.toString()}`, {
-        headers: { 'x-api-key': ONYX_RESOLVE_KEY },
-        signal: AbortSignal.timeout(30000),
-      });
-      const j = await r.json().catch(() => null);
-      const direct = !!(j && j.success && j.url && /^https?:\/\//i.test(j.url) && !/\.html?(?:\?|#|$)/i.test(new URL(j.url).pathname));
-      out = direct
-        ? { ok: true, direct: true, url: j.url, type: j.type === 'hls' || /\.m3u8/i.test(j.url) ? 'hls' : 'mp4', hoster: j.hoster || label || '', referer: j.referer || undefined }
-        : { ok: false, error: (j && j.error) || 'aucun flux direct', steps: j && j.steps };
-    } catch (e) {
-      out = { ok: false, error: String(e && e.name === 'TimeoutError' ? 'délai résolveur' : 'erreur résolveur') };
+    const tag = label || hosterTag(u);
+    // 1. Résolveur JVM CloudStream — source principale.
+    let jvm = null;
+    if (RESOLVER_JVM_URL) {
+      try {
+        jvm = await resolveViaJvm(u, referer);
+      } catch (e) {
+        jvm = { ok: false, error: String(e && e.name === 'TimeoutError' ? 'délai résolveur JVM' : 'erreur résolveur JVM'), chain: 'jvm' };
+      }
+      const attempts = Array.isArray(jvm.attempts) ? jvm.attempts : [];
+      if (jvm.ok && jvm.direct && jvm.url && /^https?:\/\//i.test(jvm.url)) {
+        console.log(`[extract] ${tag} → tenté résolveur JVM (${attempts.length} tentative(s)) → status: success extractor=${jvm.extractor || '?'} type=${jvm.type || '?'}`);
+        out = {
+          ok: true, direct: true, url: jvm.url, type: jvm.type === 'hls' || /\.m3u8/i.test(jvm.url) ? 'hls' : 'mp4',
+          hoster: jvm.hoster || label || tag, extractor: jvm.extractor || undefined,
+          attempts, referer: jvm.referer || undefined, chain: 'jvm',
+        };
+        extractCache.set(key, { t: now, v: out, ttlMs: 5 * 60e3 });
+        if (extractCache.size > 400) extractCache.delete(extractCache.keys().next().value);
+        return send(res, 200, JSON.stringify(out), cors);
+      }
+      for (const a of attempts) {
+        console.log(`[extract] ${tag} → tenté extracteur '${a.extractor || '?'}' (${a.pass || '-'}) → status: ${a.result || 'fail'}${a.reason ? ` (${String(a.reason).slice(0, 80)})` : ''}`);
+      }
+      if (jvm.error) console.log(`[extract] ${tag} → résolveur JVM → status: fail (${String(jvm.error).slice(0, 100)})`);
     }
-    extractCache.set(key, { t: now, v: out });
+    // 2. Onyx-tv en complément (résolution rapide, sources populaires).
+    let onyx = null;
+    try {
+      onyx = await resolveViaOnyx(u, label, referer);
+    } catch (e) {
+      onyx = { ok: false, error: String(e && e.name === 'TimeoutError' ? 'délai résolveur' : 'erreur résolveur'), chain: 'onyx' };
+    }
+    if (onyx.ok && onyx.direct && onyx.url && /^https?:\/\//i.test(onyx.url)) {
+      console.log(`[extract] ${tag} → tenté Onyx /resolve/one → status: success type=${onyx.type}`);
+      out = onyx;
+    } else {
+      if (onyx.error) console.log(`[extract] ${tag} → tenté Onyx /resolve/one → status: fail (${String(onyx.error).slice(0, 100)})`);
+      console.log(`[extract] ${tag} → toutes chaînes en échec → repli iframe (règle : dernier recours)`);
+      out = { ok: false, error: 'toutes les chaînes d\'extraction ont échoué', attempts: (jvm && jvm.attempts) || [], onyx: onyx.error || undefined };
+    }
+    extractCache.set(key, { t: now, v: out, ttlMs: 60e3 });
     if (extractCache.size > 400) extractCache.delete(extractCache.keys().next().value);
   }
   send(res, 200, JSON.stringify(out), cors);
@@ -332,6 +408,7 @@ http.createServer((req, res) => {
       bff: Boolean(API_UPSTREAM && API_KEY),
       probe: true,
       extract: Boolean(ONYX_UPSTREAM && ONYX_RESOLVE_KEY),
+      resolverJvm: Boolean(RESOLVER_JVM_URL),
     }), { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   }
 

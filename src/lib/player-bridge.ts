@@ -26,22 +26,25 @@ export function isPlayerMessage(e:MessageEvent):e is MessageEvent<PlayerMessage>
 export function postToPlayer(frame:HTMLIFrameElement|null,msg:Record<string,unknown>&{netfly:string}){if(frame?.contentWindow&&PLAYER_ORIGIN)frame.contentWindow.postMessage(msg,PLAYER_ORIGIN)}
 
 /**
- * Règle d'or QA (2026-12) : extracteurs partout, iframes hébergeurs en dernier
- * recours. Une URL d'hébergeur connue est éligible à la résolution côté BFF
- * (GET /extract -> Onyx -> flux direct .m3u8/.mp4). Le lecteur d'un site
- * hébergeur n'est affiché que si TOUTES les méthodes d'extraction ont échoué.
+ * Règle d'or QA (2026-12, MISSION FINALE) : extracteurs CloudStream JVM partout,
+ * iframes hébergeurs en dernier recours. Une URL d'hébergeur connue est éligible
+ * à la résolution côté BFF (GET /extract -> résolveur JVM 324 extracteurs ->
+ * Onyx complément) -> flux direct .m3u8/.mp4. Le lecteur d'un site hébergeur
+ * n'est affiché que si TOUTES les méthodes d'extraction ont échoué.
+ * La borne réseau est large (90 s) : la chaîne exhaustive essaye TOUS les
+ * extracteurs compatibles avec deux passes de Referer avant de conclure.
  */
-const EXTRACTABLE_HOSTER=/(uqload|voe\.|voe-|dood|dsvplay|d0o0d|ds2play|vidzy|vidmoly|filemoon|moonplayer|kerapoxy|ansembed|vidara|smoothpre|trakx\.lol|fembed|sibnet|sendvid|streamtape|mixdrop|upstream\.to|multiup|frembed)/i;
+const EXTRACTABLE_HOSTER=/(uqload|voe\.|voe-|dood|dsvplay|d0o0d|ds2play|vidzy|vidmoly|filemoon|moonplayer|kerapoxy|ansembed|vidara|smoothpre|trakx|fembed|sibnet|sendvid|streamtape|mixdrop|upstream\.to|multiup|frembed|moviez|streamwish|vidoza|supervideo|multimovies|bigwarp|okru|mail\.ru)/i;
 export function isExtractableHoster(url:string){try{return EXTRACTABLE_HOSTER.test(new URL(url).hostname+'/' +new URL(url).pathname);}catch{return false}}
 
 /** Résolution serveur d'un lien hébergeur -> flux direct (BFF /extract). */
 export async function extractDirectStream(url:string):Promise<{url:string;label?:string}|null>{
   if(!isExtractableHoster(url))return null;
   try{
-    const r=await fetch(`/extract?url=${encodeURIComponent(url)}`,{signal:AbortSignal.timeout(35000)});
+    const r=await fetch(`/extract?url=${encodeURIComponent(url)}`,{signal:AbortSignal.timeout(90000)});
     if(!r.ok)return null;
-    const j=await r.json() as {ok?:boolean;direct?:boolean;url?:string;hoster?:string;type?:string};
-    if(j&&j.ok&&j.direct&&j.url&&/^https?:\/\//i.test(j.url))return{url:j.url,label:j.hoster?`${j.hoster} · flux extrait`:undefined};
+    const j=await r.json() as {ok?:boolean;direct?:boolean;url?:string;hoster?:string;type?:string;extractor?:string};
+    if(j&&j.ok&&j.direct&&j.url&&/^https?:\/\//i.test(j.url))return{url:j.url,label:j.hoster?`${j.hoster} · flux extrait${j.extractor?` (${j.extractor})`:''}`:undefined};
     return null;
   }catch{return null}
 }
