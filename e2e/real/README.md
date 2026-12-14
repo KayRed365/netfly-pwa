@@ -36,3 +36,16 @@ Le résumé du job liste les tests passés et les skips avec leur justification.
 Les specs sous `e2e/*.spec.ts` (hors `real/`) sont des bancs de composants
 LOCAUX pour le développement : ils ne constituent PAS la validation QA et ne
 doivent jamais être invoqués comme preuve du bon comportement en prod.
+
+## Suite actuelle (2026-12, QA finale)
+
+| Spec | Ce qu'elle verrouille |
+|---|---|
+| `sources-vikings-real` | BUG 1 — menu Sources complet, compteur `N sources (X directes, Y externes)`, badges, ordre |
+| `vikings-direct-jvm` | ≥ 6 sources directes sur Vikings S1E1 via les extracteurs JVM |
+| `direct-stream-real` | « Lire » lance un flux direct extrait ; iframe = dernier recours |
+| `age-filter-real` | Profil 16- : Dexter bloqué en recherche + fiche protégée |
+| `profiles-isolation-real` | Isolation parent/Enfant (photo, goûts) |
+| `subtitles-real` | **BUG 2** — Vikings S1E1 : cliquer un sous-titre l'active (`mode='showing'` + cues) |
+| `pfp-picker-real` | **BUG 3** — « Changer la photo » ouvre le picker complet partout |
+| `kids-hot-real` | **BUG 4** — profil 12 ans : « Les plus chauds » sans contenu 16+ |
