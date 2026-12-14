@@ -13,19 +13,21 @@ type ExtractedSource = import('@/lib/extractors').ExtractedSource;
 const { isDirectStream, normalizeNativeLinks } = await import('@/lib/native-sources-pure');
 
 const hls = (url: string, extra: Partial<ExtractedSource> = {}): ExtractedSource => ({ url, hoster: 'H', type: 'hls', ...extra });
+const mp4 = (url: string): ExtractedSource => ({ url, hoster: 'H', type: 'mp4' });
 const embed = (url: string): ExtractedSource => ({ url, hoster: 'Fsprotect', type: 'embed' });
 
-describe('fusion natif + Player', () => {
-  it('ne renvoie jamais un iframe par défaut', () => {
+describe('fusion natif + Player (BUG 1 : aucune source supprimée)', () => {
+  it('BUG 1 : ne supprime JAMAIS une source — les lecteurs externes restent, en fin de liste', () => {
     const out = mergeSourceLists([], [embed('https://fsprotect.io/e/abc'), hls('https://cdn/a.m3u8')]);
-    expect(out.every((s) => s.type !== 'embed')).toBe(true);
-    expect(out).toHaveLength(1);
+    expect(out, 'toutes les sources brutes sont conservées').toHaveLength(2);
+    expect(out[0].type).toBe('hls');
+    expect(out[1].type).toBe('embed');
+    expect(out[1].direct).toBe(false);
   });
 
-  it('garde les iframes seulement sur demande explicite', () => {
-    const out = mergeSourceLists([], [embed('https://fsprotect.io/e/abc'), hls('https://cdn/a.m3u8')], true);
-    expect(out.some((s) => s.type === 'embed')).toBe(true);
-    expect(out[0].type).toBe('hls');
+  it('les lecteurs externes passent après tous les flux directs (ordre du menu)', () => {
+    const out = mergeSourceLists([], [embed('https://fsprotect.io/e/abc'), hls('https://cdn/a.m3u8'), mp4('https://cdn/b.mp4')]);
+    expect(out.map((s) => s.type)).toEqual(['hls', 'mp4', 'embed']);
   });
 
   it('place les flux natifs avant ceux du Player', () => {
@@ -48,7 +50,7 @@ describe('normalisation des liens du pont', () => {
     expect(isDirectStream('https://fsprotect.io/e/abc', 'embed')).toBe(false);
   });
 
-  it('normalise la réponse loadLinks du pont en flux directs uniquement', () => {
+  it('conserve tout et marque les directs : .m3u8/.mp4 -> direct, lecteurs -> externes', () => {
     const out = normalizeNativeLinks({
       links: [
         { host: 'Wiflix', url: 'https://strm1.uqload.vc/hls2/x/master.m3u8', type: 'hls', quality: 400 },
@@ -56,8 +58,10 @@ describe('normalisation des liens du pont', () => {
         { host: 'Vidzy', url: 'https://vidzy.org/embed/abc', type: 'embed' },
       ],
     });
-    expect(out).toHaveLength(2);
-    expect(out.map((s) => s.type)).toEqual(['hls', 'mp4']);
+    // BUG 1 : aucune source supprimée — les lecteurs externes restent, badge gris.
+    expect(out).toHaveLength(3);
+    expect(out.map((s) => s.type)).toEqual(['hls', 'mp4', 'embed']);
+    expect(out.map((s) => s.direct)).toEqual([true, true, false]);
     expect(out[1].lang).toBe('vostfr');
   });
 });

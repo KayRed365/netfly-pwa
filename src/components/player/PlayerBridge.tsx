@@ -72,7 +72,6 @@ function describe(list: BridgeSource[]) {
     };
   });
 }
-function hosterName(url: string) { return hosterOf(url); }
 
 interface Props {
   sources: BridgeSource[]; title: string; sub?: string; kind?: BridgeKind; startAt?: number; description?: string; poster?: string;
@@ -207,23 +206,60 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   const go=useCallback((i:number)=>{const s=list[i];if(!s)return;idxRef.current=i;setIdx(i);setFailed(false);setMenu(false);if(!playable(s.url)){clearWatchdog();setViewBoth(extractPendingRef.current.has(i)?'extract':'embed');return;}if(tryNative(s)){setViewBoth('player');return;}if(viewRef.current==='player'&&playerAlive.current){postToPlayer(ref.current,{netfly:'load',src:s.url,title,sub:sub||s.label||'',kind:playerKind,t:lastT.current});postToPlayer(ref.current,{netfly:'sources',current:i,list:describe(list)});postToPlayer(ref.current,{netfly:'audio-tracks',list:externalAudioFor(list,i)});}else{playerAlive.current=false;setPlayerIdx(i);setNonce(n=>n+1);setViewBoth('player');}armWatchdog();},[list,ref,title,sub,playerKind,armWatchdog,playable,tryNative]);
   const next=useCallback(()=>{clearWatchdog();const cur=list[idxRef.current];if(cur)markDead(cur.url);const i=idxRef.current+1;i<list.length?go(i):setFailed(true);},[go,list]);
   useEffect(()=>{nextRef.current=next;},[next]);
-  useEffect(()=>{clearWatchdog();idxRef.current=0;setIdx(0);setFailed(false);playerAlive.current=false;const first=list[0];if(first&&!playable(first.url))setViewBoth(extractTried.current.has(0)&&!extractPendingRef.current.has(0)?'embed':'extract');else if(first&&tryNative(first))setViewBoth('player');else{setPlayerIdx(0);setViewBoth('player');if(first)armWatchdog();}return clearWatchdog;
+  // BUG 1 (QA réelle 2026-12) : l'initialisation ne rejoue qu'au CHANGEMENT du
+  // set de sources (baseSig). Quand une extraction BFF remplace une iframe en
+  // place (même liste, URL remplacée), on NE réinitialise PAS : plus de saut
+  // de source ni de lecture interrompue au milieu d'un épisode.
+  // Le flux direct est préféré automatiquement : la première source lisible
+  // (.m3u8/.mp4) est sélectionnée ; un lecteur externe ne s'ouvre qu'au clic.
+  const baseSig=useMemo(()=>base.map(s=>s.url).join('|'),[base]);
+  const lastBaseSig=useRef<string|null>(null);
+  useEffect(()=>{
+    if(baseSig===lastBaseSig.current){
+      // Extraction en place : si un démarrage de lecture était en cours, on
+      // réarme le chien de garde (le cleanup ci-dessous l'a arrêté).
+      if(viewRef.current==='player'&&!playerAlive.current)armWatchdog();
+      return;
+    }
+    lastBaseSig.current=baseSig;
+    clearWatchdog();setFailed(false);playerAlive.current=false;
+    const firstPlayable=list.findIndex(s=>playable(s.url));
+    const i0=firstPlayable>=0?firstPlayable:0;
+    idxRef.current=i0;setIdx(i0);
+    const first=list[i0];
+    if(first&&!playable(first.url))setViewBoth(extractTried.current.has(i0)&&!extractPendingRef.current.has(i0)?'embed':'extract');
+    else if(first&&tryNative(first))setViewBoth('player');
+    else{setPlayerIdx(i0);setViewBoth('player');if(first)armWatchdog();}
+    return clearWatchdog;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  },[list]);
+  },[list,baseSig]);
   useEffect(()=>{const onMsg=(e:MessageEvent)=>{if(!isPlayerMessage(e))return;const m=e.data as unknown as Record<string,unknown>&{netfly:string};onMessage?.(m);switch(m.netfly){case'mounted':case'ui-ready':playerAlive.current=true;pushSources();probeThenPush();break;case'ready':case'playing':playerAlive.current=true;clearWatchdog();keepTime(m.t);{const cur=list[idxRef.current];if(cur)markAlive(cur.url);}if(m.netfly==='ready')pushSources();break;case'source-resolution':{const cur=list[idxRef.current];const h=Number(m.height);if(cur&&h>0){recordMeasuredHeight(cur.url,h);markAlive(cur.url);pushSources();}break;}case'pick':{const i=Number(m.i);if(Number.isFinite(i)&&i>=0&&i<list.length)go(i);break;}case'skip-need':answerSkip(Number(m.d)||0);break;case'subtitle-need':answerSubtitles();break;case'audio-need':answerAudio();break;case'next-episode':onNextEpisode?.();break;case'watchparty':onWatchParty?.();break;case'progress':keepTime(m.t);onProgress?.(Number(m.t)||0,(m.d as number|null)??null);break;case'seeked':case'pause':keepTime(m.t);break;case'ended':onEnded?.();break;case'error':keepTime(m.t);if(viewRef.current==='player')next();break;case'close':onClose();break;}};window.addEventListener('message',onMsg);return()=>window.removeEventListener('message',onMsg);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,probeThenPush,answerSkip,answerSubtitles,answerAudio,onNextEpisode]);
   useEffect(()=>{if(inline)return;const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!document.fullscreenElement){if(menu)setMenu(false);else onClose();}};window.addEventListener('keydown',onKey);const prev=document.body.style.overflow;document.body.style.overflow='hidden';return()=>{window.removeEventListener('keydown',onKey);document.body.style.overflow=prev;};},[inline,onClose,menu]);
   const cur=list[idx],windowed=!inline&&!cinema,hosterMode=view==='embed'&&!!cur&&!failed;
-  useEffect(()=>{if(!hosterMode)setMenu(false);},[hosterMode]);
-  const retry=()=>{clearWatchdog();idxRef.current=0;setIdx(0);setFailed(false);playerAlive.current=false;extractTried.current.clear();extractPendingRef.current.clear();setExtractPending(new Set());setNativeLaunched(false);setNativeFailed(false);const first=list[0];if(first&&!playable(first.url))setViewBoth('extract');else if(first&&tryNative(first))setViewBoth('player');else{setPlayerIdx(0);setNonce(n=>n+1);setViewBoth('player');armWatchdog();}};
+  useEffect(()=>{if(failed||!cur)setMenu(false);},[failed,cur]);
+  const retry=()=>{clearWatchdog();setFailed(false);playerAlive.current=false;extractTried.current.clear();extractPendingRef.current.clear();setExtractPending(new Set());setNativeLaunched(false);setNativeFailed(false);const firstPlayable=list.findIndex(s=>playable(s.url));const i0=firstPlayable>=0?firstPlayable:0;idxRef.current=i0;setIdx(i0);const first=list[i0];if(first&&!playable(first.url))setViewBoth('embed');else if(first&&tryNative(first))setViewBoth('player');else{setPlayerIdx(i0);setNonce(n=>n+1);setViewBoth('player');armWatchdog();}};
   // QA 2026-12 (crashs APK) : en mode natif Android, l'iframe web est masquée
   // tant qu'ExoPlayer est tenté/actif ; elle ne revient qu'en repli (échec).
   const iframeVisible=!failed&&(!nativeMode||nativeFailed);
   const frame=<>{view==='player'&&frameSrc&&iframeVisible&&<iframe key={`${frameSrc}#${nonce}`} ref={ref} src={frameSrc} title={title} className="pb-frame" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="origin"/>}{view==='player'&&nativeMode&&nativeBusy&&!nativeLaunched&&!failed&&<div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><p>Lancement du lecteur natif…</p></div>}{view==='player'&&nativeLaunched&&<div className="pb-extract"><PlayCircle className="pb-fail-ico" strokeWidth={1.6}/><h3>Lecture dans le lecteur natif</h3><p>Le flux direct « {title} » est lu par ExoPlayer, hors de la WebView. Ferme le lecteur natif ou cette fenêtre pour revenir.</p><div className="pb-fail-actions"><button className="glass-button" onClick={onClose}>Fermer</button></div></div>}{view==='extract'&&!failed&&<div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Extraction du flux direct…</h3><p>Les extracteurs transforment le lien hébergeur en flux .m3u8/.mp4 — aucune iframe hébergeur ne sera chargée si l'extraction réussit.</p></div>}{hosterMode&&<iframe key={`embed#${idx}`} src={cur.url} title={`${title} · ${cur.label||'lecteur'}`} className="pb-frame" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="no-referrer"/>}{(failed||!cur)&&<div className="pb-fail"><div className="pb-fail-card glass"><CalendarClock className="pb-fail-ico" strokeWidth={1.6}/><h3>{cur?'Aucune source ne répond':'Bientôt disponible sur Netfly'}</h3><p>{cur?`Les ${list.length} sources de ce titre ne répondent pas pour l'instant. Réessaie dans un moment.`:'Ce titre n’a pas encore de source sur Netfly.'}</p><div className="pb-fail-actions">{cur&&<button className="glass-button glass-gold" onClick={retry}>Réessayer</button>}<button className="glass-button" onClick={onClose}>Fermer</button></div></div></div>}</>;
-  const menuOpen=menu&&hosterMode&&list.length>1;
+  // BUG 1 (QA réelle 2026-12) : le menu Sources est TOUJOURS accessible (le
+  // bouton ne dépend plus du mode hébergeur) — l'utilisateur peut choisir un
+  // lecteur externe même quand un flux direct joue.
+  const menuOpen=menu&&list.length>1;
+  const directCount=list.filter(s=>playable(s.url)).length;
+  const externalCount=list.length-directCount;
+  // Ordre d'AFFICHAGE uniquement : directs (badge vert) en haut, lecteurs
+  // externes (badge gris) en bas. Les indices d'origine sont conservés pour
+  // go(i) — la source courante et le lecteur interne ne bougent pas.
+  const menuItems=useMemo(()=>list.map((s,i)=>({s,i})).sort((a,b)=>(playable(b.s.url)?1:0)-(playable(a.s.url)?1:0)),[list,playable]);
+  const fr=(n:number,singular:string,plural:string)=>`${n} ${n===1?singular:plural}`;
+  const counterText=list.length?`${fr(list.length,'source','sources')} (${fr(directCount,'directe','directes')}, ${fr(externalCount,'externe','externes')})`:'';
+  // Libellé nettoyé : le statut est porté par le badge, pas par le texte.
+  const menuLabel=(s:BridgeSource,fallback:string)=>{const parts=(s.label||fallback).split('·').map(p=>p.trim()).filter(p=>p&&!/^(flux direct|flux extrait|lecteur externe|lecteur)$/i.test(p));return parts.join(' · ')||fallback;};
   const resLabel=(s:BridgeSource)=>{const h=heightOf(s);return h?`${h}p · `:'';};
-  const sourceMenu=menuOpen&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setMenu(false);}}/><div className="pb-srcmenu glass" role="menu" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Sources <small>{list.length}</small></h4>{list.map((s,i)=><button key={`${s.url}-${i}`} type="button" role="menuitem" className={i===idx?'on':''} onMouseDown={e=>e.preventDefault()} onClick={()=>go(i)}><span>{s.label||`Source ${i+1}`}<small>{resLabel(s)}{playable(s.url)?'Flux direct':`Lecteur ${hosterName(s.url)}`}</small></span>{i===idx&&<Check className="h-4 w-4" strokeWidth={2.2}/>}</button>)}</div></>;
+  const sourceMenu=menuOpen&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setMenu(false);}}/><div className="pb-srcmenu glass" role="menu" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Sources</h4>{counterText&&<div className="pb-srccount" data-testid="sources-counter">{counterText}</div>}{menuItems.map(({s,i})=>{const direct=playable(s.url);return <button key={`${s.url}-${i}`} type="button" role="menuitem" data-testid="source-item" data-source-kind={direct?'direct':'external'} className={i===idx?'on':''} onMouseDown={e=>e.preventDefault()} onClick={()=>go(i)}><span>{menuLabel(s,`Source ${i+1}`)}<small>{resLabel(s)}<span className={direct?'pb-badge pb-badge-direct':'pb-badge pb-badge-external'} data-testid="source-badge">{direct?'Flux direct':'Lecteur externe'}</span></small></span>{i===idx&&<Check className="h-4 w-4" strokeWidth={2.2}/>}</button>;})}</div></>;
   if(inline)return <div className="pb-inline" data-no-immersive><div className="pb-shell">{frame}</div></div>;
-  return <div className={cinema?'pb-backdrop pb-cinema':'pb-backdrop pb-windowed'} data-no-immersive onClick={e=>{if(windowed&&e.target===e.currentTarget)onClose();}}><div className="pb-window"><div className="pb-stage">{frame}{sourceMenu}<div className="pb-winbar">{hosterMode&&list.length>1&&<button type="button" className="glass-button pb-srcbtn" aria-label="Changer de source" aria-haspopup="menu" aria-expanded={menuOpen} onMouseDown={e=>e.preventDefault()} onClick={e=>{e.stopPropagation();setMenu(v=>!v);}}><ListVideo className="h-4 w-4" strokeWidth={1.75}/><span>Sources</span></button>}<button type="button" className="glass-button glass-round" aria-label={cinema?'Réduire':'Mode cinéma'} onClick={()=>setCinema(v=>!v)}>{cinema?<Minimize2 className="h-4 w-4" strokeWidth={1.75}/>:<Maximize2 className="h-4 w-4" strokeWidth={1.75}/>}</button><button type="button" className="glass-button glass-round" aria-label="Fermer" onClick={onClose}><X className="h-4 w-4" strokeWidth={1.75}/></button></div></div>{windowed&&<div className="pb-meta">{poster&&<img className="pb-meta-poster" src={poster} alt="" loading="lazy"/>}<div className="pb-meta-txt"><h3>{title}</h3>{sub&&<p className="pb-meta-sub">{sub}</p>}{description&&<p className="pb-meta-desc">{description}</p>}{list.length>0&&<p className="pb-meta-src">{list.length} source{list.length>1?'s':''} · {cur?.label||'Source'}{hosterMode?` · lecteur ${hosterName(cur.url)}`:' · flux direct'}</p>}</div></div>}</div></div>;
+  return <div className={cinema?'pb-backdrop pb-cinema':'pb-backdrop pb-windowed'} data-no-immersive onClick={e=>{if(windowed&&e.target===e.currentTarget)onClose();}}><div className="pb-window"><div className="pb-stage">{frame}{sourceMenu}<div className="pb-winbar">{list.length>1&&<button type="button" className="glass-button pb-srcbtn" aria-label="Changer de source" aria-haspopup="menu" aria-expanded={menuOpen} onMouseDown={e=>e.preventDefault()} onClick={e=>{e.stopPropagation();setMenu(v=>!v);}}><ListVideo className="h-4 w-4" strokeWidth={1.75}/><span>Sources</span></button>}<button type="button" className="glass-button glass-round" aria-label={cinema?'Réduire':'Mode cinéma'} onClick={()=>setCinema(v=>!v)}>{cinema?<Minimize2 className="h-4 w-4" strokeWidth={1.75}/>:<Maximize2 className="h-4 w-4" strokeWidth={1.75}/>}</button><button type="button" className="glass-button glass-round" aria-label="Fermer" onClick={onClose}><X className="h-4 w-4" strokeWidth={1.75}/></button></div></div>{windowed&&<div className="pb-meta">{poster&&<img className="pb-meta-poster" src={poster} alt="" loading="lazy"/>}<div className="pb-meta-txt"><h3>{title}</h3>{sub&&<p className="pb-meta-sub">{sub}</p>}{description&&<p className="pb-meta-desc">{description}</p>}{list.length>0&&<p className="pb-meta-src" data-testid="sources-counter-meta">{counterText} · {cur?.label||'Source'}{hosterMode?` · lecteur externe`:' · flux direct'}</p>}</div></div>}</div></div>;
 }

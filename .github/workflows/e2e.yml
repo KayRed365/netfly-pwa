@@ -1,5 +1,10 @@
 name: e2e
 
+# Banc de COMPOSANTS local (vite preview + RPC simulés) : sert au développement
+# rapides des composants. Ce n'est PAS la validation QA — la règle absolue est
+# « zéro mock » : la porte de validation est le workflow `e2e-real`, qui exécute
+# e2e/real contre la VRAIE prod Railway (voir e2e/real/README.md).
+
 on:
   pull_request:
   push:

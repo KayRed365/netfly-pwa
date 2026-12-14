@@ -5,14 +5,21 @@ import { pickStrictCandidate, sourceFingerprint } from './source-match';
  * Sources d'un titre, fusionnées depuis deux origines :
  *
  * A. Application native (fenêtre Tauri) : les modules installés sur le disque
- *    sont interrogés via le pont (recherche parallèle puis loadLinks). Seuls les
- *    flux directs .m3u8 / .mp4 sont conservés. Ils passent EN PREMIER.
+ *    sont interrogés via le pont (recherche parallèle puis loadLinks).
  * B. Netfly Player (via Onyx) : recherche du titre, choix STRICT de l'entrée
  *    (IMDb exact, type exact, année ±1, aucun repli vers un homonyme), puis
  *    extraction des flux.
  *
- * Les lecteurs iframe ne sont jamais renvoyés, sauf demande explicite
- * `embeds: true`. Doublons retirés par empreinte (hash/chemin média + langue).
+ * RÈGLE ABSOLUE (BUG 1, QA réelle 2026-12 — Vikings S1E1 : 10 sources devenues
+ * 2) : UNE SOURCE N'EST JAMAIS SUPPRIMÉE. Toutes les sources brutes renvoyées
+ * par le Player / les plugins apparaissent dans le menu :
+ *  - les flux extraits (.m3u8 / .mp4) en tête, `direct: true`, badge vert ;
+ *  - les lecteurs hébergeurs non extraits (iframe) en queue, `type: 'embed'`,
+ *    `direct: false`, badge gris « Lecteur externe ».
+ * Le flux direct est préféré automatiquement à la lecture ; l'utilisateur peut
+ * toujours choisir un lecteur externe. Seuls les vrais déchets (entrées sans
+ * URL, vidéos de test type Big Buck Bunny) et les doublons d'empreinte sont
+ * retirés. Le champ `embeds` est conservé pour compat mais PLUS utilisé.
  */
 
 export interface ExtractedSource {
@@ -34,7 +41,8 @@ export interface ExtractQuery {
   imdbId?: string;
   season?: number;
   episode?: number;
-  /** Garder aussi les lecteurs hébergeurs (iframe) en repli. Défaut : false. */
+  /** Obsolète (BUG 1) : plus aucun filtrage — les lecteurs hébergeurs sont
+   *  TOUJOURS conservés (badge gris « Lecteur externe »). */
   embeds?: boolean;
 }
 
@@ -130,7 +138,6 @@ function pickEntry(entries: any[], p: ExtractQuery, group?: 'anime'): any | null
 }
 
 async function sourcesForGroup(p: ExtractQuery, group?: 'anime'): Promise<ExtractedSource[]> {
-  const withEmbeds = p.embeds === true;
   const queries = searchVariants(p);
   let pick: any = null;
   for (const q of queries) {
@@ -145,17 +152,19 @@ async function sourcesForGroup(p: ExtractQuery, group?: 'anime'): Promise<Extrac
   const q = new URLSearchParams({ refs: JSON.stringify(pick.refs), sa: String(p.season || 1), epi: String(p.episode || 1) });
   const r = await getJson(`${PLAYER_URL}/api/catalog/sources?${q.toString()}`, 30000);
   const list: any[] = Array.isArray(r?.sources) ? r.sources : [];
+  // BUG 1 : TOUTES les sources brutes sont conservées. Une entrée dont le type
+  // n'est pas hls/mp4 (iframe hébergeur) devient un lecteur externe
+  // (`type: 'embed'`, `direct: false`) — jamais une source supprimée.
   return list
     .filter((x) => x?.success !== false && x?.url && !DECOY.test(String(x.url)))
-    .filter((x) => x.type === 'hls' || x.type === 'mp4' || (withEmbeds && x.type === 'embed'))
     .map((x) => ({
       url: String(x.url),
       hoster: hosterName(x.hoster || x.name, String(x.url)),
       lang: x.lang || x.version || undefined,
       quality: x.quality && x.quality !== 'auto' ? x.quality : undefined,
-      type: x.type as 'hls' | 'mp4' | 'embed',
+      type: (x.type === 'hls' || x.type === 'mp4' ? x.type : 'embed') as 'hls' | 'mp4' | 'embed',
       provider: x.provider || undefined,
-      direct: x.direct === true || x.metered === false,
+      direct: x.type === 'hls' || x.type === 'mp4' ? x.direct === true || x.metered === false : false,
     }));
 }
 
@@ -173,12 +182,16 @@ export function dedupeSources<T extends { url: string; lang?: string }>(list: T[
 }
 
 /**
- * Fusion finale, testée hors réseau : natifs d'abord (flux directs des modules
- * installés), puis Player. Un iframe n'est conservé que si `embeds` est vrai.
+ * Fusion finale : natifs d'abord, puis Player — AUCUNE source supprimée
+ * (BUG 1). Les lecteurs externes (embed) restent dans la liste, en bas du
+ * menu, badge gris. Le paramètre `embeds` (obsolète) est accepté mais ignoré.
  */
-export function mergeSourceLists(native: ExtractedSource[], player: ExtractedSource[], embeds = false): ExtractedSource[] {
-  const all = [...native.map((s) => ({ ...s, direct: true })), ...player];
-  const kept = all.filter((s) => s.url && (s.type === 'hls' || s.type === 'mp4' || (embeds && s.type === 'embed')));
+export function mergeSourceLists(native: ExtractedSource[], player: ExtractedSource[], _embeds = false): ExtractedSource[] {
+  const all = [
+    ...native.map((s) => ({ ...s, direct: s.type === 'embed' ? false : true })),
+    ...player.map((s) => ({ ...s, direct: s.type === 'embed' ? false : s.direct })),
+  ];
+  const kept = all.filter((s) => !!s.url);
   const nativeKeys = new Set(native.map((s) => sourceFingerprint(s.url, s.lang)));
   return dedupeSources(kept).sort((a, b) => {
     const na = nativeKeys.has(sourceFingerprint(a.url, a.lang)) ? 0 : 1;
@@ -212,7 +225,7 @@ export async function extractedSources(p: ExtractQuery): Promise<ExtractedSource
       PLAYER_URL ? sourcesForGroup(p).catch(() => [] as ExtractedSource[]) : Promise.resolve([] as ExtractedSource[]),
       PLAYER_URL ? sourcesForGroup(p, 'anime').catch(() => [] as ExtractedSource[]) : Promise.resolve([] as ExtractedSource[]),
     ]);
-    const data = mergeSourceLists(native, [...vod, ...anime], p.embeds === true);
+    const data = mergeSourceLists(native, [...vod, ...anime]);
     if (data.length) CACHE.set(key, { at: Date.now(), data });
     return data;
   } catch {
@@ -220,8 +233,8 @@ export async function extractedSources(p: ExtractQuery): Promise<ExtractedSource
   }
 }
 
-/** Libellé de menu : « Voe · Lecteur », « Ansembed · Flux direct · 1080p ». */
+/** Libellé de menu : « Voe · Lecteur externe », « Ansembed · Flux direct · 1080p ». */
 export function sourceLabel(s: ExtractedSource): string {
-  if (s.type === 'embed') return `${s.hoster} · Lecteur`;
+  if (s.type === 'embed') return `${s.hoster} · Lecteur externe`;
   return `${s.hoster} · Flux direct${s.quality ? ` · ${s.quality}` : ''}`;
 }

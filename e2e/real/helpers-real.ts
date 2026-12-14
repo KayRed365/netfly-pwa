@@ -1,0 +1,226 @@
+/**
+ * Helpers des tests E2E RÉELS — zéro mock.
+ *
+ * Tout passe par la vraie prod (Railway) et le vrai Supabase :
+ *  - la config Supabase (URL + clé publique) est extraite du bundle JS servi
+ *    par Railway : ce sont exactement les valeurs que la PWA utilise en prod ;
+ *  - les comptes sont de VRAIS comptes jetables créés via les RPC
+ *    `account_signup` / `account_confirm_totp` / `profile_upsert` ;
+ *  - le catalogue est le vrai catalogue (API v2 via BFF /api/*).
+ *
+ * Règle absolue : si la prod ou un amont est indisponible, le test se marque
+ * `test.skip()` avec une justification explicite — jamais remplacé par un mock.
+ */
+
+import crypto from 'node:crypto';
+import type { Page } from '@playwright/test';
+
+export const PWA_URL = (process.env.PWA_BASE_URL || 'https://netfly-pwa-temp-production.up.railway.app').replace(/\/+$/, '');
+
+const USERNAME_PREFIX = 'ci_real_';
+
+function rnd(n: number): string {
+  return Array.from(crypto.randomBytes(n)).map((b) => (b % 36).toString(36)).join('').padEnd(n, '0').slice(0, n);
+}
+
+/** La prod est-elle réellement jouable aujourd'hui ? Sinon -> skip justifié. */
+export async function prodStatus(): Promise<{ ok: boolean; justification: string }> {
+  try {
+    const r = await fetch(`${PWA_URL}/health`, { signal: AbortSignal.timeout(20_000) });
+    if (!r.ok) return { ok: false, justification: `prod /health répond HTTP ${r.status}` };
+    const j = (await r.json().catch(() => ({}))) as { bff?: boolean; extract?: boolean };
+    if (j.bff === false) return { ok: false, justification: 'prod déployée sans BFF (API_UPSTREAM manquant côté Railway)' };
+    return { ok: true, justification: '' };
+  } catch (e) {
+    return { ok: false, justification: `prod injoignable (${PWA_URL}) : ${String(e)}` };
+  }
+}
+
+/** Extrait { supabaseUrl, anonKey } du bundle servi par Railway (valeurs de prod). */
+export async function extractSupabaseConfig(): Promise<{ supabaseUrl: string; anonKey: string }> {
+  const html = await (await fetch(PWA_URL, { redirect: 'follow' })).text();
+  const scripts = [...html.matchAll(/src="([^"]+\.js)"/g)].map((m) => m[1]);
+  if (!scripts.length) throw new Error(`aucun script trouvé dans ${PWA_URL}`);
+  let supabaseUrl: string | null = null;
+  let anonKey: string | null = null;
+  for (const s of scripts) {
+    const url = s.startsWith('http') ? s : new URL(s, PWA_URL).toString();
+    let js = '';
+    try {
+      js = await (await fetch(url)).text();
+    } catch {
+      continue;
+    }
+    supabaseUrl ||= js.match(/https:\/\/[a-z0-9-]+\.supabase\.co/)?.[0] || null;
+    const key = js.match(/["'](sb_publishable_[A-Za-z0-9_-]{20,}|eyJhbGciOi[A-Za-z0-9_-]{80,}?\.[A-Za-z0-9_-]{20,}?\.[A-Za-z0-9_-]{20,}?)["']/);
+    if (key && !anonKey) anonKey = key[1];
+    if (supabaseUrl && anonKey) break;
+  }
+  if (!supabaseUrl || !anonKey) throw new Error(`config Supabase introuvable dans le bundle (url=${supabaseUrl}, key=${anonKey ? 'ok' : 'absente'})`);
+  return { supabaseUrl, anonKey };
+}
+
+async function rpc(config: { supabaseUrl: string; anonKey: string }, fn: string, args: Record<string, unknown>): Promise<any> {
+  const r = await fetch(`${config.supabaseUrl}/rest/v1/rpc/${fn}`, {
+    method: 'POST',
+    headers: {
+      apikey: config.anonKey,
+      Authorization: `Bearer ${config.anonKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(args),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const text = await r.text();
+  if (!r.ok) throw new Error(`rpc ${fn} -> HTTP ${r.status} : ${text.slice(0, 400)}`);
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+/* --------------------------- TOTP (RFC 6238) --------------------------- */
+
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+function base32Decode(secret: string): Buffer {
+  const clean = secret.toUpperCase().replace(/=+$/, '').replace(/\s+/g, '');
+  let bits = 0;
+  let value = 0;
+  const out: number[] = [];
+  for (const c of clean) {
+    const idx = B32.indexOf(c);
+    if (idx < 0) continue;
+    value = ((value << 5) | idx) >>> 0;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+    // On ne garde que les bits encore « vivants » : sans ce masque, la valeur
+    // déborde du 32 bits de JS dès 7 caractères et le TOTP devient invalide.
+    value &= (1 << bits) - 1;
+  }
+  return Buffer.from(out);
+}
+
+export function totpCode(secret: string, at = Date.now()): string {
+  const counter = Math.floor(at / 30000);
+  const buf = Buffer.alloc(8);
+  buf.writeUInt32BE(Math.floor(counter / 2 ** 32), 0);
+  buf.writeUInt32BE(counter >>> 0, 4);
+  const hmac = crypto.createHmac('sha1', base32Decode(secret)).update(buf).digest();
+  const offset = hmac[hmac.length - 1] & 0xf;
+  const code = ((hmac[offset] & 0x7f) << 24) | (hmac[offset + 1] << 16) | (hmac[offset + 2] << 8) | hmac[offset + 3];
+  return String(code % 1_000_000).padStart(6, '0');
+}
+
+/* ------------------------ Compte E2E réel jetable ------------------------ */
+
+export interface RealProfile {
+  id: string;
+  name: string;
+  avatar: Record<string, unknown>;
+  is_kid: boolean;
+  max_age: number;
+  has_pin: boolean;
+  settings: Record<string, unknown>;
+  position: number;
+}
+
+export interface RealAccount {
+  config: { supabaseUrl: string; anonKey: string };
+  username: string;
+  password: string;
+  token: string;
+  profile: RealProfile;
+}
+
+export async function createRealAccount(): Promise<RealAccount> {
+  const config = await extractSupabaseConfig();
+  const username = `${USERNAME_PREFIX}${rnd(8)}`;
+  const password = `CiReal-${rnd(12)}!`;
+  const deviceId = `ci-device-${rnd(10)}`;
+
+  const signup = await rpc(config, 'account_signup', { p_username: username, p_password: password, p_device_id: deviceId });
+  if (signup?.ok !== true || !signup.token || !signup.totp_secret) {
+    throw new Error(`account_signup inattendu : ${JSON.stringify(signup).slice(0, 300)}`);
+  }
+  const confirm = await rpc(config, 'account_confirm_totp', { p_token: signup.token, p_code: totpCode(signup.totp_secret) });
+  if (confirm?.ok !== true) {
+    throw new Error(`account_confirm_totp refusé : ${JSON.stringify(confirm).slice(0, 300)}`);
+  }
+
+  const profileName = `CI ${rnd(4).toUpperCase()}`;
+  const upsert = await rpc(config, 'profile_upsert', {
+    p_token: signup.token,
+    p_profile_id: null,
+    p_name: profileName,
+    p_avatar: null,
+    p_is_kid: false,
+    p_max_age: 18,
+    p_pin: null,
+    p_clear_pin: false,
+    p_parent_pin: null,
+  });
+  if (upsert?.ok !== true || !upsert.profile) {
+    throw new Error(`profile_upsert inattendu : ${JSON.stringify(upsert).slice(0, 300)}`);
+  }
+  return { config, username, password, token: signup.token, profile: upsert.profile as RealProfile };
+}
+
+/** Crée un profil supplémentaire (Enfant, 16-, avec ou sans photo) sur le compte réel. */
+export async function createRealProfile(
+  account: RealAccount,
+  opts: { name?: string; isKid?: boolean; maxAge?: number; avatar?: Record<string, unknown> | null } = {},
+): Promise<RealProfile> {
+  const upsert = await rpc(account.config, 'profile_upsert', {
+    p_token: account.token,
+    p_profile_id: null,
+    p_name: opts.name ?? `CI ${rnd(4).toUpperCase()}`,
+    p_avatar: opts.avatar ?? null,
+    p_is_kid: opts.isKid ?? false,
+    p_max_age: opts.maxAge ?? 18,
+    p_pin: null,
+    p_clear_pin: false,
+    p_parent_pin: null,
+  });
+  if (upsert?.ok !== true || !upsert.profile) {
+    throw new Error(`profile_upsert (profil supplémentaire) inattendu : ${JSON.stringify(upsert).slice(0, 300)}`);
+  }
+  return upsert.profile as RealProfile;
+}
+
+/* --------------------------- Recherche réelle --------------------------- */
+
+/** Le VRAI catalogue : recherche via le BFF de prod (aucune donnée inventée). */
+export async function realSearch(query: string): Promise<Array<Record<string, any>>> {
+  const r = await fetch(`${PWA_URL}/api/v2/search?q=${encodeURIComponent(query)}`, { signal: AbortSignal.timeout(25_000) });
+  if (!r.ok) throw new Error(`recherche catalogue HTTP ${r.status}`);
+  const j = (await r.json()) as { items?: Array<Record<string, any>> };
+  return j.items || [];
+}
+
+/* ------------------------- Session sur la PWA ------------------------- */
+
+/**
+ * Installe une session RÉELLE dans le navigateur : le jeton vient d'un vrai
+ * compte Supabase (il sera validé par l'appel réel `account_session` au
+ * chargement). Le profil actif optionnel reproduit le choix « Qui regarde ? ».
+ */
+export async function installRealSession(page: Page, token: string, profile?: RealProfile | null): Promise<void> {
+  await page.addInitScript(
+    ([t, p]) => {
+      try {
+        localStorage.setItem('netfly.terms.accepted', '2026-12-09');
+        localStorage.setItem('netfly.account.token', t as string);
+        localStorage.setItem('nf_app_promo_off', '1');
+        if (p) localStorage.setItem('netfly.profile.active', JSON.stringify(p));
+      } catch {
+        /* stockage indisponible */
+      }
+    },
+    [token, profile ? JSON.parse(JSON.stringify(profile)) : null] as [string, RealProfile | null],
+  );
+}

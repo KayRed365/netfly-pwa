@@ -126,3 +126,14 @@
    désormais dans l'iframe. */
 .pb-cinema .pb-winbar{pointer-events:none}
 .pb-cinema .pb-winbar .glass-button{pointer-events:auto}
+
+/* BUG 1 (QA réelle 2026-12) : compteur du menu Sources —
+   « N sources (X directes, Y externes) » en haut du menu. */
+.pb-srccount{padding:0 8px 8px;font-size:11.5px;font-weight:600;color:#c8c8c8;letter-spacing:.01em}
+
+/* Badges de source : vert « Flux direct » (extrait), gris « Lecteur externe »
+   (iframe hébergeur). Chaque entrée du menu porte explicitement son badge. */
+.pb-badge{display:inline-flex;align-items:center;padding:1.5px 8px;border-radius:999px;font-size:10.5px;font-weight:700;letter-spacing:.02em;line-height:1.4}
+.pb-badge-direct{color:#34d17c;background:rgba(52,209,124,.14);border:1px solid rgba(52,209,124,.42)}
+.pb-badge-external{color:#bdbdbd;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.16)}
+.pb-srcmenu button small{display:inline-flex;align-items:center;gap:6px}
