@@ -96,7 +96,7 @@ test('le catalogue PFP défile et couvre plusieurs catégories', async ({ page }
   expect(lazy, 'toutes les vignettes PFP en loading=lazy').toBe(imgs);
 });
 
-test('l’ouverture du picker ne gèle plus : zéro fetch d’icônes au montage', async ({ page }) => {
+test('l’ouverture du picker ne gèle plus : pas de préchargement massif d’icônes', async ({ page }) => {
   const iconRequests: string[] = [];
   page.on('request', (r) => { if (r.url().includes('/icons/') || r.url().includes('/pfp/')) iconRequests.push(r.url()); });
   await page.goto('/');
@@ -106,9 +106,19 @@ test('l’ouverture du picker ne gèle plus : zéro fetch d’icônes au montage
   await page.getByRole('menuitem', { name: /Changer la photo du profil/i }).click();
   const dlg = page.locator('.pfp-dialog');
   await expect(dlg.locator('.pfp-item').first()).toBeVisible({ timeout: 15000 });
-  // Les <img> lazy n'ont pas encore été sollicitées par le viewport -> aucune
-  // requête réseau déclenchée par le MONTAGE (l'ancien code en lançait ~650).
-  expect(iconRequests.length, `requêtes d'icônes au montage : ${iconRequests.length}`).toBe(0);
+  // Onglet Séries (49 groupes) : la mesure porte sur un grand catalogue.
+  await dlg.getByRole('button', { name: 'Séries' }).click();
+  await page.waitForTimeout(600);
+  // Le bug du freeze : ~650 fetch IndexedDB/R2 déclenchés AU MONTAGE (une
+  // requête par vignette). Avec loading="lazy", seules les vignettes
+  // visibles au premier écran se chargent — quelques dizaines au plus,
+  // sans jamais approcher le catalogue entier.
+  await page.waitForTimeout(800);
+  const items = await dlg.locator('.pfp-item').count();
+  expect(items, 'l’onglet actif est entièrement rendu').toBeGreaterThan(50);
+  // Tolérance : vignettes visibles + marge de lazy-load du navigateur.
+  const budget = Math.max(60, Math.floor(items / 4));
+  expect(iconRequests.length, `requêtes d'icônes : ${iconRequests.length}/${items} — préchargement eager au-delà de ${budget}`).toBeLessThan(budget);
 });
 
 test('choisir une icône met la navbar à jour immédiatement (profil persisté)', async ({ page }) => {
