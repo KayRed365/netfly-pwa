@@ -16,7 +16,7 @@ type BridgeResponse<T = unknown> = { ok: boolean; result?: T; error?: { code?: s
 type SearchPayload = { event?: string; plugin?: string; results?: Array<{ name?: string; title?: string; url?: string; data?: string }> };
 type SearchEnvelope = SearchPayload & { data?: SearchPayload };
 
-/** Réponse `loadLinks()` du pont -> flux directs (ExtractedSource). */
+/** Réponse `loadLinks()` du pont -> toutes les sources (directes marquées, lecteurs externes conservés). */
 export function normalizeNativeLinks(result: unknown): ExtractedSource[] {
   return normalizePure(result).map((s) => ({
     url: s.url,
@@ -25,7 +25,7 @@ export function normalizeNativeLinks(result: unknown): ExtractedSource[] {
     quality: s.quality,
     type: s.type,
     provider: s.provider,
-    direct: true,
+    direct: s.direct,
   }));
 }
 

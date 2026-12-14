@@ -100,11 +100,13 @@ async function resolveOptions(
     .filter((option) => !option.player.toLowerCase().includes('premium'));
 }
 
-/** Flux extraits par le Player : passés en tête, marqués « Flux direct ». */
+/** Flux extraits par le Player : passés en tête, marqués « Flux direct ». Les lecteurs hébergeurs restent dans la liste (badge gris) — BUG 1 : jamais supprimés. */
 function extractedToOptions(list: ExtractedSource[]): PlayOption[] {
   return list.map((s) => ({
     url: s.url,
-    player: `${s.hoster} · Flux direct${s.quality ? ` · ${s.quality}` : ''}`,
+    player: s.type === 'embed'
+      ? `${s.hoster} · Lecteur externe`
+      : `${s.hoster} · Flux direct${s.quality ? ` · ${s.quality}` : ''}`,
     version: s.lang || 'VF',
   }));
 }
@@ -319,6 +321,7 @@ export default function TitleDetail() {
   }, [seasonExtractOk, episodes]);
 
   const playableSources = useMemo(() => sources.filter((s) => !!s.id), [sources]);
+  const directExtractedCount = useMemo(() => extracted.filter((s) => s.type !== 'embed').length, [extracted]);
   const seasonsWithLinks = useMemo(
     () => new Set(sources.filter((s) => typeof s.season === 'number').map((s) => s.season as number)),
     [sources]
@@ -665,7 +668,7 @@ export default function TitleDetail() {
               {isMovie && movieSourceCount > 0 && (
                 <p className="mt-2.5 text-[11px] text-muted-foreground">
                   {movieSourceCount} source{movieSourceCount > 1 ? 's' : ''} disponible{movieSourceCount > 1 ? 's' : ''}
-                  {extracted.length > 0 ? ` · ${extracted.length} en flux direct` : ''}
+                  {directExtractedCount > 0 ? ` · ${directExtractedCount} en flux direct` : ''}
                   {movieSearching ? ' · recherche en cours…' : ''}
                 </p>
               )}

@@ -7,6 +7,9 @@ import { defineConfig, devices } from '@playwright/test';
  */
 export default defineConfig({
   testDir: './e2e',
+  // Les tests RÉELS (e2e/real) tapent la prod déployée : ils sont exclus de ce
+  // banc local et exécutés par playwright.prod.config.ts (CI e2e-real).
+  testIgnore: ['**/real/**'],
   timeout: 30_000,
   expect: { timeout: 10_000 },
   fullyParallel: true,

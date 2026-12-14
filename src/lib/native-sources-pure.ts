@@ -22,14 +22,16 @@ export interface NormalizedSource {
   hoster: string;
   lang?: string;
   quality?: string;
-  type: 'hls' | 'mp4';
+  type: 'hls' | 'mp4' | 'embed';
   provider?: string;
-  direct: true;
+  /** true = flux direct lisible ; false = lecteur externe (iframe hébergeur). */
+  direct: boolean;
 }
 
 /**
  * Un flux est « direct » s'il est lisible sans lecteur tiers : HLS ou MP4.
- * Tout le reste (page embed Fsprotect, Vidzy, iframe hébergeur) est rejeté.
+ * Tout le reste (page embed Fsprotect, Vidzy, iframe hébergeur) est un
+ * lecteur externe.
  */
 export function isDirectStream(url: string, type?: string): boolean {
   const u = String(url || '').toLowerCase().split('?')[0];
@@ -38,7 +40,12 @@ export function isDirectStream(url: string, type?: string): boolean {
   return t === 'hls' || t === 'mp4' || u.endsWith('.m3u8') || u.endsWith('.mp4');
 }
 
-/** Réponse `loadLinks()` du pont -> sources directes uniquement. */
+/**
+ * Réponse `loadLinks()` du pont -> TOUTES les sources conservées (BUG 1) :
+ * les flux .m3u8/.mp4 passent en `direct: true`, les lecteurs hébergeurs en
+ * `type: 'embed'`, `direct: false` (badge gris « Lecteur externe »). Aucune
+ * source n'est supprimée — seul le tri les sépare.
+ */
 export function normalizeNativeLinks(result: unknown): NormalizedSource[] {
   const obj = (result || {}) as { links?: unknown[]; sources?: unknown[] };
   const raw = Array.isArray(result)
@@ -50,18 +57,19 @@ export function normalizeNativeLinks(result: unknown): NormalizedSource[] {
         : [];
 
   return (raw as NativeLink[])
-    .filter((x) => x && x.url && isDirectStream(String(x.url), x.type))
+    .filter((x) => x && x.url)
     .map((x) => {
       const url = String(x.url);
+      const direct = isDirectStream(url, x.type);
       const isHls = String(x.type || '').toLowerCase().includes('hls') || url.toLowerCase().split('?')[0].endsWith('.m3u8');
       return {
         url,
         hoster: String(x.host || x.source || x.name || 'Module'),
         lang: x.lang || undefined,
         quality: x.quality !== undefined && x.quality !== null && x.quality !== '' ? String(x.quality) : undefined,
-        type: (isHls ? 'hls' : 'mp4') as 'hls' | 'mp4',
+        type: (direct ? (isHls ? 'hls' : 'mp4') : 'embed') as 'hls' | 'mp4' | 'embed',
         provider: x.source || x.host || undefined,
-        direct: true as const,
+        direct,
       };
     });
 }
