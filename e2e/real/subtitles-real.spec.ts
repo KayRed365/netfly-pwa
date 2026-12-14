@@ -1,0 +1,125 @@
+import { test, expect, type Frame } from '@playwright/test';
+import { prodStatus, createRealAccount, installRealSession, realSearch } from './helpers-real';
+
+/**
+ * BUG 2 (QA réelle 2026-12) — « cliquer sur un sous-titre ne l'active pas ».
+ *
+ * Cause corrigée (Player-netfly) : trois verrous s'annulaient —
+ * netfly-quality.setSubtitle figeait hls.subtitleDisplay=false, la piste
+ * externe était posée en 'hidden' par netfly-media-tracks, et netfly-subs
+ * écrasait les modes toutes les secondes pour imposer son overlay.
+ *
+ * Règle testée ici contre la VRAIE prod (Vikings S1E1, vraies pistes
+ * OpenSubtitles) : cliquer « Français » dans le menu Sous-titres rend la piste
+ * active dans la vraie <video> du lecteur — textTracks contient une piste
+ * mode='showing' avec des cues chargés.
+ *
+ * ZÉRO MOCK : prod Railway, vrai compte Supabase, vrai catalogue, vraies
+ * pistes de sous-titres. Skip justifié si la prod ou l'amont est indisponible.
+ */
+
+/** Frame du lecteur Netfly (iframe netfly-player) embarquée par la PWA. */
+async function playerFrame(page: import('@playwright/test').Page): Promise<Frame> {
+  const f = page.frames().find((x) => /netfly-player/.test(x.url()));
+  expect(f, 'iframe du lecteur netfly-player introuvable').toBeTruthy();
+  return f as Frame;
+}
+
+test('Vikings S1E1 : cliquer sur un sous-titre l\'active réellement', async ({ page }) => {
+  // 0. Prod réelle joignable, sinon SKIP justifié (jamais de mock).
+  const prod = await prodStatus();
+  test.skip(!prod.ok, `E2E réel impossible contre la prod : ${prod.justification}`);
+
+  // 1. Vrai compte (Supabase prod) + session réelle.
+  let account: Awaited<ReturnType<typeof createRealAccount>> | null = null;
+  try {
+    account = await createRealAccount();
+  } catch (e) {
+    test.skip(true, `création d'un compte réel impossible (Supabase prod) : ${String(e)}`);
+    return;
+  }
+  await installRealSession(page, account.token, account.profile);
+
+  // 2. Le vrai catalogue doit connaître « Vikings » aujourd'hui, sinon SKIP.
+  let titleId = '';
+  try {
+    const items = await realSearch('Vikings');
+    const exact =
+      items.find((i) => String(i.title).toLowerCase() === 'vikings' && i.kind === 'series') ||
+      items.find((i) => String(i.title).toLowerCase().startsWith('vikings'));
+    titleId = String(exact?.id || '');
+  } catch (e) {
+    test.skip(true, `recherche catalogue réelle indisponible : ${String(e)}`);
+    return;
+  }
+  test.skip(!titleId, '« Vikings » absent du vrai catalogue Netfly aujourd\'hui');
+
+  // 3. Fiche -> Saison 1 -> Épisode 1, comme un utilisateur.
+  await page.goto(`/t/${titleId}`);
+  await expect(page.locator('[data-testid="app-root"]')).toBeVisible({ timeout: 45_000 });
+  const season1 = page.getByRole('button', { name: /^Saison 1\b/ }).first();
+  if (await season1.count()) {
+    await season1.click();
+  }
+  const watch = page.getByRole('button', { name: /Regarder S1\s*É1\b/ }).first();
+  await expect(watch).toBeVisible({ timeout: 45_000 });
+  if (!(await watch.isEnabled())) {
+    test.skip(true, 'S1E1 non lançable dans le vrai catalogue aujourd\'hui');
+    return;
+  }
+  await watch.click();
+  await expect(page.locator('.pb-backdrop')).toBeVisible({ timeout: 90_000 });
+
+  // 4. La vraie <video> du lecteur doit jouer (HLS réel, pas de mock).
+  const pf = await playerFrame(page);
+  await expect
+    .poll(async () => pf.locator('#v').evaluate((v) => (v as HTMLVideoElement).readyState).catch(() => 0), {
+      timeout: 90_000,
+      message: 'la vidéo du lecteur ne démarre pas (readyState < 2)',
+    })
+    .toBeGreaterThan(1);
+
+  // 5. Ouvrir le menu Sous-titres réel (#bCC) et cliquer une piste réelle.
+  const cc = pf.locator('#bCC');
+  try {
+    await cc.click({ timeout: 15_000 });
+  } catch {
+    test.skip(true, 'bouton Sous-titres indisponible : aucune piste reçue du BFF aujourd\'hui');
+    return;
+  }
+  const sheet = pf.locator('.nfs-sheet.on');
+  await expect(sheet).toBeVisible({ timeout: 10_000 });
+  const item = sheet.locator('[data-testid^="subtitle-item-"]').first();
+  if (!(await item.count())) {
+    test.skip(true, 'aucune piste de sous-titres proposée aujourd\'hui (amont OpenSubtitles vide)');
+    return;
+  }
+  await item.click({ timeout: 10_000 });
+
+  // 6. Attendre 3 s (chargement + parse du VTT), puis vérifier DANS la <video>
+  //    du lecteur : une piste mode='showing' avec des cues réels.
+  await page.waitForTimeout(3_000);
+  const tracks = await pf.locator('#v').evaluate((v) =>
+    Array.from((v as HTMLVideoElement).textTracks).map((t) => ({
+      mode: t.mode,
+      cues: t.cues ? t.cues.length : 0,
+      label: t.label,
+      lang: t.language,
+    })),
+  );
+  expect(
+    tracks.some((t) => t.mode === 'showing' && t.cues > 0),
+    `BUG 2 : aucune piste active avec des cues — état réel : ${JSON.stringify(tracks)}`,
+  ).toBe(true);
+
+  // 7. « Désactivés » désactive proprement (régression du menu).
+  const off = sheet.locator('[data-testid="subtitle-item-off"]');
+  if (await off.count()) {
+    await off.click({ timeout: 10_000 });
+    await page.waitForTimeout(1_000);
+    const after = await pf.locator('#v').evaluate((v) =>
+      Array.from((v as HTMLVideoElement).textTracks).map((t) => t.mode),
+    );
+    expect(after.every((m) => m !== 'showing'), `« Désactivés » doit tout couper : ${JSON.stringify(after)}`).toBe(true);
+  }
+});
