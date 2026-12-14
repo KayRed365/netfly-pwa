@@ -10,8 +10,18 @@ import '@/styles/download.css';
  * « Pour toi ». Icônes SVG dessinées aux couleurs du thème (or Netfly).
  */
 
-const APK_URL = (import.meta.env.VITE_APK_URL as string | undefined) || '';
-const EXE_URL = (import.meta.env.VITE_EXE_URL as string | undefined) || '';
+/**
+ * QA 2026-12 : fini les « Bientôt disponible ». Les builds réels existent :
+ * - APK Android/Android TV : alias stable Cloudflare R2 (ré-upchargé à chaque
+ *   build, URL immuable `android/netfly-latest-arm64.apk`) ;
+ * - Windows : alias stable de la GitHub Release publique `native-latest`
+ *   (setup NSIS ré-upchargé à chaque build avec le même nom).
+ * Les variables d'environnement restent acceptées pour surcharger.
+ */
+const APK_URL = (import.meta.env.VITE_APK_URL as string | undefined) ||
+  'https://pub-4f3b6cf109a84c4792dc21f663beede4.r2.dev/android/netfly-latest-arm64.apk';
+const EXE_URL = (import.meta.env.VITE_EXE_URL as string | undefined) ||
+  'https://github.com/KayRed365/netfly-native/releases/download/native-latest/Netfly-latest-x64-setup.exe';
 
 type Platform = 'apple' | 'windows' | 'android';
 
@@ -158,18 +168,15 @@ export default function Download() {
                     <DownloadIcon className="h-4 w-4" />
                     <span>{card.cta}</span>
                   </a>
-                ) : (
-                  <span className="glass-button mt-5 w-full justify-center opacity-60" aria-disabled="true">
-                    Bientôt disponible
-                  </span>
-                )}
+                ) : null}
               </div>
             );
           })}
         </div>
 
         <p className="mx-auto mt-8 max-w-xl text-center text-[11px] text-white/40">
-          Qualité maximale selon les titres disponibles. Les applications Windows et Android sont en cours de préparation.
+          Qualité maximale selon les titres disponibles. L'APK Android (téléphone, TV et box)
+          est distribué via notre CDN R2 ; l'installeur Windows via la release GitHub publique.
         </p>
       </div>
     </div>

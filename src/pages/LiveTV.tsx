@@ -8,6 +8,7 @@ import CreateRoomModal from '@/components/watch-party/CreateRoomModal';
 import WatchPartyPlayer from '@/components/watch-party/WatchPartyPlayer';
 import { type Channel, type LiveChannels } from '@/lib/api';
 import { loadChannels, flattenChannels, countryOf } from '@/lib/channels';
+import { isAgeRestricted } from '@/lib/kids-filter';
 import { WatchRoom } from '@/lib/watch-party';
 import '@/styles/live.css';
 
@@ -99,6 +100,24 @@ export default function LiveTV() {
   }, [filtered.length]);
 
   const displayed = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount]);
+
+  // QA 2026-12 : la TV live n'est pas filtrable par âge — interdite à tout
+  // profil restreint (« 16 ans » compris). APRÈS les hooks (Rules of Hooks).
+  if (isAgeRestricted()) {
+    return (
+      <div className="min-h-screen bg-background">
+        <Navbar />
+        <div className="page-x pad-safe-top pb-24 pt-16 text-center">
+          <Radio className="mx-auto mb-4 h-10 w-10 text-white/30" strokeWidth={1.5} />
+          <h1 className="text-xl font-semibold text-white">TV live indisponible</h1>
+          <p className="mx-auto mt-2 max-w-md text-sm text-white/55">
+            Les chaînes en direct ne sont pas filtrables par âge. Ce profil est limité
+            aux contenus adaptés à son âge maximum.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   const handleWatchPartyCreated = (room: WatchRoom) => {
     setShowWatchPartyModal(false);

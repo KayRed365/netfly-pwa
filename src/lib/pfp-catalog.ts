@@ -58,4 +58,19 @@ export function buildCategories(items:Pfp[],opts?:{kidsOnly?:boolean}):PfpCatego
   for(const p of src){const c=category(p.show);if(!m.has(c))m.set(c,new Map());const g=m.get(c)!;if(!g.has(p.show))g.set(p.show,[]);g.get(p.show)!.push(p);}
   return['films','series','animes','autres'].filter(c=>m.has(c)).map(c=>({id:c,label:LABELS[c],groups:[...m.get(c)!.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([show,list])=>({show,items:list}))}));
 }
-export function avatarUrlOf(avatar:{kind?:string;id?:string;url?:string}|null|undefined,_seed?:string):string{if(!avatar)return NEUTRAL_PFP;if(avatar.id&&/^[0-9a-f-]{36}$/i.test(avatar.id))return cachedPfpUrl(avatar.id)||pfpUrl(avatar.id);if(typeof avatar.url==='string'&&(avatar.url.startsWith(PFP_BASE)||avatar.url.startsWith('/pfp/')))return avatar.url;return NEUTRAL_PFP;}
+/**
+ * Résout l'URL d'affichage d'un avatar :
+ * - photo PERSONNALISÉE (galerie/appareil, stockée en data:image dans le JSONB
+ *   du profil — QA 2026-12) : renvoyée telle quelle ;
+ * - icône du catalogue (uuid 36) : blob IndexedDB si déjà en cache, sinon l'URL
+ *   du bucket (ou du proxy /pfp même origine dans le shell natif) ;
+ * - URL hébergée connue : renvoyée telle quelle ;
+ * - sinon : icône neutre.
+ */
+export function avatarUrlOf(avatar:{kind?:string;id?:string;url?:string}|null|undefined,_seed?:string):string{
+  if(!avatar)return NEUTRAL_PFP;
+  if(typeof avatar.url==='string'&&avatar.url.startsWith('data:image/'))return avatar.url;
+  if(avatar.id&&/^[0-9a-f-]{36}$/i.test(avatar.id))return cachedPfpUrl(avatar.id)||pfpUrl(avatar.id);
+  if(typeof avatar.url==='string'&&(avatar.url.startsWith(PFP_BASE)||avatar.url.startsWith('/pfp/')))return avatar.url;
+  return NEUTRAL_PFP;
+}

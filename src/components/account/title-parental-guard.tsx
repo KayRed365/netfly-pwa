@@ -3,19 +3,21 @@ import { Baby, Lock, LockOpen, ShieldAlert, Loader2 } from 'lucide-react';
 import { useParams } from 'react-router-dom';
 import { getTitle, type TitleDetails } from '@/lib/catalog';
 import { allowedFor, ageFromCertifications, setTitleLock, profileError } from '@/lib/profiles';
+import { isAgeRestricted } from '@/lib/kids-filter';
 import { useProfile, refreshLocks } from '@/hooks/use-profile';
 import PinPad from './pin-pad';
 import '@/styles/profiles.css';
 
 /**
  * Applique le controle parental a une fiche canonique.
- * - Profil Enfant : un titre hors age est masque, classement inconnu = 18.
+ * - QA 2026-12 : TOUT profil restreint (max_age < 18, « 16 ans » compris) : un
+ *   titre hors age est masque, classement inconnu = 18.
  * - Titre verrouille : PIN parent exige avant d'afficher la fiche.
  * - Un parent peut verrouiller/deverrouiller la fiche courante.
  */
 export default function TitleParentalGuard() {
   const { token = '' } = useParams();
-  const { active, isKid, isLocked } = useProfile();
+  const { active, isLocked } = useProfile();
   const [title, setTitle] = useState<TitleDetails | null>(null);
   const [unlocked, setUnlocked] = useState(false);
   const [pinMode, setPinMode] = useState<'unlock' | 'lock' | 'remove' | null>(null);
@@ -43,7 +45,7 @@ export default function TitleParentalGuard() {
     return (x?.age_rating ?? x?.certification ?? x?.rated ?? x?.content_rating) as string | number | undefined;
   }, [title]);
 
-  const ageBlocked = Boolean(active?.is_kid && title && !allowedFor(active, rating));
+  const ageBlocked = Boolean(active && title && !allowedFor(active, rating));
   const locked = isLocked(token) && !unlocked;
 
   const submit = async (pin: string) => {
@@ -62,8 +64,9 @@ export default function TitleParentalGuard() {
     setPinMode(null);
   };
 
-  // Le bouton de verrouillage reste disponible sur une fiche autorisee.
-  const action = title && !isKid && !ageBlocked && !locked ? (
+  // Le bouton de verrouillage reste disponible sur une fiche autorisee
+  // (hors profil restreint).
+  const action = title && !isAgeRestricted() && !ageBlocked && !locked ? (
     <button
       type="button"
       className="fixed bottom-[calc(var(--safe-bottom)+82px)] right-4 z-[75] glass-button !rounded-full !px-4 !py-2 text-[12px]"

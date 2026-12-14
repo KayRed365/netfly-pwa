@@ -12,9 +12,21 @@ import { ageFromCertifications } from '@/lib/age-rating';
 
 const ages = new Map<string, number>();
 
+/**
+ * QA 2026-12 : la limite d'âge s'applique à TOUS les profils restreints
+ * (max_age < 18), pas seulement au mode Enfant. Un profil « 16 ans et moins »
+ * obtient 16 — et la recherche, « Les plus chauds » et l'Explorateur sont
+ * filtrés exactement comme pour un profil Enfant. Un profil sans restriction
+ * (18) renvoie null : aucun filtrage.
+ */
 export function kidMaxAge(): number | null {
   const p = readActive();
-  return p && p.is_kid ? p.max_age : null;
+  return p && p.max_age < 18 ? p.max_age : null;
+}
+
+/** Vrai quand le profil actif est restreint (max_age < 18), quel que soit le mode. */
+export function isAgeRestricted(): boolean {
+  return kidMaxAge() !== null;
 }
 
 async function pool<T, R>(items: T[], n: number, fn: (x: T) => Promise<R>): Promise<R[]> {

@@ -229,14 +229,18 @@ export function ageFromCertifications(certs?: string[] | null): number {
 
 /**
  * Accepte une classification unique ou la liste complète des certifications.
- * Un profil adulte voit tout ; un profil Enfant n'accède qu'aux titres dont
- * l'âge strict est inférieur ou égal à son âge maximal.
+ * QA 2026-12 : le filtre s'applique à TOUS les profils dont l'âge maximal est
+ * inférieur à 18 — pas seulement au mode Enfant. Un profil « 16 ans et moins »
+ * ne doit jamais voir Dexter ou Game of Thrones, ni à la recherche, ni dans
+ * « Les plus chauds », ni en ouverture directe de fiche. Un profil sans
+ * restriction (max_age = 18) voit tout.
  */
 export function allowedFor(
   p: Profile | null,
   rating?: string | number | string[] | null,
 ): boolean {
-  if (!p || !p.is_kid) return true;
+  if (!p) return true;
+  if (p.max_age >= 18) return true;
   const age = Array.isArray(rating) ? strictAgeFromCertifications(rating) : strictAgeOf(rating);
   return age <= p.max_age;
 }

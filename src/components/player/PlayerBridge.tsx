@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { X, Maximize2, Minimize2, CalendarClock, ListVideo, Check } from 'lucide-react';
+import { X, Maximize2, Minimize2, CalendarClock, ListVideo, Check, Loader2, PlayCircle } from 'lucide-react';
 import { buildPlayerUrl, isPlayerMessage, postToPlayer, extractDirectStream, type BridgeKind, type BridgeSource } from '@/lib/player-bridge';
+import { launchNativePlayer, isAndroidShell } from '@/lib/native-player-launch';
 import { getSkipSegments } from '@/lib/skip-segments';
 import { getSubtitleTracks, subtitleContentUrl } from '@/lib/subtitle-tracks';
 import { externalAudioFor } from '@/lib/audio-sources';
@@ -79,7 +80,14 @@ interface Props {
   frameRef?: React.MutableRefObject<HTMLIFrameElement|null>; onMessage?:(m:Record<string,unknown>)=>void; inline?:boolean;
   titleToken?:string; season?:number; episode?:number; hasNext?:boolean; onNextEpisode?:()=>void;
 }
-type View='player'|'embed';
+type View='player'|'embed'|'extract';
+
+/**
+ * QA 2026-12 (clics fantômes) : en mode cinéma la barre fenêtre chevauche la
+ * zone des boutons du lecteur distant — le pointeur traverse et les taps
+ * visés au lecteur ouvrent nos boutons. Le conteneur devient pointer-transparent,
+ * seuls les boutons restent cliquables.
+ */
 
 export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,description,poster,onClose,onProgress,onEnded,onWatchParty,frameRef,onMessage,inline,titleToken,season,episode,hasNext,onNextEpisode}:Props){
   const ownRef=useRef<HTMLIFrameElement|null>(null),ref=frameRef??ownRef;
@@ -90,6 +98,22 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // hébergeur ne subsiste que si TOUTES les extractions ont échoué.
   const [extracted,setExtracted]=useState<Record<number,BridgeSource>>({});
   const extractTried=useRef<Set<number>>(new Set());
+  // QA 2026-12 : pendant la résolution BFF d'une source hébergeur, on affiche
+  // un écran « Extraction du flux direct » — PLUS JAMAIS l'iframe hébergeur en
+  // attendant. L'iframe ne peut apparaître qu'après échec de TOUTES les
+  // tentatives d'extraction de la source courante (dernier recours documenté).
+  const extractPendingRef=useRef<Set<number>>(new Set());
+  const [extractPending,setExtractPending]=useState<Set<number>>(new Set());
+  const markPending=(ids:number[])=>{ids.forEach(i=>extractPendingRef.current.add(i));setExtractPending(new Set(extractPendingRef.current));};
+  const unmarkPending=(i:number)=>{extractPendingRef.current.delete(i);setExtractPending(new Set(extractPendingRef.current));};
+  // QA 2026-12 (crashs APK) : sur Android natif, un flux direct lance
+  // ExoPlayer (activité plein écran, décodage matériel) au lieu de l'iframe
+  // web dans la WebView — repli automatique sur le pont si le lancement échoue.
+  const nativeMode=isAndroidShell()&&(kind==='movie'||kind==='episode');
+  const [nativeLaunched,setNativeLaunched]=useState(false);
+  const [nativeBusy,setNativeBusy]=useState(false);
+  const [nativeFailed,setNativeFailed]=useState(false);
+  const nativeTried=useRef<Set<string>>(new Set());
   const list=useMemo(()=>base.map((s,i)=>extracted[i]?{...s,url:extracted[i].url,label:extracted[i].label||s.label}:s),[base,extracted]);
   const playable=useCallback((url:string)=>kind==='live'||isDirectStream(url),[kind]);
   const [idx,setIdx]=useState(0),idxRef=useRef(0),[view,setView]=useState<View>('player'),viewRef=useRef<View>('player');
@@ -127,26 +151,63 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       .filter(({s,i})=>!playable(s.url)&&!extractTried.current.has(i));
     if(!targets.length)return;
     targets.forEach(({i})=>extractTried.current.add(i));
+    markPending(targets.map(({i})=>i));
     const queue=targets.slice(0,6);
     (async()=>{
       await Promise.all(queue.map(async({s,i})=>{
         const got=await extractDirectStream(s.url);
-        if(alive&&got)setExtracted(prev=>({...prev,[i]:{...s,url:got.url,label:got.label||s.label}}));
+        if(!alive)return;
+        if(got)setExtracted(prev=>({...prev,[i]:{...s,url:got.url,label:got.label||s.label}}));
+        unmarkPending(i);
       }));
+      if(!alive)return;
+      // Toutes les extractions demandées sont terminées : si la source
+      // courante n'est toujours pas directe, DERNIER recours -> iframe.
+      const i=idxRef.current;
+      const cur=list[i];
+      if(viewRef.current==='extract'&&cur&&!playable(cur.url)&&!extractPendingRef.current.has(i))setViewBoth('embed');
     })();
     return()=>{alive=false;};
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[base,kind]);
+
+  // La source courante passe en flux direct pendant qu'on affiche « Extraction » :
+  // on lance le lecteur direct sans attendre l'utilisateur.
+  useEffect(()=>{
+    if(viewRef.current!=='extract')return;
+    const cur=list[idxRef.current];
+    if(cur&&playable(cur.url)&&!extractPendingRef.current.has(idxRef.current)){
+      playerAlive.current=false;
+      setPlayerIdx(idxRef.current);
+      setNonce(n=>n+1);
+      setViewBoth('player');
+      armWatchdog();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[extractPending,list]);
 
   const answerSkip=useCallback((durationMs:number)=>{if(!skipToken)return;getSkipSegments(skipToken,{season:season??1,episode:episode??1,durationMs}).then(seg=>postToPlayer(ref.current,{netfly:'skip-data',intro:seg.intro,outro:seg.outro,sources:seg.sources}));},[skipToken,season,episode,ref]);
   const answerSubtitles=useCallback(()=>{if(!skipToken)return;getSubtitleTracks(skipToken,{season:season??1,episode:episode??1}).then(tracks=>{if(tracks.length)postToPlayer(ref.current,{netfly:'subtitle-tracks',list:tracks.map(t=>({id:t.id,url:subtitleContentUrl(t.id),label:t.label,lang:t.lang,score:t.score,provider:t.provider}))});});},[skipToken,season,episode,ref]);
   const answerAudio=useCallback(()=>{const audio=externalAudioFor(list,idxRef.current);postToPlayer(ref.current,{netfly:'audio-tracks',list:audio});},[list,ref]);
   const nextRef=useRef<()=>void>(()=>{});
   const armWatchdog=useCallback(()=>{clearWatchdog();watchdog.current=window.setTimeout(()=>nextRef.current(),kind==='live'?START_TIMEOUT+10000:START_TIMEOUT);},[kind]);
-  const go=useCallback((i:number)=>{const s=list[i];if(!s)return;idxRef.current=i;setIdx(i);setFailed(false);setMenu(false);if(!playable(s.url)){clearWatchdog();setViewBoth('embed');return;}if(viewRef.current==='player'&&playerAlive.current){postToPlayer(ref.current,{netfly:'load',src:s.url,title,sub:sub||s.label||'',kind:playerKind,t:lastT.current});postToPlayer(ref.current,{netfly:'sources',current:i,list:describe(list)});postToPlayer(ref.current,{netfly:'audio-tracks',list:externalAudioFor(list,i)});}else{playerAlive.current=false;setPlayerIdx(i);setNonce(n=>n+1);setViewBoth('player');}armWatchdog();},[list,ref,title,sub,playerKind,armWatchdog,playable]);
+  const tryNative=useCallback((s:BridgeSource)=>{
+    if(!nativeMode||!s)return false;
+    if(nativeTried.current.has(s.url))return false;
+    nativeTried.current.add(s.url);
+    setNativeFailed(false);
+    setNativeBusy(true);
+    void launchNativePlayer({url:s.url,title}).then(ok=>{
+      if(ok){setNativeLaunched(true);setNativeBusy(false);clearWatchdog();}
+      else{setNativeBusy(false);setNativeFailed(true);playerAlive.current=false;setNonce(n=>n+1);setViewBoth('player');armWatchdog();}
+    });
+    return true;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[nativeMode,title]);
+  const go=useCallback((i:number)=>{const s=list[i];if(!s)return;idxRef.current=i;setIdx(i);setFailed(false);setMenu(false);if(!playable(s.url)){clearWatchdog();setViewBoth(extractPendingRef.current.has(i)?'extract':'embed');return;}if(tryNative(s)){setViewBoth('player');return;}if(viewRef.current==='player'&&playerAlive.current){postToPlayer(ref.current,{netfly:'load',src:s.url,title,sub:sub||s.label||'',kind:playerKind,t:lastT.current});postToPlayer(ref.current,{netfly:'sources',current:i,list:describe(list)});postToPlayer(ref.current,{netfly:'audio-tracks',list:externalAudioFor(list,i)});}else{playerAlive.current=false;setPlayerIdx(i);setNonce(n=>n+1);setViewBoth('player');}armWatchdog();},[list,ref,title,sub,playerKind,armWatchdog,playable,tryNative]);
   const next=useCallback(()=>{clearWatchdog();const cur=list[idxRef.current];if(cur)markDead(cur.url);const i=idxRef.current+1;i<list.length?go(i):setFailed(true);},[go,list]);
   useEffect(()=>{nextRef.current=next;},[next]);
-  useEffect(()=>{clearWatchdog();idxRef.current=0;setIdx(0);setFailed(false);playerAlive.current=false;const first=list[0];if(first&&!playable(first.url))setViewBoth('embed');else{setPlayerIdx(0);setViewBoth('player');if(first)armWatchdog();}return clearWatchdog;
+  useEffect(()=>{clearWatchdog();idxRef.current=0;setIdx(0);setFailed(false);playerAlive.current=false;const first=list[0];if(first&&!playable(first.url))setViewBoth(extractTried.current.has(0)&&!extractPendingRef.current.has(0)?'embed':'extract');else if(first&&tryNative(first))setViewBoth('player');else{setPlayerIdx(0);setViewBoth('player');if(first)armWatchdog();}return clearWatchdog;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[list]);
   useEffect(()=>{const onMsg=(e:MessageEvent)=>{if(!isPlayerMessage(e))return;const m=e.data as unknown as Record<string,unknown>&{netfly:string};onMessage?.(m);switch(m.netfly){case'mounted':case'ui-ready':playerAlive.current=true;pushSources();probeThenPush();break;case'ready':case'playing':playerAlive.current=true;clearWatchdog();keepTime(m.t);{const cur=list[idxRef.current];if(cur)markAlive(cur.url);}if(m.netfly==='ready')pushSources();break;case'source-resolution':{const cur=list[idxRef.current];const h=Number(m.height);if(cur&&h>0){recordMeasuredHeight(cur.url,h);markAlive(cur.url);pushSources();}break;}case'pick':{const i=Number(m.i);if(Number.isFinite(i)&&i>=0&&i<list.length)go(i);break;}case'skip-need':answerSkip(Number(m.d)||0);break;case'subtitle-need':answerSubtitles();break;case'audio-need':answerAudio();break;case'next-episode':onNextEpisode?.();break;case'watchparty':onWatchParty?.();break;case'progress':keepTime(m.t);onProgress?.(Number(m.t)||0,(m.d as number|null)??null);break;case'seeked':case'pause':keepTime(m.t);break;case'ended':onEnded?.();break;case'error':keepTime(m.t);if(viewRef.current==='player')next();break;case'close':onClose();break;}};window.addEventListener('message',onMsg);return()=>window.removeEventListener('message',onMsg);
@@ -155,8 +216,11 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   useEffect(()=>{if(inline)return;const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!document.fullscreenElement){if(menu)setMenu(false);else onClose();}};window.addEventListener('keydown',onKey);const prev=document.body.style.overflow;document.body.style.overflow='hidden';return()=>{window.removeEventListener('keydown',onKey);document.body.style.overflow=prev;};},[inline,onClose,menu]);
   const cur=list[idx],windowed=!inline&&!cinema,hosterMode=view==='embed'&&!!cur&&!failed;
   useEffect(()=>{if(!hosterMode)setMenu(false);},[hosterMode]);
-  const retry=()=>{clearWatchdog();idxRef.current=0;setIdx(0);setFailed(false);playerAlive.current=false;const first=list[0];if(first&&!playable(first.url))setViewBoth('embed');else{setPlayerIdx(0);setNonce(n=>n+1);setViewBoth('player');armWatchdog();}};
-  const frame=<>{view==='player'&&frameSrc&&!failed&&<iframe key={`${frameSrc}#${nonce}`} ref={ref} src={frameSrc} title={title} className="pb-frame" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="origin"/>}{hosterMode&&<iframe key={`embed#${idx}`} src={cur.url} title={`${title} · ${cur.label||'lecteur'}`} className="pb-frame" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="no-referrer"/>}{(failed||!cur)&&<div className="pb-fail"><div className="pb-fail-card glass"><CalendarClock className="pb-fail-ico" strokeWidth={1.6}/><h3>{cur?'Aucune source ne répond':'Bientôt disponible sur Netfly'}</h3><p>{cur?`Les ${list.length} sources de ce titre ne répondent pas pour l'instant. Réessaie dans un moment.`:'Ce titre n’a pas encore de source sur Netfly.'}</p><div className="pb-fail-actions">{cur&&<button className="glass-button glass-gold" onClick={retry}>Réessayer</button>}<button className="glass-button" onClick={onClose}>Fermer</button></div></div></div>}</>;
+  const retry=()=>{clearWatchdog();idxRef.current=0;setIdx(0);setFailed(false);playerAlive.current=false;extractTried.current.clear();extractPendingRef.current.clear();setExtractPending(new Set());setNativeLaunched(false);setNativeFailed(false);const first=list[0];if(first&&!playable(first.url))setViewBoth('extract');else if(first&&tryNative(first))setViewBoth('player');else{setPlayerIdx(0);setNonce(n=>n+1);setViewBoth('player');armWatchdog();}};
+  // QA 2026-12 (crashs APK) : en mode natif Android, l'iframe web est masquée
+  // tant qu'ExoPlayer est tenté/actif ; elle ne revient qu'en repli (échec).
+  const iframeVisible=!failed&&(!nativeMode||nativeFailed);
+  const frame=<>{view==='player'&&frameSrc&&iframeVisible&&<iframe key={`${frameSrc}#${nonce}`} ref={ref} src={frameSrc} title={title} className="pb-frame" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="origin"/>}{view==='player'&&nativeMode&&nativeBusy&&!nativeLaunched&&!failed&&<div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><p>Lancement du lecteur natif…</p></div>}{view==='player'&&nativeLaunched&&<div className="pb-extract"><PlayCircle className="pb-fail-ico" strokeWidth={1.6}/><h3>Lecture dans le lecteur natif</h3><p>Le flux direct « {title} » est lu par ExoPlayer, hors de la WebView. Ferme le lecteur natif ou cette fenêtre pour revenir.</p><div className="pb-fail-actions"><button className="glass-button" onClick={onClose}>Fermer</button></div></div>}{view==='extract'&&!failed&&<div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Extraction du flux direct…</h3><p>Les extracteurs transforment le lien hébergeur en flux .m3u8/.mp4 — aucune iframe hébergeur ne sera chargée si l'extraction réussit.</p></div>}{hosterMode&&<iframe key={`embed#${idx}`} src={cur.url} title={`${title} · ${cur.label||'lecteur'}`} className="pb-frame" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="no-referrer"/>}{(failed||!cur)&&<div className="pb-fail"><div className="pb-fail-card glass"><CalendarClock className="pb-fail-ico" strokeWidth={1.6}/><h3>{cur?'Aucune source ne répond':'Bientôt disponible sur Netfly'}</h3><p>{cur?`Les ${list.length} sources de ce titre ne répondent pas pour l'instant. Réessaie dans un moment.`:'Ce titre n’a pas encore de source sur Netfly.'}</p><div className="pb-fail-actions">{cur&&<button className="glass-button glass-gold" onClick={retry}>Réessayer</button>}<button className="glass-button" onClick={onClose}>Fermer</button></div></div></div>}</>;
   const menuOpen=menu&&hosterMode&&list.length>1;
   const resLabel=(s:BridgeSource)=>{const h=heightOf(s);return h?`${h}p · `:'';};
   const sourceMenu=menuOpen&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setMenu(false);}}/><div className="pb-srcmenu glass" role="menu" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Sources <small>{list.length}</small></h4>{list.map((s,i)=><button key={`${s.url}-${i}`} type="button" role="menuitem" className={i===idx?'on':''} onMouseDown={e=>e.preventDefault()} onClick={()=>go(i)}><span>{s.label||`Source ${i+1}`}<small>{resLabel(s)}{playable(s.url)?'Flux direct':`Lecteur ${hosterName(s.url)}`}</small></span>{i===idx&&<Check className="h-4 w-4" strokeWidth={2.2}/>}</button>)}</div></>;

@@ -26,6 +26,7 @@ import {
   type TitleDetails,
 } from '@/lib/catalog';
 import { readActive } from '@/lib/profiles';
+import { isAgeRestricted } from '@/lib/kids-filter';
 import {
   getLiveChannels,
   getContinueWatching,
@@ -81,6 +82,10 @@ export default function Index() {
   const clearTimer = useRef<number | null>(null);
 
   const isKid = !!readActive()?.is_kid;
+  // QA 2026-12 : les chaînes TV live ne sont pas filtrables par âge — elles
+  // sont masquées pour TOUT profil restreint (« 16 ans » compris), pas
+  // seulement le mode Enfant.
+  const restricted = isAgeRestricted();
   // Identifiant du profil actif : refetch des rangées à CHAQUE changement de
   // profil (avant, un passage adulte -> adulte ne rechargeait rien).
   const [activeId, setActiveId] = useState<string | null>(() => readActive()?.id ?? null);
@@ -109,8 +114,8 @@ export default function Index() {
       setCatalogError(topMovies.length === 0 && topSeries.length === 0);
 
       if (liveRes.status === 'fulfilled') {
-        // Un profil Enfant ne voit pas les chaînes TV live (non filtrables par âge).
-        setChannels(isKid ? [] : liveRes.value.all_channels.slice(0, 12));
+        // Un profil restreint ne voit pas les chaînes TV live (non filtrables par âge).
+        setChannels(restricted ? [] : liveRes.value.all_channels.slice(0, 12));
       }
 
       setContinueWatching(getContinueWatching());
@@ -165,7 +170,7 @@ export default function Index() {
       cancelled = true;
       if (clearTimer.current) window.clearTimeout(clearTimer.current);
     };
-  }, [isKid, activeId]);
+  }, [isKid, restricted, activeId]);
 
   /**
    * Reprise depuis « Continuer à regarder ».

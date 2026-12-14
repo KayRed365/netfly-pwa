@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type SyntheticEvent } from 'react';
 import { Plus, Lock, Baby, Pencil, Trash2, ArrowLeft, Loader2, ImageIcon } from 'lucide-react';
 import { useAccount } from '@/hooks/use-account';
 import { useProfile, setActiveProfile, refreshLocks } from '@/hooks/use-profile';
-import { listProfiles, saveProfile, deleteProfile, unlockProfile, profileError, type Profile, type AgeRating } from '@/lib/profiles';
+import { listProfiles, saveProfile, deleteProfile, unlockProfile, profileError, readActive, type Profile, type AgeRating } from '@/lib/profiles';
 import { avatarUrlOf, NEUTRAL_PFP } from '@/lib/pfp-catalog';
 import type { AccountAvatar } from '@/lib/account';
 import PinPad from './pin-pad';
@@ -48,7 +48,15 @@ export default function ProfileGate() {
     setBusy(true); setErr('');
     const r = await saveProfile({ id: prof?.id ?? null, name: d.name.trim(), isKid: d.isKid, maxAge: d.isKid ? (Math.min(d.maxAge, 12) as AgeRating) : d.maxAge, pin: d.pin || undefined, clearPin: d.clearPin, ...(d.avatar ? { avatar: d.avatar } : {}) }, parentPin);
     setBusy(false);
-    if (r.ok) { await reload(); setView({ k: 'pick' }); }
+    if (r.ok) {
+      // QA 2026-12 : si le profil modifié EST le profil actif, on répercute
+      // immédiatement la nouvelle photo/réglages dans le state partagé —
+      // sinon la navbar gardait l'ancien avatar jusqu'au rechargement.
+      if (prof && prof.id === readActive()?.id) {
+        setActiveProfile(r.data);
+      }
+      await reload(); setView({ k: 'pick' });
+    }
     else if (r.error === 'pin_parent_invalide' && !parentPin) setView({ k: 'parentPin', then: 'save', profile: prof, draft: d });
     else setErr(profileError(r.error));
   };

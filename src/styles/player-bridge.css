@@ -110,3 +110,19 @@
 .ap-check input{width:16px;height:16px;accent-color:#d2ae6d}
 .ap-foot{margin-top:8px;font-size:11px;color:rgba(255,255,255,.35)}
 .ap-close{position:absolute;top:12px;right:12px}
+
+/* QA 2026-12 : écran « Extraction du flux direct » — remplace l'iframe hébergeur
+   pendant la résolution BFF (règle d'or : extracteurs d'abord, iframe en dernier). */
+.pb-extract{position:absolute;inset:0;z-index:4;display:grid;place-items:center;align-content:center;gap:10px;text-align:center;color:#fff;padding:24px;
+  background:radial-gradient(ellipse at center,rgba(210,174,109,.10),rgba(7,7,7,.94) 72%)}
+.pb-extract h3{font-weight:700;font-size:17px}
+.pb-extract p{max-width:46ch;font-size:13px;color:#9a9a9a;line-height:1.5}
+.pb-extract .pb-fail-ico{width:30px;height:30px;margin:0 auto 4px;color:#f0d28f}
+
+/* QA 2026-12 (clics fantômes sous-titres) : en mode cinéma la barre fenêtre
+   chevauche la top-bar du lecteur distant (Qualité / Sous-titres / Fermer du
+   Player). Le conteneur devient pointer-transparent : seuls SES boutons
+   captent le pointeur, les taps visés aux contrôles du lecteur passent
+   désormais dans l'iframe. */
+.pb-cinema .pb-winbar{pointer-events:none}
+.pb-cinema .pb-winbar .glass-button{pointer-events:auto}

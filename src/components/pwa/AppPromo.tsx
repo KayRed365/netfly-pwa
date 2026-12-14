@@ -16,8 +16,12 @@ import '@/styles/player-bridge.css';
  * automatique de l'app installée (c'est ce qui la faisait disparaître).
  */
 const KEY = 'nf_app_promo_off';
-const APK_URL = (import.meta.env.VITE_APK_URL as string | undefined) || '';
-const EXE_URL = (import.meta.env.VITE_EXE_URL as string | undefined) || '';
+const APK_URL = (import.meta.env.VITE_APK_URL as string | undefined) ||
+  // QA 2026-12 : liens réels — plus de « bientôt ». Alias stable R2 pour
+  // l'APK Android/TV, release GitHub publique pour Windows.
+  'https://pub-4f3b6cf109a84c4792dc21f663beede4.r2.dev/android/netfly-latest-arm64.apk';
+const EXE_URL = (import.meta.env.VITE_EXE_URL as string | undefined) ||
+  'https://github.com/KayRed365/netfly-native/releases/download/native-latest/Netfly-latest-x64-setup.exe';
 
 const PERKS = [
   { icon: Sparkles, title: "Jusqu'à la 4K", text: 'Une image nette et lumineuse, en Full HD comme en Ultra HD.' },

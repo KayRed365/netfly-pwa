@@ -3,7 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import { LogIn, LogOut, ImageIcon, Loader2, Users, Settings } from 'lucide-react';
 import { useAccount } from '@/hooks/use-account';
 import { setActiveProfile, useProfile } from '@/hooks/use-profile';
+import { saveProfile, profileError } from '@/lib/profiles';
 import { avatarUrlOf, NEUTRAL_PFP } from '@/lib/pfp-catalog';
+import type { AccountAvatar } from '@/lib/account';
 import AuthDialog from './auth-dialog';
 import PfpPicker from './pfp-picker';
 import '@/styles/account.css';
@@ -18,23 +20,35 @@ function avatarFallback(e: SyntheticEvent<HTMLImageElement>) {
 }
 
 /**
- * Un avatar « vide » ({} après la création d'un compte ou d'un profil) ne doit
- * JAMAIS masquer l'autre source : sinon, après « Changer la photo du compte »,
- * la navbar continuait d'afficher l'avatar (vide) du profil actif et la photo
- * semblait ne pas changer (ticket QA « la photo ne change pas instantanément »).
+ * QA 2026-12 (fuite de photo) : quand un profil est actif, son avatar est LA
+ * SEULE source affichée — jamais l'avatar du COMPTE. Avant, un profil Enfant
+ * sans photo héritait de l'avatar du compte (la photo du profil principal) :
+ * « Qui regarde ? » montrait l'Enfant sans photo, puis à l'intérieur la photo
+ * de Papa apparaissait. Chaque profil reste donc visuellement lui-même, et
+ * l'avatar du compte ne sert qu'en l'absence de profil actif.
  */
+export function shownAvatarOf(
+  active: { avatar?: { id?: string; url?: string } | null } | null | undefined,
+  userAvatar?: { id?: string; url?: string } | null,
+): { id?: string; url?: string } | undefined {
+  if (active) return hasRealAvatar(active.avatar) ? (active.avatar as AccountAvatar) : undefined;
+  return hasRealAvatar(userAvatar) ? (userAvatar as AccountAvatar) : undefined;
+}
+
+/** Un avatar « vide » ({} après la création d'un compte) ne masque rien. */
 export function hasRealAvatar(a?: { id?: string; url?: string } | null): boolean {
   return !!(a && (a.id || a.url));
 }
 
 /** Bouton compte de la navbar : connexion, avatar, profil, PFP, paramètres. */
 export default function AccountMenu() {
-  const { user, loading, isGuest, logout } = useAccount();
+  const { user, loading, isGuest, logout, updateAvatar: updateAccountAvatar } = useAccount();
   const { active } = useProfile();
   const navigate = useNavigate();
   const [authOpen, setAuthOpen] = useState(false);
   const [pfpOpen, setPfpOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [savingPfp, setSavingPfp] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -61,8 +75,32 @@ export default function AccountMenu() {
     return <span className="glass-icon !h-10 !w-10" aria-hidden="true"><Loader2 className="h-4 w-4 animate-spin opacity-60" /></span>;
   }
 
-  const shownAvatar = hasRealAvatar(active?.avatar) ? active?.avatar : hasRealAvatar(user?.avatar) ? user?.avatar : undefined;
+  const shownAvatar = shownAvatarOf(active, user?.avatar);
   const shownName = active?.name || user?.username || 'netfly';
+
+  /**
+   * QA 2026-12 (photo principale jamais rafraîchie) : « Changer la photo »
+   * agit sur le PROFIL ACTIF quand il existe — persisté côté Supabase via
+   * profile_upsert ET répercuté immédiatement dans le state partagé
+   * (setActiveProfile, même id : aucun rechargement) — la navbar et le menu
+   * reflètent la nouvelle photo instantanément. Sans profil actif (guest
+   * authentifié en écran « Qui regarde ? »), on retombe sur l'avatar du compte.
+   */
+  const changeProfilePhoto = async (avatar: AccountAvatar): Promise<boolean> => {
+    if (!active) return user ? (await updateAccountAvatar(avatar)) : false;
+    setSavingPfp(true);
+    const r = await saveProfile({ id: active.id, name: active.name, avatar, isKid: active.is_kid, maxAge: active.max_age });
+    setSavingPfp(false);
+    if (!r.ok) {
+      console.warn('[account] changement de photo refusé :', profileError(r.error));
+      return false;
+    }
+    const fresh = r.data;
+    setActiveProfile({ ...active, avatar: fresh.avatar, settings: fresh.settings ?? active.settings });
+    return true;
+  };
+
+  const photoLabel = active ? 'Changer la photo du profil' : 'Changer la photo du compte';
 
   return (
     <>
@@ -89,7 +127,7 @@ export default function AccountMenu() {
                 <Users className="h-4 w-4" strokeWidth={1.75} /> Changer de profil
               </button>
               <button type="button" role="menuitem" className="acc-menu-item" onClick={() => { setMenuOpen(false); setPfpOpen(true); }}>
-                <ImageIcon className="h-4 w-4" strokeWidth={1.75} /> Changer la photo du compte
+                <ImageIcon className="h-4 w-4" strokeWidth={1.75} /> {photoLabel}{savingPfp && <Loader2 className="h-3.5 w-3.5 animate-spin text-white/60" />}
               </button>
               <button type="button" role="menuitem" className="acc-menu-item" onClick={() => { setMenuOpen(false); navigate('/settings'); }}>
                 <Settings className="h-4 w-4" strokeWidth={1.75} /> Paramètres
@@ -107,7 +145,17 @@ export default function AccountMenu() {
         </div>
       )}
       <AuthDialog open={authOpen} onOpenChange={setAuthOpen} />
-      {!isGuest && <PfpPicker open={pfpOpen} onOpenChange={setPfpOpen} />}
+      {!isGuest && (
+        <PfpPicker
+          open={pfpOpen}
+          onOpenChange={setPfpOpen}
+          currentId={active ? (active.avatar?.id ?? (active.avatar?.url?.startsWith('data:') ? 'custom' : undefined)) : user?.avatar?.id}
+          onPick={async (avatar) => {
+            const ok = await changeProfilePhoto(avatar);
+            if (!ok) throw new Error('save-failed');
+          }}
+        />
+      )}
     </>
   );
 }

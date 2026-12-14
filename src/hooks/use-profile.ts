@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { readActive, writeActive, listProfiles, listTitleLocks, type Profile } from '@/lib/profiles';
 import { hydrateContinueWatching } from '@/lib/profile-storage';
+import { hydrateTasteFromProfile } from '@/lib/taste';
 import { clearApiCache } from '@/lib/api';
 import { clearCatalogCache } from '@/lib/catalog';
 import { useAccount } from '@/hooks/use-account';
@@ -89,6 +90,9 @@ export function setActiveProfile(p: Profile | null) {
   }
 
   if (p) {
+    // Les goûts « Pour toi » du profil (éventuellement appris sur un autre
+    // appareil, via settings.taste) sont chargés AVANT tout rendu de rangée.
+    hydrateTasteFromProfile();
     void hydrateContinueWatching();
     void reconcileNativeExtensions();
   }
@@ -130,6 +134,7 @@ export function useProfile() {
         if (!fresh) setActiveProfile(null);
         else if (JSON.stringify(fresh) !== JSON.stringify(cur)) setActiveProfile(fresh);
         else {
+          hydrateTasteFromProfile();
           void hydrateContinueWatching();
           void reconcileNativeExtensions();
         }
