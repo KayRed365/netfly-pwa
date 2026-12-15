@@ -111,18 +111,9 @@ test('Vikings S1E1 : cliquer sur un sous-titre l\'active réellement', async ({ 
   }
   await item.click({ timeout: 10_000 });
 
-  // 6. Attendre 3 s (chargement + parse du VTT), puis vérifier DANS la <video>
+  // 6. Attendre l'activation réelle (chargement + parse du VTT — l'amont
+  //    OpenSubtitles peut prendre > 3 s en CI), puis vérifier DANS la <video>
   //    du lecteur : la piste choisie est active avec des cues réels.
-  await page.waitForTimeout(3_000);
-  const state = await pf.locator('#v').evaluate((v) => {
-    const tracks = Array.from((v as HTMLVideoElement).textTracks).map((t) => ({
-      mode: t.mode,
-      cues: t.cues ? t.cues.length : 0,
-      label: t.label,
-      lang: t.language,
-    }));
-    return { tracks, hasOverlay: !!document.querySelector('#st .nf-subs') };
-  });
   const off = await pf.evaluate(() => {
     const s = (window as unknown as { NetflySubStyle?: { get?: () => { offset: number } } }).NetflySubStyle;
     const v = s && s.get ? Number(s.get().offset) : NaN;
@@ -131,15 +122,29 @@ test('Vikings S1E1 : cliquer sur un sous-titre l\'active réellement', async ({ 
   if (off !== 0) {
     // Rendu overlay (offset actif) : la piste choisie est chargée (cues) et
     // le calque .nf-subs la rend avec la fenêtre décalée.
-    expect(
-      state.hasOverlay && state.tracks.some((t) => t.cues > 0 && t.mode !== 'disabled'),
-      `BUG 2 (offset ${off} s) : rendu overlay attendu (piste chargée + calque) — état réel : ${JSON.stringify(state)}`,
-    ).toBe(true);
+    await expect
+      .poll(
+        async () =>
+          pf.locator('#v').evaluate((v) => {
+            const tracks = Array.from((v as HTMLVideoElement).textTracks);
+            return (
+              !!document.querySelector('#st .nf-subs') &&
+              tracks.some((t) => t.cues && t.cues.length > 0 && t.mode !== 'disabled')
+            );
+          }).catch(() => false),
+        { timeout: 20_000, message: 'rendu overlay attendu (piste chargée + calque)' },
+      )
+      .toBe(true);
   } else {
-    expect(
-      state.tracks.some((t) => t.mode === 'showing' && t.cues > 0),
-      `BUG 2 : aucune piste active avec des cues — état réel : ${JSON.stringify(state.tracks)}`,
-    ).toBe(true);
+    await expect
+      .poll(
+        async () =>
+          pf.locator('#v').evaluate((v) =>
+            Array.from((v as HTMLVideoElement).textTracks).some((t) => t.mode === 'showing' && t.cues && t.cues.length > 0),
+          ).catch(() => false),
+        { timeout: 20_000, message: 'aucune piste active avec des cues' },
+      )
+      .toBe(true);
   }
 
   // 7. « Désactivés » désactive proprement (régression du menu).

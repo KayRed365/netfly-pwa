@@ -101,6 +101,11 @@ test('BUG 5 : le compteur « Continuer à regarder » est identique à celui de 
   const textA = await openFicheAndReadCounter(page, titleId);
   const a = parseCounter(textA);
   test.skip(!a || a.total === 0, `compteur fiche illisible ou vide : « ${textA} »`);
+  // Acceptance mission : la comparaison porte sur les FLUX DIRECTS. Si le
+  // VRAI amont n'offre que des iframes à cet instant (0 directe), aucune
+  // progression n'est enregistrée par le lecteur (une iframe hébergeur ne
+  // remonte pas de progress) — la reprise ne peut pas exister : skip justifié.
+  test.skip(a!.direct === 0, `aucun flux direct jouable aujourd'hui sur S1E1 (« ${textA} ») : la reprise ne peut pas être enregistrée par le vrai flux de lecture`);
   log('compteur FICHE DÉTAIL (A) :', textA);
 
   // Lecture réelle déjà effectuée (≥ ~8 s pendant la stabilisation du

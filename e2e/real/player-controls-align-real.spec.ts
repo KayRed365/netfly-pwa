@@ -35,19 +35,36 @@ async function wakeControls(page: Page) {
 
 async function measureQuality(page: Page): Promise<{ bq: Box; bc: Box; frame: Box; hostBar: Box | null } | null> {
   await wakeControls(page);
-  const frameEl = page.locator('iframe.pb-frame').first();
-  const frame = await frameEl.boundingBox();
-  if (!frame) return null;
-  const playerFrame = page.frames().find((f) => /netfly-player/i.test(f.url()));
-  if (!playerFrame) return null;
-  const bq = await playerFrame.locator('#bQ').boundingBox().catch(() => null);
-  // #bC (Fermer) est le DERNIER bouton de la top-bar : c'est lui qui doit être
-  // collé au bord droit (BUG 7 — avant correctif, le padding 214px le rejetait
-  // au milieu). #bQ sert de point de repère pour les captures.
-  const bc = await playerFrame.locator('#bC').boundingBox().catch(() => null);
-  if (!bq || !bc) return null;
-  const hostBar = await page.locator('.pb-winbar').first().boundingBox().catch(() => null);
-  return { bq, bc, frame, hostBar };
+  // Mesure patiente : le lecteur distant peut tarder à exposer ses boutons
+  // (montage de l'iframe, chargement du Player). Toutes les 1 s pendant 20 s,
+  // avec diagnostic précis si la mesure reste impossible.
+  let why = '';
+  for (let i = 0; i < 20; i++) {
+    const frameEl = page.locator('iframe.pb-frame').first();
+    const frame = await frameEl.boundingBox().catch(() => null);
+    if (!frame) {
+      why = 'iframe.pb-frame absente ou non affichée (carte d\'échec ?)';
+      await page.waitForTimeout(1000);
+      continue;
+    }
+    const playerFrame = page.frames().find((f) => /netfly-player/i.test(f.url()));
+    if (!playerFrame) {
+      why = 'frame netfly-player introuvable dans page.frames()';
+      await page.waitForTimeout(1000);
+      continue;
+    }
+    const bq = await playerFrame.locator('#bQ').boundingBox().catch(() => null);
+    const bc = await playerFrame.locator('#bC').boundingBox().catch(() => null);
+    if (!bq || !bc) {
+      why = `boutons top-bar non mesurables (bQ=${!!bq}, bC=${!!bc})`;
+      await page.waitForTimeout(1000);
+      continue;
+    }
+    const hostBar = await page.locator('.pb-winbar').first().boundingBox().catch(() => null);
+    return { bq, bc, frame, hostBar };
+  }
+  log(`mesure impossible : ${why}`);
+  return null;
 }
 
 function overlap(a: Box, b: Box): boolean {

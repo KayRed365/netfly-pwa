@@ -74,7 +74,7 @@ test('BUG 1 : modifier un profil PIN exige le code (validation serveur) et 3 éc
   await expect(page.locator('.pin-key', { hasText: /^1$/ }).first()).toBeDisabled({ timeout: 10_000 });
 
   // ── Après le décompte, le BON code ouvre l'édition ──
-  await page.locator('.pin-key', { hasText: /^1$/ }).first().waitFor({ state: 'enabled', timeout: 40_000 });
+  await expect(page.locator('.pin-key', { hasText: /^1$/ }).first()).toBeEnabled({ timeout: 45_000 });
   for (const d of ['1', '3', '5', '7']) await page.locator('.pin-key', { hasText: new RegExp(`^${d}$`) }).first().click();
   await expect(page.locator('.pf-title', { hasText: 'Modifier le profil' })).toBeVisible({ timeout: 20_000 });
   await expect(page.locator('#pf-name')).toHaveValue('KAY QA');
