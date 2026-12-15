@@ -109,10 +109,14 @@ test('Black Clover S1E1 : au moins 4 sources en flux direct + ANSEMBED sans doub
   expect(direct + external, 'directes + externes = total').toBe(total);
 
   // 6. Règle mission ANSEMBED : jamais les deux panneaux pour le même média.
-  //    Les deux médias Ansembed de S1E1 ont chacun un flux direct extrait :
-  //    « Ansembed · Lecteur externe » ne doit plus exister au menu.
-  const ansembedDirect = labels.filter((l) => /ansembed\s*·\s*flux direct/i.test(l));
-  const ansembedExternal = labels.filter((l) => /ansembed\s*·\s*lecteur externe/i.test(l));
+  //    Les médias Ansembed de S1E1 ont chacun un flux direct (hls pré-résolu
+  //    du Player et/ou extraction) : « Ansembed · Lecteur externe » ne doit
+  //    plus exister au menu. Phase 9.3 : le libellé porte désormais la
+  //    langue/qualité entre l'hôte et le badge (« Ansembed · VOSTFR · 1080p ·
+  //    Flux direct ») — on matche donc (hébergeur) ET (badge) séparément,
+  //    pas l'adjacence exacte d'avant 9.3.
+  const ansembedDirect = labels.filter((l) => /ansembed/i.test(l) && /flux direct/i.test(l));
+  const ansembedExternal = labels.filter((l) => /ansembed/i.test(l) && /lecteur externe/i.test(l));
   if (ansembedDirect.length >= 2) {
     expect(
       ansembedExternal,

@@ -115,7 +115,12 @@ test('Vikings S1E1 : au moins 6 sources sur 10 en flux direct via les 40+ extrac
   let captured = false;
   await page.route('**/sw.js', (route) => route.abort());
   await page.route(/\/api\/v2\/title\/[^/]+\/(episode\/\d+\/\d+\/)?sources/, async (route) => {
-    const resp = await route.fetch();
+    let resp;
+    try {
+      resp = await route.fetch();
+    } catch {
+      return; // le test est déjà terminé — plus rien à capturer
+    }
     try {
       const j: any = await resp.json();
       const list: any[] = Array.isArray(j?.sources) ? j.sources : [];
@@ -137,7 +142,12 @@ test('Vikings S1E1 : au moins 6 sources sur 10 en flux direct via les 40+ extrac
   await page.route(/\/extract\?/, async (route) => {
     const reqUrl = new URL(route.request().url());
     const target = reqUrl.searchParams.get('url') || '';
-    const resp = await route.fetch();
+    let resp;
+    try {
+      resp = await route.fetch();
+    } catch {
+      return; // le test est déjà terminé — plus rien à auditer, on n'interrompt pas le run
+    }
     try {
       const j: any = await resp.json();
       const hoster = (() => {

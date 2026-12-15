@@ -83,7 +83,12 @@ test('Gravity Falls S1E1 : au moins 4 sources en flux direct (cible mission >= 4
   await page.route('**/sw.js', (route) => route.abort());
   await page.route(/\/extract\?/, async (route) => {
     const target = new URL(route.request().url()).searchParams.get('url') || '';
-    const resp = await route.fetch();
+    let resp;
+    try {
+      resp = await route.fetch();
+    } catch {
+      return; // le test est déjà terminé — plus rien à auditer, on n'interrompt pas le run
+    }
     try {
       const j: any = await resp.json();
       let hoster = '?';

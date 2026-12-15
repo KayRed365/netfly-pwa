@@ -74,7 +74,12 @@ test('Vikings S1E1 : le menu Sources affiche TOUTES les sources, pas seulement c
   let rawCount = 0;
   let rawEmbeds = 0;
   await page.route('**/api/catalog/sources**', async (route) => {
-    const resp = await route.fetch();
+    let resp;
+    try {
+      resp = await route.fetch();
+    } catch {
+      return; // le test est déjà terminé — plus rien à capturer
+    }
     try {
       const j: any = await resp.json();
       const list: any[] = Array.isArray(j?.sources) ? j.sources : [];

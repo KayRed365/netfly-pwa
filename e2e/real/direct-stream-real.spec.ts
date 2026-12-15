@@ -27,7 +27,12 @@ interface Captured {
 async function capturePlayerSources(page: Page): Promise<Captured> {
   const cap: Captured = { raw: [] };
   await page.route('**/api/catalog/sources**', async (route) => {
-    const resp = await route.fetch();
+    let resp;
+    try {
+      resp = await route.fetch();
+    } catch {
+      return; // le test est déjà terminé — plus rien à capturer
+    }
     try {
       const j: any = await resp.json();
       if (Array.isArray(j?.sources)) cap.raw = j.sources;

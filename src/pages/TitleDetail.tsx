@@ -20,7 +20,7 @@ import { isFavorite, toggleFavorite } from '@/lib/api';
 import { recordTaste } from '@/lib/taste';
 import { getTitleExtra, type TitleExtra } from '@/lib/catalog-extra';
 import { getEpisodeSources, getSeasonAvailable } from '@/lib/catalog-episodes';
-import { extractedSources, type ExtractedSource } from '@/lib/extractors';
+import { dedupeProviderPanels, extractedSources, type ExtractedSource } from '@/lib/extractors';
 import { extractEmbed } from '@/lib/native-sources';
 import {
   getSeason,
@@ -115,6 +115,26 @@ function extractedToOptions(list: ExtractedSource[]): PlayOption[] {
 function mergeOptions(direct: PlayOption[], hosted: PlayOption[]): PlayOption[] {
   const seen = new Set<string>();
   return [...direct, ...hosted].filter((o) => (seen.has(o.url) ? false : (seen.add(o.url), true)));
+}
+
+/**
+ * Phase 5.3 appliquée aux chemins lecture : un seul panneau par
+ * (hébergeur, média). Quand un flux direct du MÊME média existe (hls
+ * pré-résolu du Player ou extraction réussie), l'iframe hébergeur du
+ * même média disparaît — jamais les deux panneaux. Une iframe sans
+ * flux extrait reste affichée (BUG 1 : aucune source perdue).
+ */
+function dedupePanels(options: PlayOption[]): PlayOption[] {
+  const external = (o: PlayOption) => /lecteur externe/i.test(o.player || '');
+  const conv: ExtractedSource[] = options.map((o) => ({
+    url: o.url,
+    hoster: (o.player || 'Source').split('·')[0].trim() || 'Source',
+    lang: o.version,
+    type: external(o) ? 'embed' : 'hls',
+    direct: !external(o),
+  }));
+  const kept = new Set(dedupeProviderPanels(conv).map((s) => s.url));
+  return options.filter((o) => kept.has(o.url));
 }
 
 /**
@@ -357,7 +377,7 @@ export default function TitleDetail() {
     setMoviePending(true);
     try {
       const hosted = await resolveOptions(playableSources);
-      const options = await withExtractedDirect(mergeOptions(extractedToOptions(extracted), hosted));
+      const options = dedupePanels(await withExtractedDirect(mergeOptions(extractedToOptions(extracted), hosted)));
       if (options.length === 0) {
         setPlayError('Les sources de ce titre ne répondent pas pour l’instant. Réessaie dans un moment.');
         return;
@@ -398,7 +418,7 @@ export default function TitleDetail() {
         }),
       ]);
       const hosted = await resolveOptions(fsList);
-      const options = await withExtractedDirect(mergeOptions(extractedToOptions(direct), hosted));
+      const options = dedupePanels(await withExtractedDirect(mergeOptions(extractedToOptions(direct), hosted)));
       if (options.length === 0) {
         setPlayableEpisodes((current) => current.filter((n) => n !== episode));
         setPlayError(`L’épisode ${episode} n’a pas encore de source qui répond. Il repasse en « Bientôt sur Netfly ».`);
