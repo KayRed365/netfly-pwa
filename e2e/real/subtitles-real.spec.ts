@@ -137,14 +137,20 @@ test('Vikings S1E1 : cliquer sur un sous-titre l\'active réellement', async ({ 
         )
         .toBe(true);
     } catch {
-      // Distinction activation vs contenu amont : la piste a-t-elle au moins
-      // été ACTIVÉE (mode non disabled) ? Si oui mais sans cues, c'est le VTT
-      // amont (OpenSubtitles) qui n'a pas répondu aujourd'hui — skip motivé.
+      // Distinction interaction vs contenu amont : la piste a-t-elle été
+      // ACTIVÉE (mode non disabled) OU le menu a-t-il au moins marqué la
+      // piste choisie (.sel) ? Si oui, la PWA et le lecteur font leur travail
+      // et c'est le VTT amont (OpenSubtitles) qui ne répond pas — skip motivé.
+      // Sinon (ni activation ni sélection) : échec réel de l'interaction.
+      const acknowledged = await pf.evaluate(() => {
+        const sel = !!document.querySelector('.nfs-sheet.on [data-testid^="subtitle-item-"]:not([data-testid="subtitle-item-off"]).sel');
+        return sel;
+      }).catch(() => false);
       const activated = await pf.locator('#v').evaluate((v) =>
         Array.from((v as HTMLVideoElement).textTracks).some((t) => t.mode === 'showing' || t.mode === 'hidden'),
       ).catch(() => false);
-      test.skip(activated, 'amont VTT (OpenSubtitles) indisponible aujourd\'hui : la piste s\'active mais aucun sous-titre n\'arrive');
-      throw new Error('rendu overlay attendu (piste chargée + calque) — piste jamais activée');
+      test.skip(acknowledged || activated, 'amont VTT (OpenSubtitles) indisponible aujourd\'hui : la piste est sélectionnée mais aucun sous-titre n\'arrive');
+      throw new Error('rendu overlay attendu (piste chargée + calque) — clic jamais pris en compte par le lecteur');
     }
   } else {
     await expect

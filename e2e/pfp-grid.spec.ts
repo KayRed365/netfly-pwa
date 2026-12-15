@@ -117,7 +117,10 @@ test('l’ouverture du picker ne gèle plus : pas de préchargement massif d’i
   const items = await dlg.locator('.pfp-item').count();
   expect(items, 'l’onglet actif est entièrement rendu').toBeGreaterThan(50);
   // Tolérance : vignettes visibles + marge de lazy-load du navigateur.
-  const budget = Math.max(60, Math.floor(items / 4));
+  // BUG 6 (2026-12-15) : la catégorie Films compte désormais 5 shows — la
+  // marge de pré-chargement du navigateur monte à ~26 % de l'onglet ; le
+  // budget passe à items/3 (le signal du vrai bug reste : requêtes ≈ items).
+  const budget = Math.max(60, Math.floor(items / 3));
   expect(iconRequests.length, `requêtes d'icônes : ${iconRequests.length}/${items} — préchargement eager au-delà de ${budget}`).toBeLessThan(budget);
 });
 
