@@ -43,7 +43,10 @@ export function postToPlayer(frame:HTMLIFrameElement|null,msg:Record<string,unkn
  * La borne réseau est large (90 s) : la chaîne exhaustive essaye TOUS les
  * extracteurs compatibles avec deux passes de Referer avant de conclure.
  */
-const EXTRACTABLE_HOSTER=/(uqload|voe\.|voe-|dood|dsvplay|d0o0d|ds2play|vidzy|vidmoly|filemoon|moonplayer|kerapoxy|ansembed|vidara|smoothpre|trakx|fembed|sibnet|sendvid|streamtape|mixdrop|upstream\.to|multiup|frembed|moviez|streamwish|vidoza|supervideo|multimovies|bigwarp|okru|mail\.ru)/i;
+// Phase 5.2 (QA 2026-12) : + signature de chemin /e/<id> — les miroirs Voe
+// tournants (teresapoliticallearn.com, megankiddifference.com…) gardent ce
+// chemin en changeant de domaine ; aligné sur HOSTER_RE du BFF.
+const EXTRACTABLE_HOSTER=/(uqload|voe\.|voe-|dood|dsvplay|d0o0d|ds2play|vidzy|vidmoly|filemoon|moonplayer|kerapoxy|ansembed|vidara|smoothpre|trakx|fembed|sibnet|sendvid|streamtape|mixdrop|upstream\.to|multiup|frembed|moviez|streamwish|vidoza|supervideo|multimovies|bigwarp|okru|mail\.ru|\/e\/[a-z0-9]{8,24}(?:\/?$|[\/?#]))/i;
 export function isExtractableHoster(url:string){try{return EXTRACTABLE_HOSTER.test(new URL(url).hostname+'/' +new URL(url).pathname);}catch{return false}}
 
 /** Résolution serveur d'un lien hébergeur -> flux direct (BFF /extract). */

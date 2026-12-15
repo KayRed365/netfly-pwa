@@ -272,7 +272,13 @@ const RESOLVER_JVM_URL = (process.env.RESOLVER_JVM_URL || '').replace(/\/+$/, ''
 const RESOLVER_JVM_KEY = process.env.RESOLVER_JVM_KEY || '';
 // Domaines d'hébergeurs connus : étendu aux familles couvertes par le registre
 // library-jvm + Moviez/Trakx/MultiUp (la résolution garde safeUrl en garde-fou).
-const HOSTER_RE = /(uqload|voe\.|voe-|dood|dsvplay|d0o0d|ds2play|vidzy|vidmoly|filemoon|moonplayer|kerapoxy|ansembed|vidara|smoothpre|trakx|fembed|sibnet|sendvid|streamtape|mixdrop|upstream\.to|multiup|frembed|moviez|streamwish|vidoza|supervideo|multimovies|bigwarp|okru|mail\.ru)/i;
+// Phase 5.2 (QA 2026-12) : les miroirs Voe tournent leurs domaines en
+// permanence (teresapoliticallearn.com, megankiddifference.com,
+// johnbeyondnation.com…) sans lien de nom avec le registre — leur empreinte
+// stable est le CHEMIN /e/<id> (8-24 alphanumériques), qui rejoint la
+// signatureCandidates du résolveur JVM. Un domaine inconnu sur /e/<id> est
+// donc éligible à la résolution (le résolveur tranchera, repli iframe sinon).
+const HOSTER_RE = /(uqload|voe\.|voe-|dood|dsvplay|d0o0d|ds2play|vidzy|vidmoly|filemoon|moonplayer|kerapoxy|ansembed|vidara|smoothpre|trakx|fembed|sibnet|sendvid|streamtape|mixdrop|upstream\.to|multiup|frembed|moviez|streamwish|vidoza|supervideo|multimovies|bigwarp|okru|mail\.ru|\/e\/[a-z0-9]{8,24}(?:\/?$|[\/?#]))/i;
 const extractCache = new Map();       // url|referer -> { t, v }
 const extractRate = new Map();        // ip -> { n, window }
 
