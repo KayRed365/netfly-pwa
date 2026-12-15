@@ -216,6 +216,38 @@ export function probeSource(url: string, quality?: string, label?: string, refer
   return p;
 }
 
+/**
+ * BUG 4 (QA réelle 2026-12) : prévol AU CLIC d'un flux direct. Les URLs
+ * directes expirent (jetons temporaires t=…) ou sont géobloquées : la sonde
+ * en cache (posée au chargement de la liste) peut être périmée. Cette sonde
+ * FRAÎCHE re-teste l'URL maintenant — verdict 4xx/410 explicite = source
+ * muette, on bascule sans erreur sur la suivante. Une erreur réseau de la
+ * sonde n'est PAS une preuve de mort : on tente quand même la lecture.
+ */
+export async function probeFresh(url: string, referer?: string): Promise<Probe> {
+  try {
+    const qs = new URLSearchParams({ u: url });
+    const ref = referer || guessReferer(url);
+    if (ref) qs.set('r', ref);
+    const res = await fetchWithTimeout(`/probe?${qs}`, { method: 'GET' }, 6000);
+    if (!res.ok) {
+      const out = { ok: true } as Probe; // sonde injoignable : on ne bloque pas la lecture
+      probes.set(url, out);
+      return out;
+    }
+    const j = (await res.json()) as { ok?: boolean; height?: number; heights?: number[]; status?: number };
+    let out: Probe;
+    if (j.heights?.length) out = { ok: true, height: j.heights[0], heights: j.heights, real: true };
+    else if (j.height) out = { ok: true, height: j.height, heights: [j.height], real: true };
+    else if (j.ok === false && typeof j.status === 'number' && j.status >= 400) out = { ok: false };
+    else out = { ok: j.ok !== false };
+    probes.set(url, out);
+    return out;
+  } catch {
+    return { ok: true }; // timeout/réseau : lecture tentée quand même
+  }
+}
+
 export function markDead(url: string) {
   const prev = probes.get(url) || { ok: false };
   probes.set(url, { ...prev, ok: false });

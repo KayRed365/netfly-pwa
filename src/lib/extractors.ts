@@ -49,7 +49,10 @@ export interface ExtractQuery {
 
 const DECOY = /test-videos\.co\.uk|bigbuckbunny|big_buck_bunny/i;
 const CACHE = new Map<string, { at: number; data: ExtractedSource[] }>();
-const TTL = 10 * 60 * 1000;
+// BUG 4 (QA réelle 2026-12) : les flux directs portent des jetons temporaires
+// (t=…) qui expirent souvent avant 10 min — le cache servait des URLs mortes.
+// 5 min aligne ce TTL sur celui des sources du catalogue (catalog.ts).
+const TTL = 5 * 60 * 1000;
 const KNOWN = /^(uqload|voe|dood|vidzy|vidmoly|filemoon|ansembed|vidara|streamtape|mixdrop|sibnet|sendvid|frembed|multiup|smoothpre)/i;
 
 function hosterName(raw: string, url: string): string {
