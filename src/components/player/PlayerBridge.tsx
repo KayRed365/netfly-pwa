@@ -196,6 +196,29 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   const answerSkip=useCallback((durationMs:number)=>{if(!skipToken)return;getSkipSegments(skipToken,{season:season??1,episode:episode??1,durationMs}).then(seg=>postToPlayer(ref.current,{netfly:'skip-data',intro:seg.intro,outro:seg.outro,sources:seg.sources}));},[skipToken,season,episode,ref]);
   const answerSubtitles=useCallback(()=>{if(!skipToken)return;getSubtitleTracks(skipToken,{season:season??1,episode:episode??1}).then(tracks=>{if(tracks.length)postToPlayer(ref.current,{netfly:'subtitle-tracks',list:tracks.map(t=>({id:t.id,url:subtitleContentUrl(t.id),label:t.label,lang:t.lang,score:t.score,provider:t.provider}))});});},[skipToken,season,episode,ref]);
   const answerAudio=useCallback(()=>{const audio=externalAudioFor(list,idxRef.current);postToPlayer(ref.current,{netfly:'audio-tracks',list:audio});},[list,ref]);
+  // Phase 2 (QA 2026-12) : réglages sous-titres modifiés DANS le lecteur
+  // (décalage −0,5 s/+0,5 s, position X/Y) -> persistés dans les réglages du
+  // profil actif (RPC Supabase) pour que PWA/EXE/APK partagent les mêmes
+  // réglages. Best-effort : un échec réseau ne casse jamais la lecture.
+  const persistSubPrefs=useCallback((p:{offset?:unknown;posX?:unknown;posY?:unknown})=>{
+    void (async()=>{
+      try{
+        const [{readActive,saveSettings,settingsOf},{setActiveProfile}]=await Promise.all([
+          import('@/lib/profiles'),
+          import('@/hooks/use-profile'),
+        ]);
+        const active=readActive();
+        if(!active)return;
+        const off=Number(p.offset),px=Number(p.posX),py=Number(p.posY);
+        const merged={...settingsOf(active),
+          ...(Number.isFinite(off)?{subOffset:Math.max(-10,Math.min(10,off))}:{}),
+          ...(Number.isFinite(px)?{subPosX:Math.max(0,Math.min(100,px))}:{}),
+          ...(Number.isFinite(py)?{subPosY:Math.max(0,Math.min(60,py))}:{})};
+        await saveSettings(active.id,merged as never);
+        setActiveProfile({...active,settings:merged as never});
+      }catch{/* persistance best-effort */}
+    })();
+  },[]);
   const nextRef=useRef<()=>void>(()=>{});
   const armWatchdog=useCallback(()=>{clearWatchdog();watchdog.current=window.setTimeout(()=>nextRef.current(),kind==='live'?START_TIMEOUT+10000:START_TIMEOUT);},[kind]);
   const tryNative=useCallback((s:BridgeSource)=>{
@@ -229,6 +252,15 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       if(viewRef.current==='player'&&!playerAlive.current)armWatchdog();
       return;
     }
+    // Phase 8.1 (QA 2026-12, chargement en cascade) : des sources hébergeurs
+    // se résolvent en arrière-plan PENDANT la lecture (TitleDetail pousse les
+    // options au fur et à mesure). Si un flux direct joue déjà et reste dans
+    // la nouvelle liste, on rafraîchit le menu Sources SANS toucher à la
+    // lecture : pas de re-init, pas de saut, pas de reprise perdue.
+    if(playerAlive.current&&viewRef.current==='player'){
+      const cur=list[idxRef.current];
+      if(cur&&playable(cur.url)){lastBaseSig.current=baseSig;pushSources();return;}
+    }
     lastBaseSig.current=baseSig;
     clearWatchdog();setFailed(false);playerAlive.current=false;
     const firstPlayable=list.findIndex(s=>playable(s.url));
@@ -241,9 +273,9 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     return clearWatchdog;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[list,baseSig]);
-  useEffect(()=>{const onMsg=(e:MessageEvent)=>{if(!isPlayerMessage(e))return;const m=e.data as unknown as Record<string,unknown>&{netfly:string};onMessage?.(m);switch(m.netfly){case'mounted':case'ui-ready':playerAlive.current=true;pushSources();probeThenPush();break;case'ready':case'playing':playerAlive.current=true;clearWatchdog();keepTime(m.t);{const cur=list[idxRef.current];if(cur)markAlive(cur.url);}if(m.netfly==='ready')pushSources();break;case'source-resolution':{const cur=list[idxRef.current];const h=Number(m.height);if(cur&&h>0){recordMeasuredHeight(cur.url,h);markAlive(cur.url);pushSources();}break;}case'pick':{const i=Number(m.i);if(Number.isFinite(i)&&i>=0&&i<list.length)go(i);break;}case'skip-need':answerSkip(Number(m.d)||0);break;case'subtitle-need':answerSubtitles();break;case'audio-need':answerAudio();break;case'next-episode':onNextEpisode?.();break;case'watchparty':onWatchParty?.();break;case'progress':keepTime(m.t);onProgress?.(Number(m.t)||0,(m.d as number|null)??null);break;case'seeked':case'pause':keepTime(m.t);break;case'ended':onEnded?.();break;case'error':keepTime(m.t);if(viewRef.current==='player')next();break;case'close':onClose();break;}};window.addEventListener('message',onMsg);return()=>window.removeEventListener('message',onMsg);
+  useEffect(()=>{const onMsg=(e:MessageEvent)=>{if(!isPlayerMessage(e))return;const m=e.data as unknown as Record<string,unknown>&{netfly:string};onMessage?.(m);switch(m.netfly){case'mounted':case'ui-ready':playerAlive.current=true;pushSources();probeThenPush();break;case'ready':case'playing':playerAlive.current=true;clearWatchdog();keepTime(m.t);{const cur=list[idxRef.current];if(cur)markAlive(cur.url);}if(m.netfly==='ready')pushSources();break;case'source-resolution':{const cur=list[idxRef.current];const h=Number(m.height);if(cur&&h>0){recordMeasuredHeight(cur.url,h);markAlive(cur.url);pushSources();}break;}case'pick':{const i=Number(m.i);if(Number.isFinite(i)&&i>=0&&i<list.length)go(i);break;}case'skip-need':answerSkip(Number(m.d)||0);break;case'subtitle-need':answerSubtitles();break;case'audio-need':answerAudio();break;case'sub-prefs':persistSubPrefs(m as {offset?:unknown;posX?:unknown;posY?:unknown});break;case'next-episode':onNextEpisode?.();break;case'watchparty':onWatchParty?.();break;case'progress':keepTime(m.t);onProgress?.(Number(m.t)||0,(m.d as number|null)??null);break;case'seeked':case'pause':keepTime(m.t);break;case'ended':onEnded?.();break;case'error':keepTime(m.t);if(viewRef.current==='player')next();break;case'close':onClose();break;}};window.addEventListener('message',onMsg);return()=>window.removeEventListener('message',onMsg);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  },[go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,probeThenPush,answerSkip,answerSubtitles,answerAudio,onNextEpisode]);
+  },[go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,probeThenPush,answerSkip,answerSubtitles,answerAudio,persistSubPrefs,onNextEpisode]);
   useEffect(()=>{if(inline)return;const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!document.fullscreenElement){if(menu)setMenu(false);else onClose();}};window.addEventListener('keydown',onKey);const prev=document.body.style.overflow;document.body.style.overflow='hidden';return()=>{window.removeEventListener('keydown',onKey);document.body.style.overflow=prev;};},[inline,onClose,menu]);
   const cur=list[idx],windowed=!inline&&!cinema,hosterMode=view==='embed'&&!!cur&&!failed;
   useEffect(()=>{if(failed||!cur)setMenu(false);},[failed,cur]);
