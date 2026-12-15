@@ -6,6 +6,7 @@
 /** Mapping large des classifications IMDb (pays:valeur) vers un âge. */
 const CERT_LABELS: Record<string, number> = {
   G: 0, U: 0, TP: 0, ALL: 0, AL: 0, A: 0, L: 0, T: 0, TE: 0, AA: 0,
+  'TOUSPUBLICS': 0, 'TOUTPUBLICS': 0,
   PG: 10, M: 12, MA: 15, 'M/12': 12,
   'PG-13': 13, 'TV-Y': 0, 'TV-G': 0, 'TV-Y7': 7, 'TV-Y7-FV': 7, 'TV-PG': 10, 'TV-14': 14,
   R: 17, 'TV-MA': 18, 'NC-17': 18, X: 18, XXX: 18,
@@ -24,27 +25,72 @@ export function ageOf(rating?: string | number | null): number {
   return Number.isFinite(n) ? n : 18;
 }
 
+/** Marché primaire : US d'abord, puis FR, puis les autres grands marchés. */
+const MARKET_ORDER = ['US', 'FR', 'GB', 'CA', 'AU', 'BR', 'DE'];
+/** Codes réservés aux adultes dans n'importe quel système. */
+const ADULT_CODES = new Set(['TV-MA', 'NC-17', 'X', 'XXX', 'AO', 'R18', 'MA15+', '18+']);
+/** Seuil de preuve adulte : toute classification >= 16 relève l'âge (max strict). */
+const ADULT_FLOOR = 16;
+
+function parseCert(raw: string): { country: string; rating: string } | null {
+  const s = String(raw).toUpperCase().trim();
+  if (!s) return null;
+  const i = s.indexOf(':');
+  const country = i >= 0 ? s.slice(0, i).trim() : '';
+  const rating = (i >= 0 ? s.slice(i + 1) : s).replace(/\s+/g, '');
+  if (!rating) return null;
+  return { country, rating };
+}
+
+function ratingAge(rating: string): number | null {
+  if (rating in CERT_LABELS) return CERT_LABELS[rating];
+  const digits = rating.replace(/[^0-9]/g, '');
+  if (!digits) return null;
+  const n = parseInt(digits, 10);
+  return Number.isFinite(n) ? n : null;
+}
+
 /**
  * Certifications IMDb : ["FR:Tous publics","US:PG-13","DE:12"].
  *
- * Mode STRICT : on retient l'âge le PLUS ÉLEVÉ parmi les classifications
- * reconnues. Avant, on gardait le plus bas : un seul pays permissif suffisait
- * à faire passer un film violent dans un profil Enfant. Aucune classification
- * reconnue = 18.
+ * QA 2026-12 (Phase 3.2 — « Gravity Falls n'est pas disponible pour 12 ans ») :
+ * l'ancien mode strict retenait l'âge le PLUS ÉLEVÉ parmi TOUTES les
+ * classifications reconnues, tous pays confondus. Un code exotique (BR:12,
+ * CA:PG, SG:NC16…) hissait une série TV-Y7 (7 ans) au-dessus de 12 et la
+ * bloque pour un profil Enfant — exactement le bug rapporté.
+ *
+ * Désormais, même règle que le serveur (modules/kids_gate.py) :
+ *  1. Marché primaire PAR ORDRE : US décide ; si les US ne classent pas le
+ *     titre, FR, puis GB/CA/AU/BR/DE. Un seul marché de référence.
+ *  2. Preuve adulte GLOBALE : toute classification clairement adulte (>= 16
+ *     ou code adulte univoque) d'importe quel pays relève l'âge (max strict).
+ *     « R » hors US/GB = code étranger orphelin : pas une preuve adulte.
+ *  3. Aucune classification reconnue = 18 (fail-closed conservé).
  */
 export function ageFromCertifications(certs?: string[] | null): number {
   if (!certs?.length) return 18;
-  const ages = certs
-    .filter((c) => typeof c === 'string' && c.trim() !== '')
-    .map((c) => {
-      const raw = String(c).toUpperCase().split(':').pop() || '';
-      const clean = raw.replace(/\s+/g, '');
-      const known = clean in CERT_LABELS;
-      const numeric = /\d/.test(clean);
-      return known || numeric ? ageOf(c) : NaN;
-    })
-    .filter((n) => Number.isFinite(n) && n >= 0 && n <= 21);
-  return ages.length ? Math.max(...ages) : 18;
+  const byCountry = new Map<string, number>();
+  let adultProof = 0;
+  for (const c of certs) {
+    const cert = parseCert(String(c));
+    if (!cert) continue;
+    let age = ratingAge(cert.rating);
+    // « R » isolé hors US/GB : système étranger sans rapport — ignoré.
+    if (cert.rating === 'R' && cert.country !== 'US' && cert.country !== 'GB') age = null;
+    if (age === null || age < 0 || age > 21) continue;
+    if (age >= ADULT_FLOOR || ADULT_CODES.has(cert.rating)) {
+      adultProof = Math.max(adultProof, age);
+    }
+    const known = byCountry.get(cert.country);
+    if (known === undefined || age > known) byCountry.set(cert.country, age);
+  }
+  for (const country of MARKET_ORDER) {
+    const base = byCountry.get(country);
+    if (base !== undefined) return Math.max(base, adultProof);
+  }
+  let max = 0;
+  for (const a of byCountry.values()) max = Math.max(max, a);
+  return max > 0 ? Math.max(max, adultProof) : 18;
 }
 
 /** Un titre est-il visible pour un profil Enfant d'âge maximal `maxAge` ? */

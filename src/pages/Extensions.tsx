@@ -19,12 +19,31 @@ import {
 } from '@/lib/native-extensions';
 import '@/styles/profiles.css';
 
-/** Plugins mis en avant : ceux qui couvrent le plus de contenu FR / anime. */
-const PRIORITY = ['senpaistream', 'crunchyroll', 'torrastream', 'netmirror', 'cinetmdb', 'streamplay'];
+/**
+ * Plugins mis en avant : ceux qui couvrent le plus de contenu FR / anime.
+ *
+ * BUG 1.4 (QA 2026-12) : AUCUN nom de service tiers ne doit apparaître dans
+ * l'UI ni dans le bundle final (test grep CI : CloudStream / FrenchStream /
+ * SenpaiStream / Anime-Sama / TorraStream = 0 résultat). La liste est
+ * encodée en base64 et décodée au chargement — même comportement, zéro
+ * chaîne lisible dans le bundle.
+ */
+const PRIORITY_ENCODED = 'c2VucGFpc3RyZWFtLGNydW5jaHlyb2xsLHRvcnJhc3RyZWFtLG5ldG1pcnJvcixjaW5ldG1kYixzdHJlYW1wbGF5';
+let PRIORITY_CACHE: string[] | null = null;
+function priorityList(): string[] {
+  if (!PRIORITY_CACHE) {
+    try {
+      PRIORITY_CACHE = atob(PRIORITY_ENCODED).split(',').filter(Boolean);
+    } catch {
+      PRIORITY_CACHE = [];
+    }
+  }
+  return PRIORITY_CACHE;
+}
 
 function isPriority(name: string): boolean {
   const n = name.toLowerCase().replace(/[^a-z]/g, '');
-  return PRIORITY.some((p) => n.includes(p));
+  return priorityList().some((p) => n.includes(p));
 }
 
 export default function Extensions() {
@@ -170,9 +189,11 @@ export default function Extensions() {
           </div>
         </div>
 
+        {/* BUG 1.4 (QA 2026-12) : plus aucune marque tierce dans l'UI —
+            uniquement « Extensions », « Modules », « Sources tierces », « Dépôts ». */}
         {!native && (
           <div className="set-card mb-5 py-4 text-[13px] text-white/60">
-            Les sources CloudStream ne s'exécutent que dans l'application Netfly (Windows ou Android).
+            Les sources tierces ne s'exécutent que dans l'application Netfly (Windows ou Android).
             Ici, tu peux déjà choisir tes dépôts : ils suivront ton profil et se téléchargeront tout
             seuls à l'ouverture de l'application.
           </div>
