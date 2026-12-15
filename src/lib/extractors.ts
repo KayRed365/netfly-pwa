@@ -1,6 +1,3 @@
-import { PLAYER_URL } from './player-bridge';
-import { pickStrictCandidate, sourceFingerprint } from './source-match';
-
 /**
  * Sources d'un titre, fusionnées depuis deux origines :
  *
@@ -18,9 +15,12 @@ import { pickStrictCandidate, sourceFingerprint } from './source-match';
  *    `direct: false`, badge gris « Lecteur externe ».
  * Le flux direct est préféré automatiquement à la lecture ; l'utilisateur peut
  * toujours choisir un lecteur externe. Seuls les vrais déchets (entrées sans
- * URL, vidéos de test type Big Buck Bunny) et les doublons d'empreinte sont
- * retirés. Le champ `embeds` est conservé pour compat mais PLUS utilisé.
+ * URL, vidéos de test type Big Buck Bunny, DOUBLONS D'EMPREINTE) et — hors
+ * app native — les torrents (Phase 9.1) sont retirés.
  */
+
+import { PLAYER_URL } from './player-bridge';
+import { pickStrictCandidate, sourceFingerprint } from './source-match';
 
 export interface ExtractedSource {
   url: string;
@@ -170,6 +170,13 @@ async function sourcesForGroup(p: ExtractQuery, group?: 'anime'): Promise<Extrac
 
 const RANK: Record<string, number> = { hls: 0, mp4: 1, embed: 2 };
 
+/** Phase 9.1 (QA 2026-12) : la PWA (navigateur/WebView) ne peut pas lire un
+ *  torrent — seuls les clients natifs le gèrent (src-tauri/src/torrent.rs). */
+function isTorrentish(url: string): boolean {
+  return /^magnet:/i.test(url) || /\.torrent($|[?#])/i.test(url);
+}
+const IS_NATIVE_APP = typeof window !== 'undefined' && !!(window as unknown as { __TAURI__?: unknown }).__TAURI__;
+
 /** Déduplique par empreinte (même hash/chemin média + même langue), garde la première. */
 export function dedupeSources<T extends { url: string; lang?: string }>(list: T[]): T[] {
   const seen = new Set<string>();
@@ -185,12 +192,13 @@ export function dedupeSources<T extends { url: string; lang?: string }>(list: T[
  * Fusion finale : natifs d'abord, puis Player — AUCUNE source supprimée
  * (BUG 1). Les lecteurs externes (embed) restent dans la liste, en bas du
  * menu, badge gris. Le paramètre `embeds` (obsolète) est accepté mais ignoré.
+ * Phase 9.1 : les torrents/magnets ne passent QUE dans l'app native.
  */
 export function mergeSourceLists(native: ExtractedSource[], player: ExtractedSource[], _embeds = false): ExtractedSource[] {
   const all = [
     ...native.map((s) => ({ ...s, direct: s.type === 'embed' ? false : true })),
     ...player.map((s) => ({ ...s, direct: s.type === 'embed' ? false : s.direct })),
-  ];
+  ].filter((s) => IS_NATIVE_APP || !isTorrentish(s.url));
   const kept = all.filter((s) => !!s.url);
   const nativeKeys = new Set(native.map((s) => sourceFingerprint(s.url, s.lang)));
   return dedupeSources(kept).sort((a, b) => {
@@ -205,7 +213,7 @@ export function mergeSourceLists(native: ExtractedSource[], player: ExtractedSou
 
 /** Sources natives, chargées paresseusement : hors application native, []. */
 async function nativeSources(p: ExtractQuery): Promise<ExtractedSource[]> {
-  if (typeof window === 'undefined' || !(window as { __TAURI__?: unknown }).__TAURI__) return [];
+  if (typeof window === 'undefined' || !(window as unknown as { __TAURI__?: unknown }).__TAURI__) return [];
   try {
     const m = await import('./native-sources');
     return await m.nativeDirectSources({ title: p.title, originalTitle: p.originalTitle, season: p.season, episode: p.episode });
