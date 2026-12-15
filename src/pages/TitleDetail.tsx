@@ -215,48 +215,70 @@ export default function TitleDetail() {
         setDetails(data);
         recordTaste(data, false);
         if (data.kind === 'series' && data.seasons?.length) setSeason(data.seasons[0]);
+        // Phase 8.2 : les extras (awards, critiques, chiffres…) chargent APRÈS le
+        // premier rendu du hero — ils sont sous le pli et ne doivent pas voler
+        // de bande passante à getTitle (Black Clover first block < 1.5 s).
+        const idle = (cb: () => void) =>
+          typeof requestIdleCallback === 'function' ? requestIdleCallback(cb, { timeout: 2000 }) : setTimeout(cb, 300);
+        idle(() => {
+          if (cancelled) return;
+          getTitleExtra(token)
+            .then((data) => !cancelled && setExtra(data))
+            .catch(() => undefined);
+        });
       })
       .catch(() => !cancelled && setError('Cette fiche est introuvable ou momentanément indisponible.'));
-    getTitleExtra(token)
-      .then((data) => !cancelled && setExtra(data))
-      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
   }, [token]);
 
-  // Sources French-Stream (API Python).
+  // Sources French-Stream (API Python) — Phase 8.2 : différées au premier idle
+  // après le rendu du hero (elles alimentent le menu Sources, pas le premier bloc).
   useEffect(() => {
     if (!details) return;
     let cancelled = false;
-    setSourcesState('loading');
-    getSources(token)
-      .then((data) => {
-        if (cancelled) return;
-        setSources(data.sources || []);
-        setSourcesState('done');
-      })
-      .catch(() => !cancelled && setSourcesState('error'));
+    const idle = (cb: () => void) =>
+      typeof requestIdleCallback === 'function' ? requestIdleCallback(cb, { timeout: 1500 }) : setTimeout(cb, 200);
+    const t = idle(() => {
+      if (cancelled) return;
+      setSourcesState('loading');
+      getSources(token)
+        .then((data) => {
+          if (cancelled) return;
+          setSources(data.sources || []);
+          setSourcesState('done');
+        })
+        .catch(() => !cancelled && setSourcesState('error'));
+    });
     return () => {
       cancelled = true;
+      if (typeof cancelIdleCallback === 'function' && typeof t === 'number') cancelIdleCallback(t);
     };
   }, [details, token]);
 
   // Flux extraits par le Player (Frembed, AnimeSama, Uqload, Ansembed…) — films.
+  // Phase 8.2 : différées au premier idle après le rendu du hero.
   useEffect(() => {
     if (!details || details.kind !== 'movie') return;
     let cancelled = false;
-    setExtractState('loading');
-    extractedSources({
-      title: details.title,
-      originalTitle: details.original_title,
-      year: details.year,
-      kind: 'movie',
-    })
-      .then((list) => !cancelled && setExtracted(list))
-      .finally(() => !cancelled && setExtractState('done'));
+    const idle = (cb: () => void) =>
+      typeof requestIdleCallback === 'function' ? requestIdleCallback(cb, { timeout: 1500 }) : setTimeout(cb, 200);
+    const t = idle(() => {
+      if (cancelled) return;
+      setExtractState('loading');
+      extractedSources({
+        title: details.title,
+        originalTitle: details.original_title,
+        year: details.year,
+        kind: 'movie',
+      })
+        .then((list) => !cancelled && setExtracted(list))
+        .finally(() => !cancelled && setExtractState('done'));
+    });
     return () => {
       cancelled = true;
+      if (typeof cancelIdleCallback === 'function' && typeof t === 'number') cancelIdleCallback(t);
     };
   }, [details]);
 
