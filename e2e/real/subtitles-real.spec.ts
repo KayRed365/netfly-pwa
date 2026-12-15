@@ -11,8 +11,14 @@ import { prodStatus, createRealAccount, installRealSession, realSearch } from '.
  *
  * Règle testée ici contre la VRAIE prod (Vikings S1E1, vraies pistes
  * OpenSubtitles) : cliquer « Français » dans le menu Sous-titres rend la piste
- * active dans la vraie <video> du lecteur — textTracks contient une piste
- * mode='showing' avec des cues chargés.
+ * active dans la vraie <video> du lecteur — pistes chargées avec des cues et
+ * rendues à l'écran.
+ *
+ * Contrat Phase 2.1 (offset actif, défaut +1,5 s) : la piste choisie repasse
+ * en 'hidden' et est rendue PAR L'OVERLAY .nf-subs avec la fenêtre de cues
+ * décalée — c'est le seul moyen fiable de décaler des cues VTT (le rendu
+ * natif ::cue ne se décale pas, voir netfly-subs.js). Sans offset, le rendu
+ * natif 'showing' s'applique (contrat BUG 2 d'origine).
  *
  * ZÉRO MOCK : prod Railway, vrai compte Supabase, vrai catalogue, vraies
  * pistes de sous-titres. Skip justifié si la prod ou l'amont est indisponible.
@@ -106,25 +112,40 @@ test('Vikings S1E1 : cliquer sur un sous-titre l\'active réellement', async ({ 
   await item.click({ timeout: 10_000 });
 
   // 6. Attendre 3 s (chargement + parse du VTT), puis vérifier DANS la <video>
-  //    du lecteur : une piste mode='showing' avec des cues réels.
+  //    du lecteur : la piste choisie est active avec des cues réels.
   await page.waitForTimeout(3_000);
-  const tracks = await pf.locator('#v').evaluate((v) =>
-    Array.from((v as HTMLVideoElement).textTracks).map((t) => ({
+  const state = await pf.locator('#v').evaluate((v) => {
+    const tracks = Array.from((v as HTMLVideoElement).textTracks).map((t) => ({
       mode: t.mode,
       cues: t.cues ? t.cues.length : 0,
       label: t.label,
       lang: t.language,
-    })),
-  );
-  expect(
-    tracks.some((t) => t.mode === 'showing' && t.cues > 0),
-    `BUG 2 : aucune piste active avec des cues — état réel : ${JSON.stringify(tracks)}`,
-  ).toBe(true);
+    }));
+    return { tracks, hasOverlay: !!document.querySelector('#st .nf-subs') };
+  });
+  const off = await pf.evaluate(() => {
+    const s = (window as unknown as { NetflySubStyle?: { get?: () => { offset: number } } }).NetflySubStyle;
+    const v = s && s.get ? Number(s.get().offset) : NaN;
+    return Number.isFinite(v) ? v : 0;
+  });
+  if (off !== 0) {
+    // Rendu overlay (offset actif) : la piste choisie est chargée (cues) et
+    // le calque .nf-subs la rend avec la fenêtre décalée.
+    expect(
+      state.hasOverlay && state.tracks.some((t) => t.cues > 0 && t.mode !== 'disabled'),
+      `BUG 2 (offset ${off} s) : rendu overlay attendu (piste chargée + calque) — état réel : ${JSON.stringify(state)}`,
+    ).toBe(true);
+  } else {
+    expect(
+      state.tracks.some((t) => t.mode === 'showing' && t.cues > 0),
+      `BUG 2 : aucune piste active avec des cues — état réel : ${JSON.stringify(state.tracks)}`,
+    ).toBe(true);
+  }
 
   // 7. « Désactivés » désactive proprement (régression du menu).
-  const off = sheet.locator('[data-testid="subtitle-item-off"]');
-  if (await off.count()) {
-    await off.click({ timeout: 10_000 });
+  const offItem = sheet.locator('[data-testid="subtitle-item-off"]');
+  if (await offItem.count()) {
+    await offItem.click({ timeout: 10_000 });
     await page.waitForTimeout(1_000);
     const after = await pf.locator('#v').evaluate((v) =>
       Array.from((v as HTMLVideoElement).textTracks).map((t) => t.mode),

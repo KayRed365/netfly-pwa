@@ -25,7 +25,11 @@ async function playerFrame(page: import('@playwright/test').Page): Promise<Frame
   return f as Frame;
 }
 
-async function openVikingsPlayer(page: import('@playwright/test').Page, token: string, profile: Record<string, unknown>): Promise<string> {
+async function openVikingsPlayer(
+  page: import('@playwright/test').Page,
+  token: string,
+  profile: Record<string, unknown>,
+): Promise<{ frame: Frame; titleId: string }> {
   await installRealSession(page, token, profile as never);
   let titleId = '';
   const items = await realSearch('Vikings');
@@ -43,14 +47,16 @@ async function openVikingsPlayer(page: import('@playwright/test').Page, token: s
   if (!(await watch.isEnabled())) test.skip(true, 'S1E1 non lançable dans le vrai catalogue aujourd\'hui');
   await watch.click();
   await expect(page.locator('.pb-backdrop')).toBeVisible({ timeout: 90_000 });
-  const pf = await playerFrame(page);
+  const frame = await playerFrame(page);
   await expect
-    .poll(async () => pf.locator('#v').evaluate((v) => (v as HTMLVideoElement).readyState).catch(() => 0), {
+    .poll(async () => frame.locator('#v').evaluate((v) => (v as HTMLVideoElement).readyState).catch(() => 0), {
       timeout: 90_000,
       message: 'la vidéo du lecteur ne démarre pas (readyState < 2)',
     })
     .toBeGreaterThan(1);
-  return titleId;
+  // Le frame ET le jeton : l'ancien retour ne renvoyait que titleId (string),
+  // et le test appelait « pf.evaluate » sur une string → TypeError systématique.
+  return { frame, titleId };
 }
 
 test('PHASE 2 : offset par défaut +1.5 s, réglage ±0.5 s, persistance profil Supabase', async ({ page }) => {
@@ -64,7 +70,7 @@ test('PHASE 2 : offset par défaut +1.5 s, réglage ±0.5 s, persistance profil 
     test.skip(true, `création d'un compte réel impossible (Supabase prod) : ${String(e)}`);
     return;
   }
-  const pf = await openVikingsPlayer(page, account.token, account.profile as unknown as Record<string, unknown>);
+  const { frame: pf } = await openVikingsPlayer(page, account.token, account.profile as unknown as Record<string, unknown>);
 
   // 2.1 : le décalage PAR DÉFAUT du lecteur est +1.5 s.
   const defaultOffset = await pf.evaluate(() => {
@@ -95,9 +101,16 @@ test('PHASE 2 : offset par défaut +1.5 s, réglage ±0.5 s, persistance profil 
   });
   expect(newOffset, `offset attendu 2.0 après « +0,5 s », reçu ${newOffset}`).toBeCloseTo(2, 5);
 
-  // Le lecteur a bien renvoyé le réglage au parent.
-  const prefs = await page.evaluate(() => (window as unknown as { __subPrefs: Array<{ offset?: number }> }).__subPrefs);
-  expect(prefs.some((p) => Number(p.offset) === 2), `sub-prefs attendus, reçus : ${JSON.stringify(prefs)}`).toBe(true);
+  // Le lecteur a bien renvoyé le réglage au parent. Poll : la livraison du
+  // postMessage est asynchrone, une lecture unique peut précéder l'arrivée.
+  await expect
+    .poll(async () => {
+      const prefs = await page.evaluate(
+        () => (window as unknown as { __subPrefs: Array<{ offset?: number }> }).__subPrefs,
+      );
+      return prefs.some((p) => Number(p.offset) === 2);
+    }, { timeout: 15_000, message: 'sub-prefs jamais reçus par la PWA (parent)' })
+    .toBe(true);
 
   // PERSISTANCE : le réglage est écrit dans Supabase pour CE profil.
   const cfg = account!.config;
