@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type SyntheticEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { LogIn, LogOut, ImageIcon, Loader2, Users, Settings } from 'lucide-react';
+import { LogIn, LogOut, ImageIcon, Loader2, Users, Settings, Lock } from 'lucide-react';
 import { useAccount } from '@/hooks/use-account';
 import { setActiveProfile, useProfile } from '@/hooks/use-profile';
 import { saveProfile, profileError } from '@/lib/profiles';
@@ -126,6 +126,17 @@ export default function AccountMenu() {
               <button type="button" role="menuitem" className="acc-menu-item" onClick={() => { setMenuOpen(false); setActiveProfile(null); }}>
                 <Users className="h-4 w-4" strokeWidth={1.75} /> Changer de profil
               </button>
+              {/* BUG 2 (QA réelle 2026-12) : « Changer de profil » depuis un profil
+                  protégé ne doit JAMAIS demander de code — le PIN protège l'ENTRÉE
+                  du profil, pas sa sortie. Le retour au sélecteur est libre, et le
+                  bouton « Verrouiller le profil » rend ce verrouillage explicite :
+                  quitter le profil sans changer d'identité ; toute réentrée exigera
+                  à nouveau le code (profil stocké en sessionStorage uniquement). */}
+              {active && (
+                <button type="button" role="menuitem" className="acc-menu-item" data-testid="lock-profile-btn" onClick={() => { setMenuOpen(false); setActiveProfile(null); }}>
+                  <Lock className="h-4 w-4" strokeWidth={1.75} /> Verrouiller le profil
+                </button>
+              )}
               <button type="button" role="menuitem" className="acc-menu-item" onClick={() => { setMenuOpen(false); setPfpOpen(true); }}>
                 <ImageIcon className="h-4 w-4" strokeWidth={1.75} /> {photoLabel}{savingPfp && <Loader2 className="h-3.5 w-3.5 animate-spin text-white/60" />}
               </button>
