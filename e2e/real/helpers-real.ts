@@ -60,7 +60,7 @@ export async function extractSupabaseConfig(): Promise<{ supabaseUrl: string; an
   return { supabaseUrl, anonKey };
 }
 
-async function rpc(config: { supabaseUrl: string; anonKey: string }, fn: string, args: Record<string, unknown>): Promise<any> {
+export async function rpc(config: { supabaseUrl: string; anonKey: string }, fn: string, args: Record<string, unknown>): Promise<any> {
   const r = await fetch(`${config.supabaseUrl}/rest/v1/rpc/${fn}`, {
     method: 'POST',
     headers: {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type SyntheticEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from 'react';
 import { Plus, Lock, Baby, Pencil, Trash2, ArrowLeft, Loader2, ImageIcon } from 'lucide-react';
 import { useAccount } from '@/hooks/use-account';
 import { useProfile, setActiveProfile, refreshLocks } from '@/hooks/use-profile';
@@ -10,7 +10,12 @@ import PfpPicker from './pfp-picker';
 import '@/styles/profiles.css';
 
 const AGES: AgeRating[] = [7, 10, 12, 13, 16, 18];
-type View = { k: 'pick' } | { k: 'pin'; profile: Profile } | { k: 'edit'; profile: Profile | null } | { k: 'parentPin'; then: 'save' | 'delete'; profile: Profile | null; draft?: Draft };
+type View =
+  | { k: 'pick' }
+  | { k: 'pin'; profile: Profile }
+  | { k: 'guardPin'; profile: Profile }
+  | { k: 'edit'; profile: Profile | null }
+  | { k: 'parentPin'; then: 'save' | 'delete'; profile: Profile | null; draft?: Draft };
 interface Draft { name: string; isKid: boolean; maxAge: AgeRating; pin: string; clearPin: boolean; avatar: AccountAvatar | null }
 
 /**
@@ -32,6 +37,15 @@ export default function ProfileGate() {
   const [manage, setManage] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  // BUG 1 (QA réelle 2026-12, faille PIN) : la gestion des profils ouvrait le
+  // formulaire d'édition d'un profil protégé SANS jamais demander son code —
+  // n'importe qui pouvait renommer le profil, changer/retirer son PIN ou voir
+  // ses réglages depuis « Gérer les profils ». Désormais la modification
+  // exige le PIN du profil, validé SERVEUR (RPC profile_unlock — bcrypt côté
+  // Supabase, 5 essais rates = 5 min de blocage), et 3 échecs locaux
+  // verrouillent la saisie 30 s.
+  const guardFails = useRef(0);
+  const [lockLeft, setLockLeft] = useState(0);
   const [loading, setLoading] = useState(true);
   const [pfpOpen, setPfpOpen] = useState(false);
   const [draft, setDraft] = useState<Draft>({ name: '', isKid: false, maxAge: 18, pin: '', clearPin: false, avatar: null });
@@ -40,6 +54,38 @@ export default function ProfileGate() {
   if (accLoading || isGuest || !needsPick) return null;
 
   const pick = async (p: Profile) => { if (p.has_pin) { setErr(''); setView({ k: 'pin', profile: p }); return; } setActiveProfile(p); refreshLocks(); };
+
+  // Décompte du verrouillage local (3 échecs -> 30 s sans saisie).
+  useEffect(() => {
+    if (lockLeft <= 0) return;
+    const t = window.setInterval(() => setLockLeft((n) => Math.max(0, n - 1)), 1000);
+    return () => window.clearInterval(t);
+  }, [lockLeft > 0]);
+
+  /** Édition d'un profil protégé : le PIN du profil est demandé AVANT. */
+  const guardEdit = (p: Profile) => { setErr(''); guardFails.current = 0; setLockLeft(0); setView({ k: 'guardPin', profile: p }); };
+
+  const submitGuardPin = async (pin: string) => {
+    if (view.k !== 'guardPin' || lockLeft > 0) return;
+    setBusy(true); setErr('');
+    // Validation SERVEUR (pas un simple état client) : profile_unlock vérifie
+    // le bcrypt côté Supabase et comptabilise les essais rates.
+    const r = await unlockProfile(view.profile.id, pin);
+    setBusy(false);
+    const msg = r.ok ? '' : profileError((r as { ok: false; error: string }).error);
+    if (r.ok) {
+      guardFails.current = 0;
+      openEdit(view.profile); // le profil reste NON actif : on édite seulement
+      return;
+    }
+    guardFails.current += 1;
+    if (guardFails.current >= 3) {
+      setLockLeft(30);
+      setErr("Trop d'essais. Nouvelle tentative dans 30 s.");
+    } else {
+      setErr(msg);
+    }
+  };
   const submitPin = async (pin: string) => { if (view.k !== 'pin') return; setBusy(true); setErr(''); const r = await unlockProfile(view.profile.id, pin); setBusy(false); if (r.ok) { setActiveProfile(r.data); refreshLocks(); } else setErr(profileError(r.error)); };
   const openEdit = (p: Profile | null) => { setErr(''); setDraft({ name: p?.name || '', isKid: p?.is_kid || false, maxAge: (p?.max_age as AgeRating) || 18, pin: '', clearPin: false, avatar: p?.avatar || null }); setView({ k: 'edit', profile: p }); };
   const doSave = async (parentPin?: string) => {
@@ -77,6 +123,10 @@ export default function ProfileGate() {
   );
 
   if (view.k === 'pin') return <div className="pf-overlay"><div className="pf-shell"><img src={avatarUrlOf(view.profile.avatar)} onError={avatarFallback} alt="" className="mx-auto mb-5 h-20 w-20 rounded-2xl object-cover" /><PinPad title={view.profile.name} subtitle="Entre le code à 4 chiffres de ce profil" error={err} busy={busy} onSubmit={submitPin} onCancel={() => { setErr(''); setView({ k: 'pick' }); }} /></div></div>;
+  // BUG 1 (faille PIN) : modification d'un profil protégé — le code du profil
+  // est demandé AVANT d'afficher le moindre réglage (nom, âge, code PIN).
+  // Validation serveur via profile_unlock ; 3 échecs -> saisie bloquée 30 s.
+  if (view.k === 'guardPin') return <div className="pf-overlay" data-testid="pin-guard"><div className="pf-shell"><img src={avatarUrlOf(view.profile.avatar)} onError={avatarFallback} alt="" className="mx-auto mb-5 h-20 w-20 rounded-2xl object-cover" /><PinPad title="Profil protégé" subtitle={`Entre le code de « ${view.profile.name} » pour le modifier`} error={lockLeft > 0 ? `Trop d'essais. Nouvelle tentative dans ${lockLeft} s.` : err} busy={busy || lockLeft > 0} onSubmit={submitGuardPin} onCancel={() => { setErr(''); guardFails.current = 0; setLockLeft(0); setView({ k: 'pick' }); }} /></div></div>;
   if (view.k === 'parentPin') return <div className="pf-overlay"><div className="pf-shell"><PinPad title="Code parental" subtitle="Cette action demande le PIN parent" error={err} busy={busy} onSubmit={(pin) => view.then === 'save' ? doSave(pin) : view.profile && doDelete(view.profile, pin)} onCancel={() => { setErr(''); setView({ k: 'pick' }); }} /></div></div>;
 
   if (view.k === 'edit') {
@@ -107,7 +157,7 @@ export default function ProfileGate() {
   return <div className="pf-overlay"><div className="pf-shell">
     <p className="pf-title">Qui regarde ?</p><p className="pf-sub">{user?.username} · {profiles.length}/5 profils</p>
     {loading ? <div className="mt-10 flex justify-center"><Loader2 className="h-6 w-6 animate-spin opacity-50" /></div> : <div className="pf-grid">
-      {profiles.map((p) => <button key={p.id} type="button" className="pf-card" data-testid="profile-card" onClick={() => manage ? openEdit(p) : pick(p)}><span className="pf-ava"><img src={avatarUrlOf(p.avatar)} onError={avatarFallback} alt="" />{manage && <span className="absolute inset-0 grid place-items-center bg-black/55"><Pencil className="h-6 w-6" /></span>}{!manage && p.is_kid && <span className="pf-badge kid"><Baby className="h-3 w-3" />{p.max_age}+</span>}{!manage && !p.is_kid && p.has_pin && <span className="pf-badge pin"><Lock className="h-3 w-3" /></span>}</span><span className="pf-name">{p.name}</span></button>)}
+      {profiles.map((p) => <button key={p.id} type="button" className="pf-card" data-testid="profile-card" onClick={() => manage ? (p.has_pin ? guardEdit(p) : openEdit(p)) : pick(p)}><span className="pf-ava"><img src={avatarUrlOf(p.avatar)} onError={avatarFallback} alt="" />{manage && <span className="absolute inset-0 grid place-items-center bg-black/55"><Pencil className="h-6 w-6" /></span>}{!manage && p.is_kid && <span className="pf-badge kid"><Baby className="h-3 w-3" />{p.max_age}+</span>}{!manage && !p.is_kid && p.has_pin && <span className="pf-badge pin"><Lock className="h-3 w-3" /></span>}</span><span className="pf-name">{p.name}</span></button>)}
       {profiles.length < 5 && <button type="button" className="pf-card pf-add" onClick={() => openEdit(null)}><span className="pf-ava"><Plus className="h-8 w-8" /></span><span className="pf-name">Ajouter</span></button>}
     </div>}
     <p className="pin-err">{err}</p><div className="pf-actions"><button type="button" className="pf-btn" data-testid="manage-profiles-btn" onClick={() => setManage((v) => !v)}><Pencil className="h-4 w-4" />{manage ? 'Terminé' : 'Gérer les profils'}</button></div>
