@@ -56,7 +56,9 @@ function ageFromCertifications(certs?: string[] | null): number {
     let age = ratingAge(rating);
     if (rating === 'R' && country !== 'US' && country !== 'GB') age = null;
     if (age === null || age < 0 || age > 21) continue;
-    if (age >= 16 || ADULT_CODES.has(rating)) adultProof = Math.max(adultProof, age);
+    // Preuve adulte = code adulte UNIVOQUE uniquement (miroir de age-rating.ts,
+    // BUG 3 : un chiffre étranger >= 16 ne relève plus le marché primaire).
+    if (ADULT_CODES.has(rating)) adultProof = Math.max(adultProof, age);
     const known = byCountry.get(country);
     if (known === undefined || age > known) byCountry.set(country, age);
   }

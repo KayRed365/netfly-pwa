@@ -29,9 +29,16 @@ describe('ageFromCertifications (marché primaire, QA Phase 3.2)', () => {
   it('aucun marché de référence : repli sur le max des classifications connues', () => {
     expect(ageFromCertifications(['AR:13'])).toBe(13);
   });
-  it('preuve adulte d’importe quel pays : elle bloque (max strict)', () => {
-    // AU:G (marché primaire) mais AR:18 est une preuve adulte univoque → 18.
-    expect(ageFromCertifications(['AR:18', 'AU:G'])).toBe(18);
+  it("preuve adulte UNIVOQUE d'importe quel pays : elle bloque (max strict)", () => {
+    // AU:G (marché primaire) mais US:TV-MA est un code adulte univoque → 18.
+    expect(ageFromCertifications(['AU:G', 'US:TV-MA'])).toBe(18);
+    expect(ageFromCertifications(['AU:G', 'GB:R18'])).toBe(18);
+  });
+  it('BUG 3 : un chiffre étranger >= 16 ne relève plus le marché primaire', () => {
+    // Le Grinch : US:PG (marché primaire = 10) ; MY:18PL est une
+    // sur-classification étrangère — le marché primaire US->FR décide.
+    expect(ageFromCertifications(['US:PG', 'MY:18PL', 'SG:M18'])).toBe(10);
+    expect(ageFromCertifications(['AU:G', 'AR:18'])).toBe(0);
   });
   it('« R » hors US/GB : code étranger orphelin, ignoré', () => {
     // FR:U décide (0) ; le R de AT n’est pas une preuve adulte US/GB.

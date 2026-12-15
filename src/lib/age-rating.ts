@@ -27,10 +27,9 @@ export function ageOf(rating?: string | number | null): number {
 
 /** Marché primaire : US d'abord, puis FR, puis les autres grands marchés. */
 const MARKET_ORDER = ['US', 'FR', 'GB', 'CA', 'AU', 'BR', 'DE'];
-/** Codes réservés aux adultes dans n'importe quel système. */
+/** Codes réservés aux adultes dans n'importe quel système — seuls à relever
+ *  globalement l'âge (BUG 3 : un chiffre étranger >= 16 ne décide plus). */
 const ADULT_CODES = new Set(['TV-MA', 'NC-17', 'X', 'XXX', 'AO', 'R18', 'MA15+', '18+']);
-/** Seuil de preuve adulte : toute classification >= 16 relève l'âge (max strict). */
-const ADULT_FLOOR = 16;
 
 function parseCert(raw: string): { country: string; rating: string } | null {
   const s = String(raw).toUpperCase().trim();
@@ -62,9 +61,12 @@ function ratingAge(rating: string): number | null {
  * Désormais, même règle que le serveur (modules/kids_gate.py) :
  *  1. Marché primaire PAR ORDRE : US décide ; si les US ne classent pas le
  *     titre, FR, puis GB/CA/AU/BR/DE. Un seul marché de référence.
- *  2. Preuve adulte GLOBALE : toute classification clairement adulte (>= 16
- *     ou code adulte univoque) d'importe quel pays relève l'âge (max strict).
- *     « R » hors US/GB = code étranger orphelin : pas une preuve adulte.
+ *  2. Preuve adulte GLOBALE : uniquement les codes Adultes UNIVOQUES
+ *     (TV-MA, NC-17, X, XXX, AO, R18, MA15+, 18+). BUG 3 (QA réelle du
+ *     2026-12-15) : l'ancienne règle « tout chiffre >= 16 relève » faisait
+ *     décider des codes étrangers de sur-classification (MY:18PL sur Le
+ *     Grinch US:PG, SG:M18…) — exactement le « max multi-pays » que la
+ *     mission interdit. Le marché primaire US->FR décide.
  *  3. Aucune classification reconnue = 18 (fail-closed conservé).
  */
 export function ageFromCertifications(certs?: string[] | null): number {
@@ -78,7 +80,9 @@ export function ageFromCertifications(certs?: string[] | null): number {
     // « R » isolé hors US/GB : système étranger sans rapport — ignoré.
     if (cert.rating === 'R' && cert.country !== 'US' && cert.country !== 'GB') age = null;
     if (age === null || age < 0 || age > 21) continue;
-    if (age >= ADULT_FLOOR || ADULT_CODES.has(cert.rating)) {
+    // Preuve adulte : code adulte UNIVOQUE uniquement (jamais un chiffre
+    // étranger >= 16 — voir BUG 3, marché primaire US->FR).
+    if (ADULT_CODES.has(cert.rating)) {
       adultProof = Math.max(adultProof, age);
     }
     const known = byCountry.get(cert.country);

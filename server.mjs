@@ -187,6 +187,76 @@ function genreAge(item) {
   return 16;
 }
 
+// === BUG 3 (QA réelle 2026-12-15) : le repli GENRES ne doit jamais réadmettre
+// un titre que la barrière certifications vient d'écarter (Wildwood US:PG-13,
+// Black Clover US:TV-14 sur un profil 12 ans, réadmis par genre Animation).
+// Décision finale = marché PRIMAIRE US->FR (miroir exact de age-rating.ts) :
+// un candidat du repli dont la classification primaire dépasse max_age est
+// retiré ; le repli ne sauve que les titres SANS classification exploitable.
+const CERT_LABELS = {
+  G: 0, U: 0, TP: 0, ALL: 0, AL: 0, A: 0, L: 0, T: 0, TE: 0, AA: 0,
+  TOUSPUBLICS: 0, TOUTPUBLICS: 0,
+  PG: 10, M: 12, MA: 15, 'M/12': 12,
+  'PG-13': 13, 'TV-Y': 0, 'TV-G': 0, 'TV-Y7': 7, 'TV-Y7-FV': 7, 'TV-PG': 10, 'TV-14': 14,
+  R: 17, 'TV-MA': 18, 'NC-17': 18, X: 18, XXX: 18,
+  '12A': 12, '15A': 15, '16+': 16, '18+': 18,
+};
+const CERT_MARKET_ORDER = ['US', 'FR', 'GB', 'CA', 'AU', 'BR', 'DE'];
+const CERT_ADULT_CODES = new Set(['TV-MA', 'NC-17', 'X', 'XXX', 'AO', 'R18', 'MA15+', '18+']);
+const certAgeCache = new Map(); // id -> { t, age|null }
+
+function certRatingAge(rating) {
+  if (rating in CERT_LABELS) return CERT_LABELS[rating];
+  const digits = rating.replace(/[^0-9]/g, '');
+  if (!digits) return null;
+  const n = parseInt(digits, 10);
+  return Number.isFinite(n) ? n : null;
+}
+
+function primaryCertAge(certs) {
+  if (!Array.isArray(certs) || !certs.length) return null;
+  const byCountry = new Map();
+  let adultProof = 0;
+  for (const raw of certs) {
+    const s = String(raw || '').toUpperCase().trim();
+    const i = s.indexOf(':');
+    const country = i >= 0 ? s.slice(0, i).trim() : '';
+    const rating = (i >= 0 ? s.slice(i + 1) : s).replace(/\s+/g, '');
+    if (!rating) continue;
+    let age = certRatingAge(rating);
+    if (rating === 'R' && country !== 'US' && country !== 'GB') age = null;
+    if (age === null || age < 0 || age > 21) continue;
+    if (CERT_ADULT_CODES.has(rating)) adultProof = Math.max(adultProof, age);
+    const known = byCountry.get(country);
+    if (known === undefined || age > known) byCountry.set(country, age);
+  }
+  for (const country of CERT_MARKET_ORDER) {
+    const base = byCountry.get(country);
+    if (base !== undefined) return Math.max(base, adultProof);
+  }
+  let max = 0;
+  for (const a of byCountry.values()) max = Math.max(max, a);
+  return max > 0 ? Math.max(max, adultProof) : null;
+}
+
+/** Âge du marché primaire d'un titre (cache 1 h). null = inconnu/échec. */
+async function certAgeOf(id) {
+  const key = String(id || '');
+  if (!key) return null;
+  const hit = certAgeCache.get(key);
+  if (hit && Date.now() - hit.t < 3600e3) return hit.age;
+  let age = null;
+  try {
+    const j = await fetchUpstreamJson(`/v2/title/${encodeURIComponent(key)}`, '');
+    age = primaryCertAge(j && j.certifications);
+  } catch {
+    age = null; // fiche injoignable : la décision genre reste appliquée
+  }
+  certAgeCache.set(key, { t: Date.now(), age });
+  if (certAgeCache.size > 4000) certAgeCache.delete(certAgeCache.keys().next().value);
+  return age;
+}
+
 async function fetchUpstreamJson(upstreamPath, qs) {
   const r = await fetch(API_UPSTREAM + upstreamPath + qs, {
     headers: {
@@ -233,7 +303,25 @@ async function handleKidsGate(req, res, upstreamPath, qs, originalUrl) {
     // Union : la liste complète, restreinte aux titres validés par l'API ou
     // admis par le repli genres — dans l'ordre de pertinence de la liste.
     const inGated = new Set(gatedVal.items.map((x) => String(x && x.id)));
-    const merged = fullItems.filter((i) => inGated.has(String(i && i.id)) || genreAge(i) <= maxAge);
+    // BUG 3 : les candidats du repli (rejetés par la barrière certifications)
+    // sont re-vérifiés sur leur classification PRIMAIRE US->FR avant réadmission.
+    const candidates = fullItems
+      .filter((i) => !inGated.has(String(i && i.id)) && genreAge(i) <= maxAge)
+      .slice(0, 80);
+    const blocked = new Set();
+    let ci = 0;
+    const runCheck = async () => {
+      while (ci < candidates.length) {
+        const it = candidates[ci++];
+        const age = await certAgeOf(it && it.id);
+        if (age !== null && age > maxAge) blocked.add(String(it && it.id));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(8, candidates.length) }, runCheck));
+    if (blocked.size) console.log(`[kids-gate] repli genres : ${blocked.size} titre(s) écarté(s) par la classification primaire (> ${maxAge})`);
+    const merged = fullItems.filter((i) =>
+      inGated.has(String(i && i.id)) || (genreAge(i) <= maxAge && !blocked.has(String(i && i.id)))
+    );
     for (const i of gatedVal.items) {
       if (!merged.some((m) => String(m && m.id) === String(i && i.id))) merged.push(i);
     }
