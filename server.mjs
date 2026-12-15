@@ -156,6 +156,105 @@ async function proxyApi(req, res, originalUrl) {
   }
 }
 
+// === Barrière Jeunesse v2 (Phase 3.3 — QA 2026-12) =====================
+// L'API v2 applique sa barrière certifications quand kids=1&max_age=N est
+// passé (echo « kids: true »), mais son fail-closed (classification inconnue
+// = 18) rendait la recherche quasi vide sur les profils 12/14 : les titres
+// sans classification IMDb disparaissaient tous, et une série TV-Y7 comme
+// Gravity Falls était rejetée à cause d'un code étranger exotique.
+//
+// La passerelle applique SA barrière en UNION avec celle de l'API :
+//  1. réponse API AVEC kids (titres certifiés ≤ N) — conservée telle quelle ;
+//  2. réponse API SANS kids, filtrée par le REPLI GENRES (titres sans
+//     classification) :
+//       - Animation / Famille / Jeunesse → 0 (visible dès 12 ans) ;
+//       - Horreur / Thriller / Crime / Guerre / Érotique → 18 (bloqué) ;
+//       - sinon → 16 (visible dès 16 ans, bloqué en 12/14) ;
+//  3. fusion dédupliquée dans l'ordre de pertinence de la liste complète.
+// L'union ne peut qu'AJOUTER des titres à la réponse de l'API (jamais en
+// retirer) : les décisions par certifications restent la base. Le contrôle
+// strict par certifications reste appliqué sur la fiche (garde client + PIN).
+const KIDS_GATE_PATHS = /^\/v2\/(?:search|trending|charts)$/;
+const KID_GENRES_RE = /(animation|famille|family|jeunesse|kids?|enfants|dessin|court[- ]métrage|puppet|marionnette)/i;
+const ADULT_GENRES_RE = /(horreur|horror|épouvante|epouvante|thriller|crime|policier|guerre|war|érotique|erotique|erotic|pornographi)/i;
+const gateCache = new Map(); // clé|N -> { t, v }
+
+function genreAge(item) {
+  const g = Array.isArray(item && item.genres) ? item.genres.join('|') : '';
+  if (!g) return 18; // sans aucun genre : fail-closed (dernier recours)
+  if (KID_GENRES_RE.test(g)) return 0;
+  if (ADULT_GENRES_RE.test(g)) return 18;
+  return 16;
+}
+
+async function fetchUpstreamJson(upstreamPath, qs) {
+  const r = await fetch(API_UPSTREAM + upstreamPath + qs, {
+    headers: {
+      'X-API-Key': API_KEY,
+      'User-Agent': 'netfly-pwa',
+      'Accept': 'application/json',
+      'Accept-Language': 'fr',
+    },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(25_000),
+  });
+  if (!r.ok) throw new Error(`upstream ${r.status}`);
+  return await r.json();
+}
+
+async function handleKidsGate(req, res, upstreamPath, qs, originalUrl) {
+  const params = new URLSearchParams(qs.startsWith('?') ? qs.slice(1) : qs);
+  const maxAge = Number(params.get('max_age'));
+  if (params.get('kids') !== '1' || !Number.isFinite(maxAge) || maxAge >= 18) {
+    return proxyApi(req, res, originalUrl); // profil non restreint : proxy simple
+  }
+  const base = new URLSearchParams(params);
+  base.delete('kids');
+  base.delete('max_age');
+  const withKids = new URLSearchParams(base);
+  withKids.set('kids', '1');
+  withKids.set('max_age', String(maxAge));
+  const cacheKey = `${upstreamPath}|${maxAge}|${base.toString()}`;
+  const hit = gateCache.get(cacheKey);
+  if (hit && Date.now() - hit.t < 120e3) {
+    return send(res, 200, JSON.stringify(hit.v), { 'Content-Type': 'application/json', 'Cache-Control': 'private, max-age=120' });
+  }
+  // Les deux variantes en parallèle : barrière certifications de l'API
+  // (avec kids) et liste complète (pour le repli genres).
+  let failure = null;
+  const [full, gated] = await Promise.all([
+    fetchUpstreamJson(upstreamPath, `?${base.toString()}`).catch((e) => { failure = e; return null; }),
+    fetchUpstreamJson(upstreamPath, `?${withKids.toString()}`).catch((e) => { failure = e; return null; }),
+  ]);
+  const fullItems = Array.isArray(full && full.items) ? full.items : null;
+  const gatedVal = gated && Array.isArray(gated.items) ? gated : null;
+  let out = null;
+  if (gatedVal && fullItems) {
+    // Union : la liste complète, restreinte aux titres validés par l'API ou
+    // admis par le repli genres — dans l'ordre de pertinence de la liste.
+    const inGated = new Set(gatedVal.items.map((x) => String(x && x.id)));
+    const merged = fullItems.filter((i) => inGated.has(String(i && i.id)) || genreAge(i) <= maxAge);
+    for (const i of gatedVal.items) {
+      if (!merged.some((m) => String(m && m.id) === String(i && i.id))) merged.push(i);
+    }
+    out = { ...gatedVal, items: merged, count: merged.length, kids: true, max_age: maxAge, gate: 'bff-union' };
+  } else if (gatedVal) {
+    out = gatedVal; // seule l'API a répondu : sa barrière fait foi (echo préservé)
+  } else if (fullItems) {
+    // L'API n'a pas traité kids (version ancienne) : repli genres appliqué ici.
+    const merged = fullItems.filter((i) => genreAge(i) <= maxAge);
+    out = { ...full, items: merged, count: merged.length, kids: true, max_age: maxAge, gate: 'bff-genres' };
+  } else {
+    console.log(`[kids-gate] ${upstreamPath} max_age=${maxAge} → upstream en échec (${String((failure && failure.message) || failure).slice(0, 80)})`);
+    return send(res, 502, JSON.stringify({ error: 'upstream_unreachable' }),
+      { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  }
+  gateCache.set(cacheKey, { t: Date.now(), v: out });
+  if (gateCache.size > 200) gateCache.delete(gateCache.keys().next().value);
+  console.log(`[kids-gate] ${upstreamPath} max_age=${maxAge} → ${out.count} résultat(s) (gate=${out.gate})`);
+  send(res, 200, JSON.stringify(out), { 'Content-Type': 'application/json', 'Cache-Control': 'private, max-age=120' });
+}
+
 // === Résolution de flux (/extract) =====================================
 // Règle d'or QA (2026-12, MISSION FINALE) : LES EXTRACTEURS CLOUDSTREAM JVM
 // PARTOUT, L'IFRAME EN DERNIER RECOURS. Le BFF appelle d'abord le résolveur
@@ -413,6 +512,7 @@ http.createServer((req, res) => {
       status: 'ok',
       uptime_s: Math.round((Date.now() - startedAt) / 1000),
       bff: Boolean(API_UPSTREAM && API_KEY),
+      kidsGate: Boolean(API_UPSTREAM && API_KEY),
       probe: true,
       extract: Boolean(ONYX_UPSTREAM && ONYX_RESOLVE_KEY),
       resolverJvm: Boolean(RESOLVER_JVM_URL),
@@ -421,7 +521,15 @@ http.createServer((req, res) => {
 
   if (pathname === '/probe') return void handleProbe(req, res);
   if (pathname === '/extract') return void handleExtract(req, res);
-  if (pathname === '/api' || pathname.startsWith('/api/')) return proxyApi(req, res, req.url);
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
+    // Phase 3.3 : barrière Jeunesse v2 sur les endpoints de liste v2.
+    const iq = req.url.indexOf('?');
+    const upPath = (iq >= 0 ? req.url.slice(0, iq) : req.url).replace(/^\/api/, '') || '/';
+    if (KIDS_GATE_PATHS.test(upPath)) {
+      return void handleKidsGate(req, res, upPath, iq >= 0 ? req.url.slice(iq) : '', req.url);
+    }
+    return proxyApi(req, res, req.url);
+  }
   if (pathname === '/pfp' || pathname.startsWith('/pfp/')) return void proxyPfp(res, pathname.slice('/pfp'.length) || '/catalog.json');
 
   // Anti traversée de répertoire : le chemin résolu doit rester sous dist/
