@@ -13,7 +13,8 @@ import PlayerModal, { filterPremiumPlayers } from '@/components/ui/player-modal'
 import { forYou } from '@/lib/taste';
 import { removeFromHistory, clearHistory, mergeHistory } from '@/lib/history';
 import { fetchContinueWatching } from '@/lib/profile-history';
-import { extractedSources, sourceLabel } from '@/lib/extractors';
+import { extractedSources } from '@/lib/extractors';
+import { buildPlayOptions, type PlayOption } from '@/lib/play-options';
 import { getEpisodeSources } from '@/lib/catalog-episodes';
 import {
   getTrending,
@@ -36,7 +37,7 @@ import {
   type WatchingItem,
 } from '@/lib/api';
 
-type PlayOption = { url: string; player: string; version: string };
+// PlayOption est importé de lib/play-options (BUG 5 : pipeline partagé).
 
 type ResumeState = {
   title: string;
@@ -225,11 +226,13 @@ export default function Index() {
           }).catch(() => []),
         ]);
         const hosted = await resolveTokens(fsList as Array<{ id?: string; hoster?: string; lang?: string }>);
-        const seen = new Set<string>();
-        const options = filterPremiumPlayers([
-          ...direct.map((s) => ({ url: s.url, player: sourceLabel(s), version: s.lang || 'VF' })),
-          ...hosted,
-        ]).filter((o) => (seen.has(o.url) ? false : (seen.add(o.url), true)));
+        // BUG 5 (QA réelle 2026-12) : le chemin « Continuer à regarder » utilisait
+        // un pipeline DIFFÉRENT de la fiche détail — pas d'extraction des
+        // hébergeurs en flux directs, pas de dédup des panneaux — d'où « 4
+        // sources, 0 direct, que des iframes » contre « 11 sources, 6 directes »
+        // depuis la fiche. Même pipeline désormais (lib/play-options) : le
+        // compteur affiché est IDENTIQUE à celui de la fiche détail.
+        const options = filterPremiumPlayers(await buildPlayOptions(direct, hosted));
 
         if (!options.length) {
           toast.error(`Aucune source ne répond pour « ${item.title} » pour l'instant.`);
