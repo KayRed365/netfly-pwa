@@ -77,7 +77,10 @@ function hosterName(raw: string, url: string): string {
   if (/ansembed/i.test(host)) return 'Ansembed';
   if (/smoothpre/i.test(host)) return 'Smoothpre';
   if (/dood|d0o0d|ds2play|dsvplay/i.test(host)) return 'Dood';
-  if (/^\/e\/[a-z0-9]{10,16}\/?$/i.test(pathname)) return 'Voe';
+  // Phase 5.2 (QA 2026-12) : les miroirs Voe tournent leurs domaines en
+  // permanence (trakx.lol, teresapoliticallearn.com, megankiddifference.com…)
+  // mais gardent le chemin /e/<id> : c'est l'empreinte fiable de la famille.
+  if (/^\/e\/[a-z0-9]{8,24}\/?$/i.test(pathname)) return 'Voe';
   if (KNOWN.test(name)) return name;
   return name || 'Lecteur';
 }
@@ -120,7 +123,7 @@ function searchVariants(p: ExtractQuery): string[] {
     push(raw);
     push(
       raw
-        .replace(/[,:–—-]?\s*(la\s+)?s[ée]rie\s+anim[ée]e\s*$/i, '')
+        .replace(/[,:–—-]?\s*(la\s+)?s[ée]rie\s+anim[ée]\s*$/i, '')
         .replace(/[,:–—-]?\s*(the\s+)?animated\s+series\s*$/i, '')
         .replace(/\s+animated\s*$/i, '')
         .replace(/[,:–—-]?\s*(le\s+)?dessin\s+anim[ée]\s*$/i, '')
@@ -177,6 +180,74 @@ function isTorrentish(url: string): boolean {
 }
 const IS_NATIVE_APP = typeof window !== 'undefined' && !!(window as unknown as { __TAURI__?: unknown }).__TAURI__;
 
+/**
+ * Phase 5.3 (QA 2026-12) : jeton média d'un lien hébergeur. Le même épisode
+ * chez le même hébergeur apparaît souvent DEUX fois dans l'amont : le flux
+ * déjà extrait (…/hls2/…/<id>_/master.m3u8) ET l'iframe d'origine
+ * (embed-<id>.html). Le jeton est l'identifiant partagé des deux formes.
+ */
+export function mediaIdOf(url: string): string | null {
+  const u = String(url || '');
+  // Formes observées en réel : …/hls2/02/05876/<id>_,l,n,h,….m3u8 (Uqload),
+  // …/engine/download/01/18486/<id>_n.mp4 (miroirs Voe), embed-<id>.html
+  // (Uqload/Ansembed), /e/<id> (Voe et ses miroirs tournants).
+  let m = u.match(/\/(?:hls2|engine)\/(?:[^/]+\/){2,3}([a-z0-9]{8,24})_/i);
+  if (m) return m[1].toLowerCase();
+  m = u.match(/embed-([a-z0-9]{8,24})\.html?/i);
+  if (m) return m[1].toLowerCase();
+  m = u.match(/\/e\/([a-z0-9]{8,24})(?:\/?#|$)/i);
+  if (m) return m[1].toLowerCase();
+  return null;
+}
+
+/** Clé d'hébergeur canonique pour le regroupement des panneaux. */
+function hosterKeyOf(s: { hoster: string; url: string }): string {
+  const h = String(s.hoster || '').toLowerCase();
+  if (/ansembed|kerapoxy/.test(h)) return 'ansembed';
+  if (/uqload/.test(h)) return 'uqload';
+  if (/voe/.test(h)) return 'voe';
+  if (/dood|d0o0d|ds2play|dsvplay/.test(h)) return 'dood';
+  if (/filemoon|moon/.test(h)) return 'filemoon';
+  if (/vidmoly|vidzy/.test(h)) return 'vidzy';
+  if (/multiup/.test(h)) return 'multiup';
+  if (/smoothpre/.test(h)) return 'smoothpre';
+  try {
+    return new URL(s.url).hostname.replace(/^www\./, '').split('.').slice(-2)[0].toLowerCase();
+  } catch {
+    return h;
+  }
+}
+
+const PANEL_RANK = (t: ExtractedSource['type']) => (t === 'hls' ? 0 : t === 'mp4' ? 1 : 2);
+
+/**
+ * Phase 5.3 (mission ANSEMBED) : un seul panneau par (hébergeur, média) — le
+ * flux direct gagne, l'iframe hébergeur du MÊME média disparaît. Une iframe
+ * sans flux extrait reste affichée (règle BUG 1 : jamais de source perdue).
+ * Jamais les deux panneaux pour le même contenu.
+ */
+export function dedupeProviderPanels(list: ExtractedSource[]): ExtractedSource[] {
+  const bestRank = new Map<string, number>();
+  for (const s of list) {
+    const id = mediaIdOf(s.url);
+    if (!id) continue;
+    const key = `${hosterKeyOf(s)}|${id}`;
+    const r = PANEL_RANK(s.type);
+    const prev = bestRank.get(key);
+    if (prev === undefined || r < prev) bestRank.set(key, r);
+  }
+  const emitted = new Set<string>();
+  return list.filter((s) => {
+    const id = mediaIdOf(s.url);
+    if (!id) return true;
+    const key = `${hosterKeyOf(s)}|${id}`;
+    if (emitted.has(key)) return false;
+    if (PANEL_RANK(s.type) !== bestRank.get(key)) return false;
+    emitted.add(key);
+    return true;
+  });
+}
+
 /** Déduplique par empreinte (même hash/chemin média + même langue), garde la première. */
 export function dedupeSources<T extends { url: string; lang?: string }>(list: T[]): T[] {
   const seen = new Set<string>();
@@ -201,7 +272,7 @@ export function mergeSourceLists(native: ExtractedSource[], player: ExtractedSou
   ].filter((s) => IS_NATIVE_APP || !isTorrentish(s.url));
   const kept = all.filter((s) => !!s.url);
   const nativeKeys = new Set(native.map((s) => sourceFingerprint(s.url, s.lang)));
-  return dedupeSources(kept).sort((a, b) => {
+  return dedupeProviderPanels(dedupeSources(kept)).sort((a, b) => {
     const na = nativeKeys.has(sourceFingerprint(a.url, a.lang)) ? 0 : 1;
     const nb = nativeKeys.has(sourceFingerprint(b.url, b.lang)) ? 0 : 1;
     if (na !== nb) return na - nb;
