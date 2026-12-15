@@ -204,7 +204,17 @@ const TTL = {
 
 const certsOf = async (id: string) => (await getTitle(id)).certifications;
 
-async function kidSafe<R extends { items: TitleCard[]; count: number }>(r: R): Promise<R> {
+async function kidSafe<R extends { items: TitleCard[]; count: number; kids?: boolean }>(r: R): Promise<R> {
+  // Phase 3.3 (QA 2026-12) : le client ne re-filtre JAMAIS une réponse que le
+  // serveur a déjà filtrée. Quand la requête porte kids=1&max_age=N, l'API
+  // (et la passerelle BFF) appliquent la barrière et répondent avec l'echo
+  // `kids: true` : refiltrer ici provoquait des rafales d'appels fiche-par-
+  // fiche et, au moindre échec, une liste vide (« Aucun résultat ») sur les
+  // profils 12/14/16. L'echo absent (API ancienne) garde la seconde barrière
+  // client, désormais avec repli sur les genres au lieu du fail-closed
+  // aveugle. Le contrôle strict par certifications reste sur la fiche
+  // (title-parental-guard).
+  if (r.kids === true) return r;
   const items = await filterForKids(r.items || [], certsOf);
   return items === r.items ? r : { ...r, items, count: items.length };
 }
@@ -213,7 +223,7 @@ async function kidSafe<R extends { items: TitleCard[]; count: number }>(r: R): P
 export async function getTrending(kind: 'movie' | 'series', limit = 24) {
   const max = kidMaxAge();
   return kidSafe(
-    await get<{ kind: string; count: number; items: TitleCard[] }>(
+    await get<{ kind: string; count: number; items: TitleCard[]; kids?: boolean; max_age?: number }>(
       `/v2/trending?kind=${kind}&limit=${limit}${kidsParams(max)}`,
       TTL.trending
     )
@@ -224,7 +234,7 @@ export async function getTrending(kind: 'movie' | 'series', limit = 24) {
 export async function getChart(name: ChartName | KidsChartName, limit = 40) {
   const max = kidMaxAge();
   return kidSafe(
-    await get<{ name: string; count: number; items: TitleCard[] }>(
+    await get<{ name: string; count: number; items: TitleCard[]; kids?: boolean; max_age?: number }>(
       `/v2/charts?name=${name}&limit=${limit}${kidsParams(max)}`,
       TTL.charts
     )
@@ -243,7 +253,7 @@ export async function searchTitles(query: string, kind?: 'movie' | 'series') {
   const suffix = kind ? `&kind=${kind}` : '';
   const max = kidMaxAge();
   return kidSafe(
-    await get<{ query: string; count: number; items: TitleCard[] }>(
+    await get<{ query: string; count: number; items: TitleCard[]; kids?: boolean; max_age?: number }>(
       `/v2/search?q=${encodeURIComponent(query)}${suffix}${kidsParams(max)}`,
       TTL.search
     )

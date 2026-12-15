@@ -57,7 +57,7 @@ function ratingAge(rating: string): number | null {
  * l'ancien mode strict retenait l'âge le PLUS ÉLEVÉ parmi TOUTES les
  * classifications reconnues, tous pays confondus. Un code exotique (BR:12,
  * CA:PG, SG:NC16…) hissait une série TV-Y7 (7 ans) au-dessus de 12 et la
- * bloque pour un profil Enfant — exactement le bug rapporté.
+ * bloquait pour un profil Enfant — exactement le bug rapporté.
  *
  * Désormais, même règle que le serveur (modules/kids_gate.py) :
  *  1. Marché primaire PAR ORDRE : US décide ; si les US ne classent pas le
@@ -96,4 +96,30 @@ export function ageFromCertifications(certs?: string[] | null): number {
 /** Un titre est-il visible pour un profil Enfant d'âge maximal `maxAge` ? */
 export function allowedForKid(certs: string[] | null | undefined, maxAge: number): boolean {
   return ageFromCertifications(certs) <= maxAge;
+}
+
+/* ── Phase 3.3 (QA 2026-12) : repli par genres quand AUCUNE classification ── */
+
+/** Genres Jeunesse (FR/EN) : le titre est traité comme ≤ 12 ans. */
+const KID_GENRES = /(animation|famille|family|jeunesse|kids?|enfants|dessin|court[- ]métrage|puppet|marionnette)/i;
+/** Genres adultes (FR/EN) : le titre est traité comme 18+. */
+const ADULT_GENRES = /(horreur|horror|épouvante|epouvante|thriller|crime|policier|guerre|war|érotique|erotique|erotic|pornographi)/i;
+
+/**
+ * Repli INTELLIGENT quand un titre n'a AUCUNE classification exploitable
+ * (Phase 3.3 — la recherche ne devait plus renvoyer « Aucun résultat » sur
+ * les profils 12/14/16 faute de classification IMDb précise) :
+ *  - genre Animation / Famille / Jeunesse → 0 (visible dès 12 ans) ;
+ *  - genre Horreur / Thriller / Crime / Guerre / Érotique → 18 (bloqué) ;
+ *  - sinon → 16 (visible dès 16 ans, bloqué en 12/14).
+ * Aucune liste de genres → 18 (fail-closed conservé en dernier recours).
+ * Même règle que la barrière de la passerelle (server.mjs) et que le repli du
+ * filtre client (kids-filter.ts) : une seule logique, testée ici.
+ */
+export function ageFallbackFromGenres(genres?: string[] | null): number {
+  const g = (genres || []).join('|');
+  if (!g) return 18;
+  if (KID_GENRES.test(g)) return 0;
+  if (ADULT_GENRES.test(g)) return 18;
+  return 16;
 }

@@ -49,3 +49,4 @@ doivent jamais être invoqués comme preuve du bon comportement en prod.
 | `subtitles-real` | **BUG 2** — Vikings S1E1 : cliquer un sous-titre l'active (`mode='showing'` + cues) |
 | `pfp-picker-real` | **BUG 3** — « Changer la photo » ouvre le picker complet partout |
 | `kids-hot-real` | **BUG 4** — profil 12 ans : « Les plus chauds » sans contenu 16+ |
+| `kids-search-real` | **PHASE 3.3** — recherche 12/14/16/18 ans : Bluey, Gravity Falls, Avatar toujours trouvés ; Dexter invisible en 12/14, visible en 18 (barrière serveur + repli genres, client sans re-filtrage) |

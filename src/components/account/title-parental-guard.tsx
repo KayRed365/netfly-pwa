@@ -3,6 +3,7 @@ import { Baby, Lock, LockOpen, ShieldAlert, Loader2 } from 'lucide-react';
 import { useParams } from 'react-router-dom';
 import { getTitle, type TitleDetails } from '@/lib/catalog';
 import { allowedFor, ageFromCertifications, setTitleLock, profileError } from '@/lib/profiles';
+import { ageFallbackFromGenres } from '@/lib/age-rating';
 import { isAgeRestricted } from '@/lib/kids-filter';
 import { useProfile, refreshLocks } from '@/hooks/use-profile';
 import PinPad from './pin-pad';
@@ -42,7 +43,18 @@ export default function TitleParentalGuard() {
     const x = title as unknown as Record<string, unknown> | null;
     const certs = x?.certifications;
     if (Array.isArray(certs) && certs.length) return ageFromCertifications(certs as string[]);
-    return (x?.age_rating ?? x?.certification ?? x?.rated ?? x?.content_rating) as string | number | undefined;
+    const legacy = (x?.age_rating ?? x?.certification ?? x?.rated ?? x?.content_rating) as
+      | string
+      | number
+      | undefined
+      | null;
+    if (legacy !== undefined && legacy !== null && legacy !== '') return legacy;
+    // Phase 3.3 : fiche sans AUCUNE classification → repli sur les genres
+    // (Animation/Famille → 0 ; Horreur/Thriller/Crime/Guerre → 18 ; sinon 16)
+    // au lieu du fail-closed aveugle : un dessin animé sans classification
+    // IMDb ne doit pas être masqué à un profil 12 ans.
+    const genres = x?.genres as string[] | undefined;
+    return Array.isArray(genres) && genres.length ? ageFallbackFromGenres(genres) : undefined;
   }, [title]);
 
   const ageBlocked = Boolean(active && title && !allowedFor(active, rating));

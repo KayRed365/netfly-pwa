@@ -8,7 +8,7 @@
  * Mode strict : l'âge retenu est le plus élevé des pays (voir age-rating.ts).
  */
 import { readActive } from '@/lib/profiles';
-import { ageFromCertifications } from '@/lib/age-rating';
+import { ageFromCertifications, ageFallbackFromGenres } from '@/lib/age-rating';
 
 const ages = new Map<string, number>();
 
@@ -43,7 +43,7 @@ async function pool<T, R>(items: T[], n: number, fn: (x: T) => Promise<R>): Prom
 }
 
 /** Cœur pur du filtre, testable sans profil ni réseau. */
-export async function filterByMaxAge<T extends { id: string }>(
+export async function filterByMaxAge<T extends { id: string; genres?: string[] }>(
   items: T[],
   max: number | null,
   loadCerts: (id: string) => Promise<string[] | undefined>,
@@ -51,11 +51,20 @@ export async function filterByMaxAge<T extends { id: string }>(
   if (max === null || !items.length) return items;
   const verdict = await pool(items, 6, async (it) => {
     if (!ages.has(it.id)) {
+      let age = 18;
       try {
-        ages.set(it.id, ageFromCertifications(await loadCerts(it.id)));
+        const certs = await loadCerts(it.id);
+        // Classification PRÉSENTE : elle décide (même si elle dit 18).
+        // Phase 3.3 : sans classification exploitable, repli INTELLIGENT sur
+        // les genres (Animation/Famille → 0 ; Horreur/Thriller/Crime/Guerre →
+        // 18 ; sinon 16) — un dessin animé sans classification IMDb ne doit
+        // plus disparaître de la recherche d'un profil 12 ans.
+        if (certs && certs.length) age = ageFromCertifications(certs);
+        else age = ageFallbackFromGenres((it as { genres?: string[] }).genres);
       } catch {
-        ages.set(it.id, 18);
+        age = ageFallbackFromGenres((it as { genres?: string[] }).genres);
       }
+      ages.set(it.id, age);
     }
     return (ages.get(it.id) ?? 18) <= max;
   });
