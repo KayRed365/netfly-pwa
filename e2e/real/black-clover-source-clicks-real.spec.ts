@@ -91,6 +91,13 @@ test('BUG 4 : chaque source directe de Black Clover S1E1 lance la lecture ou bas
   log('compteur réel :', text);
   test.skip(directCount === 0, 'aucune source directe aujourd\'hui (amont extracteurs indisponible)');
 
+  // Le menu est encore OUVERT après la mesure : le refermer avant la boucle
+  // (chaque itération ouvre le menu par un clic sur .pb-srcbtn).
+  if (await page.locator('[data-testid="source-item"]').first().isVisible().catch(() => false)) {
+    await page.locator('.pb-srcbtn').click();
+    await page.waitForTimeout(400);
+  }
+
   // Clic sur CHAQUE source marquée « Flux direct ».
   const results: SourceResult[] = [];
   const maxClicks = Math.min(directCount, 11);

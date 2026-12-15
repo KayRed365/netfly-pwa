@@ -33,7 +33,7 @@ async function wakeControls(page: Page) {
   await page.waitForTimeout(600);
 }
 
-async function measureQuality(page: Page): Promise<{ bq: Box; frame: Box; hostBar: Box | null } | null> {
+async function measureQuality(page: Page): Promise<{ bq: Box; bc: Box; frame: Box; hostBar: Box | null } | null> {
   await wakeControls(page);
   const frameEl = page.locator('iframe.pb-frame').first();
   const frame = await frameEl.boundingBox();
@@ -41,9 +41,13 @@ async function measureQuality(page: Page): Promise<{ bq: Box; frame: Box; hostBa
   const playerFrame = page.frames().find((f) => /netfly-player/i.test(f.url()));
   if (!playerFrame) return null;
   const bq = await playerFrame.locator('#bQ').boundingBox().catch(() => null);
-  if (!bq) return null;
+  // #bC (Fermer) est le DERNIER bouton de la top-bar : c'est lui qui doit être
+  // collé au bord droit (BUG 7 — avant correctif, le padding 214px le rejetait
+  // au milieu). #bQ sert de point de repère pour les captures.
+  const bc = await playerFrame.locator('#bC').boundingBox().catch(() => null);
+  if (!bq || !bc) return null;
   const hostBar = await page.locator('.pb-winbar').first().boundingBox().catch(() => null);
-  return { bq, frame, hostBar };
+  return { bq, bc, frame, hostBar };
 }
 
 function overlap(a: Box, b: Box): boolean {
@@ -93,16 +97,16 @@ test('BUG 7 : bouton Qualité aligné à droite en mode fenêtre, sous la barre 
   const dir = process.env.PW_REPORT_DIR || 'e2e/real/artifacts';
   try { fs.mkdirSync(dir, { recursive: true }); } catch { /* best-effort */ }
 
-  // ── MODE FENÊTRE (normal) : Qualité à DROITE, pas au milieu ──
+  // ── MODE FENÊTRE (normal) : barre des boutons collée à DROITE ──
   const normal = await measureQuality(page);
-  test.skip(!normal, 'bouton Qualité du lecteur distant non mesurable aujourd\'hui');
-  const rightGapNormal = normal!.frame.x + normal!.frame.width - (normal!.bq.x + normal!.bq.width);
-  log(`mode fenêtre : bord droit Qualité à ${Math.round(rightGapNormal)}px du bord droit de l'iframe`);
+  test.skip(!normal, 'boutons du lecteur distant non mesurables aujourd\'hui');
+  const rightGapNormal = normal!.frame.x + normal!.frame.width - (normal!.bc.x + normal!.bc.width);
+  log(`mode fenêtre : bord droit du bouton Fermer à ${Math.round(rightGapNormal)}px du bord droit de l'iframe (Qualité x=${Math.round(normal!.bq.x)})`);
   await page.screenshot({ path: `${dir}/player-controls-windowed.png`, fullPage: false }).catch(() => undefined);
-  // BUG 7 : avant correctif, le padding de 214 px mettait Qualité à ≥ 214 px du bord.
+  // BUG 7 : avant correctif, le padding de 214 px mettait toute la barre à ≥ 228 px du bord.
   expect(
     rightGapNormal,
-    `le bouton Qualité doit être à droite (écart mesuré : ${Math.round(rightGapNormal)}px) — pas au milieu du player`,
+    `la barre de boutons doit être alignée à droite (écart Fermer mesuré : ${Math.round(rightGapNormal)}px) — pas au milieu du player`,
   ).toBeLessThanOrEqual(80);
 
   // ── MODE CINÉMA : pas de chevauchement avec la barre hôte ──
@@ -113,14 +117,14 @@ test('BUG 7 : bouton Qualité aligné à droite en mode fenêtre, sous la barre 
 
   const cinema = await measureQuality(page);
   test.skip(!cinema, 'mesures cinéma indisponibles');
-  const { bq, hostBar } = cinema!;
+  const { bc, bq, hostBar } = cinema!;
   await page.screenshot({ path: `${dir}/player-controls-cinema.png`, fullPage: false }).catch(() => undefined);
   if (hostBar) {
-    const overlapped = overlap(bq, hostBar);
-    log(`mode cinéma : Qualité sous la barre hôte = ${!overlapped}`);
+    const overlapped = overlap(bc, hostBar) || overlap(bq, hostBar);
+    log(`mode cinéma : boutons du lecteur hors de la zone hôte = ${!overlapped} (Fermer y=${Math.round(bc.y)}, barre hôte bas=${hostBar ? Math.round(hostBar.y + hostBar.height) : 'n/a'})`);
     expect(
       overlapped,
-      'en mode cinéma, le bouton Qualité ne doit PAS être recouvert par la barre hôte (clics fantômes)',
+      'en mode cinéma, les boutons du lecteur (Qualité/Fermer) ne doivent PAS être recouverts par la barre hôte (clics fantômes)',
     ).toBe(false);
   } else {
     log('mode cinéma : barre hôte non visible — aucune zone à réserver');

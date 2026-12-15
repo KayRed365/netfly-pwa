@@ -41,7 +41,11 @@ export function pfpUrl(uuid: string): string { return `${pfpBase()}/icons/${uuid
 export const NEUTRAL_PFP = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1a1306"/><circle cx="32" cy="25" r="11" fill="#C9993F"/><path d="M12 56c2-11 10-17 20-17s18 6 20 17z" fill="#C9993F"/></svg>');
 
 const ANIME = ['aggretsuko','alice in borderland','arcane','beastars','castlevania','cowboy bebop','cyberpunk','devilman','dragon prince','kakegurui','one piece','pokémon','pokemon','sakamoto','she-ra','ultraman','yasuke'];
-const FILMS = ['army of the dead','bird box','bright','damsel','don\'t look up','enola','extraction','glass onion','gray man','irishman','klaus','marriage story','nimona','old guard','pinocchio','rebel moon','red notice','roma','sea beast'];
+/** BUG 6 (QA réelle 2026-12) : la liste ne couvrait que les succès « mots-clés »
+ *  — dans le VRAI catalogue, « Films » ne contenait qu'un seul show (Rebel
+ *  Moon, 14 icônes) et la pilule semblait vide/cassée. Étendue aux films
+ *  réellement présents dans le catalogue (suffixes « (Film) » compris). */
+const FILMS = ['army of the dead','bird box','bright','damsel','don\'t look up','enola','extraction','glass onion','gray man','irishman','klaus','marriage story','nimona','old guard','pinocchio','rebel moon','red notice','roma','sea beast','over the moon','vivo','frankenstein','the classics'];
 const LABELS: Record<string,string> = { films:'Films', series:'Séries', animes:'Animes', autres:'Autres' };
 function category(show:string){const s=show.toLowerCase();if(ANIME.some(x=>s.includes(x)))return'animes';if(FILMS.some(x=>s.includes(x)))return'films';if(/blackpink|ariana|stand-up|comedy special/.test(s))return'autres';return'series';}
 

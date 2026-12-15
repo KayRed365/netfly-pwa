@@ -39,18 +39,25 @@ async function assertFullPicker(page: import('@playwright/test').Page, entry: st
   await expect(dialog.getByRole('button', { name: 'Prendre une photo' }), `caméra (${entry})`).toBeVisible();
   await expect(dialog.locator('.pfp-count')).toHaveText(/\d+\s+disponibles?/);
 
-  // Grille peuplée (catalogue complet ≈ 659 icônes rendues).
+  // Grille peuplée (catalogue complet ≈ 659 icônes au total ; l'onglet actif
+  // « Films » du vrai catalogue regroupe ≥ 5 shows après extension BUG 6).
   const items = dialog.locator('.pfp-item');
   await expect(items.first()).toBeVisible({ timeout: 30_000 });
   const n = await items.count();
-  expect(n, `grille peuplée (${entry}) : ${n} icônes rendues`).toBeGreaterThanOrEqual(100);
+  expect(n, `grille Films peuplée (${entry}) : ${n} icônes rendues`).toBeGreaterThanOrEqual(20);
+  // Le compteur global du catalogue reste complet (pas de catalogue amont partiel).
+  await expect(dialog.locator('.pfp-count')).toHaveText(/[2-9]\d\d\s+disponibles?/);
 
-  // Changer de catégorie fonctionne : clic Animes -> la grille change et reste peuplée.
+  // Changer de catégorie fonctionne : clic Séries -> grille largement peuplée.
+  await seriesTab.click();
+  await expect(items.first()).toBeVisible({ timeout: 30_000 });
+  const nSeries = await items.count();
+  expect(nSeries, `catégorie Séries peuplée (${entry}) : ${nSeries}`).toBeGreaterThanOrEqual(100);
   await animesTab.click();
   await expect(items.first()).toBeVisible({ timeout: 30_000 });
-  const n2 = await items.count();
-  expect(n2, `catégorie Animes peuplée (${entry})`).toBeGreaterThanOrEqual(20);
-  // Retour Films : toujours peuplé (Rebel Moon + le reste des films).
+  const nAnimes = await items.count();
+  expect(nAnimes, `catégorie Animes peuplée (${entry}) : ${nAnimes}`).toBeGreaterThanOrEqual(20);
+  // Retour Films : toujours peuplé (Rebel Moon + les autres films du catalogue).
   await filmTab.click();
   await expect(items.first()).toBeVisible({ timeout: 30_000 });
 }
