@@ -1,0 +1,160 @@
+import { test, expect, type Page } from '@playwright/test';
+import { PWA_URL, prodStatus, createRealAccount, createRealProfile, installRealSession } from './helpers-real';
+import fs from 'node:fs';
+
+/**
+ * BUG 3 (QA réelle 2026-12) — ACCUEIL DU PROFIL ENFANT : zéro contenu > 12 ans.
+ *
+ * Audit RÉEL de la page d'accueil d'un profil Enfant (max_age = 12) sur la
+ * prod Railway : chaque carte affichée dans chaque rangée (Continuer à
+ * regarder, rangées Jeunesse, Pour toi, Films du moment, Séries du moment,
+ * Les mieux notés) est re-vérifiée contre le VRAI endpoint fiche du BFF.
+ *
+ * Règle de classification (miroir exact de src/lib/age-rating.ts) :
+ *  - marché PRIMAIRE US → FR → GB/CA/AU/BR/DE (pas le max multi-pays) ;
+ *  - preuve adulte globale : toute classification >= 16 relève l'âge ;
+ *  - sans classification : repli genres (Animation/Famille → 0, Horreur/
+ *    Thriller/Crime/Guerre → 18, sinon 16) ; rien → 18.
+ *
+ * Vérifie AUSSI que le client envoie bien kids=1&max_age=12 au BFF pour
+ * trending/charts/search, et que les chaînes TV live sont masquées.
+ *
+ * ZÉRO MOCK : vrai profil Enfant, vrai catalogue, vrai BFF de prod.
+ */
+
+const KID_MAX = 12;
+
+const CERT_LABELS: Record<string, number> = {
+  G: 0, U: 0, TP: 0, ALL: 0, AL: 0, A: 0, L: 0, T: 0, TE: 0, AA: 0,
+  TOUSPUBLICS: 0, TOUTPUBLICS: 0,
+  PG: 10, M: 12, MA: 15, 'M/12': 12,
+  'PG-13': 13, 'TV-Y': 0, 'TV-G': 0, 'TV-Y7': 7, 'TV-Y7-FV': 7, 'TV-PG': 10, 'TV-14': 14,
+  R: 17, 'TV-MA': 18, 'NC-17': 18, X: 18, XXX: 18,
+  '12A': 12, '15A': 15, '16+': 16, '18+': 18,
+};
+const MARKET_ORDER = ['US', 'FR', 'GB', 'CA', 'AU', 'BR', 'DE'];
+const ADULT_CODES = new Set(['TV-MA', 'NC-17', 'X', 'XXX', 'AO', 'R18', 'MA15+', '18+']);
+
+function ratingAge(rating: string): number | null {
+  if (rating in CERT_LABELS) return CERT_LABELS[rating];
+  const digits = rating.replace(/[^0-9]/g, '');
+  if (!digits) return null;
+  const n = parseInt(digits, 10);
+  return Number.isFinite(n) ? n : null;
+}
+
+function ageFromCertifications(certs?: string[] | null): number {
+  if (!certs?.length) return 18;
+  const byCountry = new Map<string, number>();
+  let adultProof = 0;
+  for (const c of certs) {
+    const s = String(c).toUpperCase().trim();
+    const i = s.indexOf(':');
+    const country = i >= 0 ? s.slice(0, i).trim() : '';
+    const rating = (i >= 0 ? s.slice(i + 1) : s).replace(/\s+/g, '');
+    if (!rating) continue;
+    let age = ratingAge(rating);
+    if (rating === 'R' && country !== 'US' && country !== 'GB') age = null;
+    if (age === null || age < 0 || age > 21) continue;
+    if (age >= 16 || ADULT_CODES.has(rating)) adultProof = Math.max(adultProof, age);
+    const known = byCountry.get(country);
+    if (known === undefined || age > known) byCountry.set(country, age);
+  }
+  for (const country of MARKET_ORDER) {
+    const base = byCountry.get(country);
+    if (base !== undefined) return Math.max(base, adultProof);
+  }
+  let max = 0;
+  for (const a of byCountry.values()) max = Math.max(max, a);
+  return max > 0 ? Math.max(max, adultProof) : 18;
+}
+
+function ageFallbackFromGenres(genres?: string[] | null): number {
+  const g = (genres || []).join('|');
+  if (!g) return 18;
+  if (/(animation|famille|family|jeunesse|kids?|enfants|dessin|court[- ]métrage|puppet|marionnette)/i.test(g)) return 0;
+  if (/(horreur|horror|épouvante|epouvante|thriller|crime|policier|guerre|war|érotique|erotique|erotic|pornographi)/i.test(g)) return 18;
+  return 16;
+}
+
+interface Verdict { token: string; title: string; age: number; basis: string; ok: boolean }
+
+async function auditCard(page: Page, token: string): Promise<Verdict> {
+  const r = await page.request.get(`${PWA_URL}/api/v2/title/${token}`, { timeout: 25_000 });
+  if (!r.ok()) return { token, title: `HTTP ${r.status()}`, age: 99, basis: 'fiche illisible', ok: false };
+  const j = (await r.json()) as { title?: string; certifications?: string[]; genres?: string[] };
+  const certs = j.certifications || [];
+  let age: number;
+  let basis: string;
+  if (certs.length) {
+    age = ageFromCertifications(certs);
+    basis = `certs=${certs.join(',')} (primaire US→FR)`;
+  } else {
+    age = ageFallbackFromGenres(j.genres || []);
+    basis = `sans classification, genres=[${(j.genres || []).join('|')}]`;
+  }
+  return { token, title: j.title || token, age, basis, ok: age <= KID_MAX };
+}
+
+test('BUG 3 : accueil du profil Enfant (12 ans) — aucune fiche > 12 ans dans aucune rangée', async ({ page }) => {
+  const prod = await prodStatus();
+  test.skip(!prod.ok, `E2E réel impossible contre la prod : ${prod.justification}`);
+
+  let account: Awaited<ReturnType<typeof createRealAccount>> | null = null;
+  let kid;
+  try {
+    account = await createRealAccount();
+    kid = await createRealProfile(account, { name: 'Enfant QA', isKid: true, maxAge: 12 });
+  } catch (e) {
+    test.skip(true, `création du compte/profil Enfant réel impossible : ${String(e)}`);
+    return;
+  }
+
+  // Espionne les appels BFF : trending/charts/search doivent porter kids=1&max_age=12.
+  const unfiltered: string[] = [];
+  page.on('request', (req) => {
+    const u = req.url();
+    if (!/\/api\/v2\/(trending|charts|search)\?/.test(u)) return;
+    if (!/[?&]kids=1(&|$)/.test(u) || !/[?&]max_age=12(&|$)/.test(u)) unfiltered.push(u);
+  });
+
+  await installRealSession(page, account.token, kid);
+  await page.goto('/');
+
+  // L'accueil est chargé quand la rangée « Films du moment » affiche des cartes.
+  const moviesRow = page.locator('.section, .row-head').filter({ hasText: 'Films du moment' }).first();
+  await expect(moviesRow).toBeVisible({ timeout: 60_000 });
+  await page.waitForTimeout(2500); // rangées différées (Pour toi, mieux notés)
+
+  // Les chaînes TV live sont interdites aux profils restreints.
+  await expect(page.locator('.row-head', { hasText: 'Chaînes TV' })).toHaveCount(0);
+
+  // Toutes les cartes de fiche visibles sur l'accueil (toutes rangées confondues).
+  const links = await page.locator('a[href^="/t/"]').evaluateAll((els) =>
+    els.map((el) => (el as HTMLAnchorElement).getAttribute('href') || '').filter(Boolean)
+  );
+  const tokens = [...new Set(links.map((h) => h.replace(/^\/t\//, '').split(/[?#]/)[0]))].slice(0, 60);
+  test.skip(tokens.length === 0, 'accueil sans aucune carte de fiche (catalogue prod indisponible aujourd\'hui)');
+
+  const verdicts: Verdict[] = [];
+  for (const token of tokens) verdicts.push(await auditCard(page, token));
+  const bad = verdicts.filter((v) => !v.ok);
+
+  const reportDir = process.env.PW_REPORT_DIR || 'e2e/real/artifacts';
+  try {
+    fs.mkdirSync(reportDir, { recursive: true });
+    fs.writeFileSync(`${reportDir}/kids-home-audit.json`, JSON.stringify({
+      date: new Date().toISOString(),
+      profile: 'Enfant max_age=12',
+      cards_audited: verdicts.length,
+      overage: bad,
+      verdicts,
+    }, null, 2));
+  } catch { /* artifacts best-effort */ }
+
+  if (bad.length) {
+    console.warn(`[kids-home] CONTENUS >12 DANS L'ACCUEIL : ${bad.map((b) => `${b.title} (${b.age} ans, ${b.basis})`).join(' ; ')}`);
+  }
+  expect(unfiltered, `des appels trending/charts/search SANS kids=1&max_age=12 : ${unfiltered.slice(0, 3).join(' | ')}`).toHaveLength(0);
+  expect(bad, `contenus >12 ans visibles sur l'accueil Enfant (${bad.map((b) => b.title).join(', ')})`).toHaveLength(0);
+});
