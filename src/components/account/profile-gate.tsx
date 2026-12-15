@@ -49,18 +49,21 @@ export default function ProfileGate() {
   const [loading, setLoading] = useState(true);
   const [pfpOpen, setPfpOpen] = useState(false);
   const [draft, setDraft] = useState<Draft>({ name: '', isKid: false, maxAge: 18, pin: '', clearPin: false, avatar: null });
+  // Décompte du verrouillage local (3 échecs -> 30 s sans saisie). NB : TOUS
+  // les hooks restent AVANT le retour anticipé plus bas — un hook déclaré
+  // après « return null » changeait le nombre de hooks entre deux rendus et
+  // plantait l'app au premier affichage de « Qui regarde ? » (CI e2e-real
+  // 2026-12-15 : toutes les specs profils tombaient en écran blanc).
+  useEffect(() => {
+    if (lockLeft <= 0) return;
+    const t = window.setInterval(() => setLockLeft((n) => Math.max(0, n - 1)), 1000);
+    return () => window.clearInterval(t);
+  }, [lockLeft === 0]);
   const reload = useCallback(async () => { const r = await listProfiles(); if (r.ok) { setProfiles(r.data.profiles); setHasParentPin(r.data.hasParentPin); } setLoading(false); }, []);
   useEffect(() => { if (needsPick) { setLoading(true); reload(); } }, [needsPick, reload]);
   if (accLoading || isGuest || !needsPick) return null;
 
   const pick = async (p: Profile) => { if (p.has_pin) { setErr(''); setView({ k: 'pin', profile: p }); return; } setActiveProfile(p); refreshLocks(); };
-
-  // Décompte du verrouillage local (3 échecs -> 30 s sans saisie).
-  useEffect(() => {
-    if (lockLeft <= 0) return;
-    const t = window.setInterval(() => setLockLeft((n) => Math.max(0, n - 1)), 1000);
-    return () => window.clearInterval(t);
-  }, [lockLeft > 0]);
 
   /** Édition d'un profil protégé : le PIN du profil est demandé AVANT. */
   const guardEdit = (p: Profile) => { setErr(''); guardFails.current = 0; setLockLeft(0); setView({ k: 'guardPin', profile: p }); };
