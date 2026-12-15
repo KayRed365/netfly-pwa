@@ -1,0 +1,132 @@
+import { test, expect, type Page, type Locator } from '@playwright/test';
+import { prodStatus, createRealAccount, installRealSession, realSearch } from './helpers-real';
+
+/**
+ * PHASE 5.4 + 5.5 (QA réelle 2026-12) — Black Clover S1E1 :
+ *  1. au moins 4 sources en flux direct (cible mission : >= 4/10) — le
+ *     catalogue anime (Player, groupe anime, provider anime-sama) expose
+ *     Ansembed + Uqload déjà extraits et des miroirs Voe résolus par la
+ *     chaîne JVM ;
+ *  2. règle mission ANSEMBED : un seul panneau par (hébergeur, média) —
+ *     quand un flux direct existe, l'iframe hébergeur du MÊME média ne doit
+ *     PAS apparaître (« Ansembed · Lecteur externe » interdit si
+ *     « Ansembed · Flux direct » est présent). Jamais les deux.
+ *
+ * ZÉRO MOCK : vraie prod Railway, vrai compte Supabase, vrai catalogue anime.
+ * Skip motivé si un amont est indisponible — jamais un mock.
+ */
+
+function log(...args: unknown[]) {
+  const line = args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ');
+  console.log('[e2e]', line);
+}
+
+async function waitForStableCounter(page: Page, counter: Locator): Promise<string> {
+  let prev = '';
+  let stable = 0;
+  for (let i = 0; i < 95; i++) {
+    const cur = ((await counter.textContent().catch(() => '')) || '').trim();
+    if (cur && cur === prev) stable++;
+    else stable = 0;
+    prev = cur;
+    if (stable >= 4) return cur;
+    await page.waitForTimeout(1000);
+  }
+  return prev;
+}
+
+test('Black Clover S1E1 : au moins 4 sources en flux direct + ANSEMBED sans doublon de panneau', async ({ page }) => {
+  test.setTimeout(420_000);
+
+  // 0. Prod réelle joignable, sinon SKIP justifié (jamais de mock).
+  const prod = await prodStatus();
+  test.skip(!prod.ok, `E2E réel impossible contre la prod : ${prod.justification}`);
+
+  // 1. Vrai compte (Supabase prod) + session réelle.
+  let token = '';
+  let profile: Awaited<ReturnType<typeof createRealAccount>>['profile'] | null = null;
+  try {
+    const account = await createRealAccount();
+    token = account.token;
+    profile = account.profile;
+  } catch (e) {
+    log('compte réel impossible :', String(e).slice(0, 200));
+    test.skip(true, `création d'un compte réel impossible (Supabase prod) : ${String(e)}`);
+    return;
+  }
+  await installRealSession(page, token, profile);
+
+  // 2. Le vrai catalogue doit connaître « Black Clover » aujourd'hui.
+  let titleId = '';
+  try {
+    const items = await realSearch('Black Clover');
+    const exact =
+      items.find((i) => String(i.title).toLowerCase() === 'black clover' && i.kind === 'series') ||
+      items.find((i) => String(i.title).toLowerCase().startsWith('black clover'));
+    titleId = String(exact?.id || '');
+  } catch (e) {
+    test.skip(true, `recherche catalogue réelle indisponible : ${String(e)}`);
+    return;
+  }
+  test.skip(!titleId, '« Black Clover » absent du vrai catalogue Netfly aujourd\'hui');
+  log('titleId réel :', titleId);
+
+  // 3. Fiche -> Saison 1 -> Épisode 1, comme un utilisateur.
+  await page.goto(`/t/${titleId}`);
+  await expect(page.locator('[data-testid="app-root"]')).toBeVisible({ timeout: 45_000 });
+  const season1 = page.getByRole('button', { name: /^Saison 1\b/ }).first();
+  if (await season1.count()) await season1.click();
+  const watch = page.getByRole('button', { name: /Regarder S1\s*É1\b/ }).first();
+  await expect(watch).toBeVisible({ timeout: 60_000 });
+  if (!(await watch.isEnabled())) {
+    test.skip(true, 'S1E1 non lançable dans le vrai catalogue aujourd\'hui');
+    return;
+  }
+  await watch.click();
+  await expect(page.locator('.pb-backdrop')).toBeVisible({ timeout: 90_000 });
+  await expect(page.locator('.pb-srcbtn')).toBeVisible({ timeout: 60_000 });
+
+  // 4. Compteur stabilisé (les extractions basculent les badges en live).
+  await page.locator('.pb-srcbtn').click();
+  const counter = page.locator('[data-testid="sources-counter"]');
+  await expect(counter).toBeVisible({ timeout: 15_000 });
+  const text = await waitForStableCounter(page, counter);
+  const m = text.match(/(\d+)\s+sources?\s*\((\d+)\s+directes?,\s*(\d+)\s+externes?\)/i);
+  expect(m, `compteur attendu « N sources (X directes, Y externes) », reçu « ${text} »`).toBeTruthy();
+  const total = Number(m![1]);
+  const direct = Number(m![2]);
+  const external = Number(m![3]);
+  console.log(`[e2e] compteur réel Black Clover S1E1 : « ${text} »`);
+
+  // 5. Seuil mission : >= 4 directes (>= 4/10).
+  const items = page.locator('[data-testid="source-item"]');
+  const labels = (await items.allTextContents()).map((l) => l.replace(/\s+/g, ' ').trim());
+  log('menu sources :', JSON.stringify(labels, null, 1));
+  expect(
+    direct,
+    `au moins 4 sources en flux direct sur Black Clover S1E1 (reçu : ${text})`,
+  ).toBeGreaterThanOrEqual(4);
+  expect(direct + external, 'directes + externes = total').toBe(total);
+
+  // 6. Règle mission ANSEMBED : jamais les deux panneaux pour le même média.
+  //    Les deux médias Ansembed de S1E1 ont chacun un flux direct extrait :
+  //    « Ansembed · Lecteur externe » ne doit plus exister au menu.
+  const ansembedDirect = labels.filter((l) => /ansembed\s*·\s*flux direct/i.test(l));
+  const ansembedExternal = labels.filter((l) => /ansembed\s*·\s*lecteur externe/i.test(l));
+  if (ansembedDirect.length >= 2) {
+    expect(
+      ansembedExternal,
+      'ANSEMBED dédoublonné : les deux médias ont un flux direct, aucune iframe Ansembed ne doit rester',
+    ).toHaveLength(0);
+  } else {
+    log(`ANSEMBED : seulement ${ansembedDirect.length} direct(s) aujourd'hui — assertion dédoublonnement neutralisée (amont variable)`);
+  }
+
+  // 7. Les directs sont en tête de menu (avant tout lecteur externe).
+  const kinds = await items.evaluateAll((els) => els.map((el) => el.getAttribute('data-source-kind')));
+  const firstExternal = kinds.indexOf('external');
+  if (firstExternal !== -1) {
+    const head = kinds.slice(0, firstExternal);
+    expect(head.every((k) => k === 'direct'), 'aucun lecteur externe au-dessus d\'un flux direct').toBe(true);
+  }
+});

@@ -46,7 +46,10 @@ doivent jamais être invoqués comme preuve du bon comportement en prod.
 | `direct-stream-real` | « Lire » lance un flux direct extrait ; iframe = dernier recours |
 | `age-filter-real` | Profil 16- : Dexter bloqué en recherche + fiche protégée |
 | `profiles-isolation-real` | Isolation parent/Enfant (photo, goûts) |
-| `subtitles-real` | **BUG 2** — Vikings S1E1 : cliquer un sous-titre l'active (`mode='showing'` + cues) |
+| `subtitles-real` | **BUG 2** — Vikings S1E1 : cliquer un sous-titre l'active (rendu overlay si offset ≠ 0, natif showing sinon) |
+| `subtitle-offset-real` | **PHASE 2** — décalage défaut +1,5 s, bouton +0,5 s -> 2,0, sub-prefs reçus par la PWA, persistance Supabase par profil |
 | `pfp-picker-real` | **BUG 3** — « Changer la photo » ouvre le picker complet partout |
 | `kids-hot-real` | **BUG 4** — profil 12 ans : « Les plus chauds » sans contenu 16+ |
-| `kids-search-real` | **PHASE 3.3** — recherche 12/14/16/18 ans : Bluey, Gravity Falls, Avatar toujours trouvés ; Dexter invisible en 12/14, visible en 18 (barrière serveur + repli genres, client sans re-filtrage) |
+| `kids-search-real` | **PHASE 3.3** — recherche 12/13/16/18 ans : Bluey, Gravity Falls, Avatar toujours trouvés ; Dexter invisible en 12/13, visible en 18 (barrière serveur + repli genres, client sans re-filtrage) |
+| `gravity-falls-direct-real` | **PHASE 5.5** — Gravity Falls S1E1 : ≥4 sources en flux direct (audit résolveur en passthrough, skip motivé si hébergeurs tombés) |
+| `black-clover-sources-real` | **PHASE 5.4/5.5** — Black Clover S1E1 : ≥4 directes + règle ANSEMBED (un seul panneau par média : pas d'« Ansembed · Lecteur externe » quand « Ansembed · Flux direct » existe) |
