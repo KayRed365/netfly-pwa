@@ -19,6 +19,15 @@ export function buildPlayerUrl(p:{src:string;title?:string;sub?:string;t?:number
   q.set('ssize',String(Math.max(50,Math.min(200,s.subSize||100))));
   q.set('scolor',String(s.subColor||'#ffffff').replace('#',''));
   q.set('sbg',String(Math.max(0,Math.min(100,s.subBg||0))));
+  // Phase 2 (QA 2026-12) : décalage de synchronisation (défaut +1.5 s) et
+  // position des sous-titres, persistés PAR PROFIL (Supabase) et appliqués
+  // par le lecteur via soffset/sposx/sposy.
+  const so=Number(s.subOffset);
+  if(Number.isFinite(so))q.set('soffset',String(Math.max(-10,Math.min(10,so))));
+  const sx=Number(s.subPosX);
+  if(Number.isFinite(sx))q.set('sposx',String(Math.max(0,Math.min(100,sx))));
+  const sy=Number(s.subPosY);
+  if(Number.isFinite(sy))q.set('sposy',String(Math.max(0,Math.min(60,sy))));
   return `${PLAYER_URL}/?${q}`
 }
 export type PlayerMessage={netfly:string;[key:string]:unknown}; export type HostMessage={netfly:string;[key:string]:unknown};

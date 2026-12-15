@@ -32,6 +32,11 @@ export interface ProfileSettings {
   subColor?: string;
   subBg?: number;
   subFont?: string;
+  // Phase 2 (QA 2026-12) : décalage de synchronisation (secondes, défaut +1.5)
+  // et position des sous-titres (X 0-100, Y 0-60) — persistés par profil.
+  subOffset?: number;
+  subPosX?: number;
+  subPosY?: number;
   // Telechargements
   downloadQuality?: 'standard' | 'high';
   wifiOnly?: boolean;
@@ -53,6 +58,9 @@ export const DEFAULT_SETTINGS: Required<ProfileSettings> = {
   subColor: '#ffffff',
   subBg: 45,
   subFont: 'Inter',
+  subOffset: 1.5,
+  subPosX: 50,
+  subPosY: 0,
   downloadQuality: 'standard',
   wifiOnly: true,
   saveHistory: true,
@@ -220,8 +228,8 @@ export function ageOf(rating?: string | number | null): number {
 }
 
 /**
- * Certifications IMDb multi-pays. Mode STRICT (age-rating.ts) : l'âge le plus
- * élevé parmi les pays reconnus est retenu. Aucune classification = 18.
+ * Certifications IMDb multi-pays. Marché primaire US->FR (age-rating.ts,
+ * Phase 3.2) avec preuve adulte globale ; aucune classification = 18.
  */
 export function ageFromCertifications(certs?: string[] | null): number {
   return strictAgeFromCertifications(certs);
