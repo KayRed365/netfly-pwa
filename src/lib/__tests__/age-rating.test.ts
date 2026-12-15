@@ -15,10 +15,27 @@ describe('ageOf', () => {
   });
 });
 
-describe('ageFromCertifications (mode strict)', () => {
-  it('retient le pays le plus sévère', () => {
+describe('ageFromCertifications (marché primaire, QA Phase 3.2)', () => {
+  it('le marché primaire US décide, la preuve adulte globale relève l’âge', () => {
+    // US:R (17) est le marché primaire ET une preuve adulte >= 16.
     expect(ageFromCertifications(['FR:U', 'US:R', 'DE:16'])).toBe(17);
-    expect(ageFromCertifications(['AR:13', 'AU:M', 'AT:12'])).toBe(13);
+  });
+  it('hors US/FR/GB/CA : le premier marché référencé de l’ordre décide', () => {
+    // AR:13 et AT:12 sont hors ordre (pas des marchés de référence) :
+    // AU:M est le premier marché connu de MARKET_ORDER → 12 (Phase 3.2 :
+    // un code exotique ne hisse plus une série jeune au-dessus de sa classe).
+    expect(ageFromCertifications(['AR:13', 'AU:M', 'AT:12'])).toBe(12);
+  });
+  it('aucun marché de référence : repli sur le max des classifications connues', () => {
+    expect(ageFromCertifications(['AR:13'])).toBe(13);
+  });
+  it('preuve adulte d’importe quel pays : elle bloque (max strict)', () => {
+    // AU:G (marché primaire) mais AR:18 est une preuve adulte univoque → 18.
+    expect(ageFromCertifications(['AR:18', 'AU:G'])).toBe(18);
+  });
+  it('« R » hors US/GB : code étranger orphelin, ignoré', () => {
+    // FR:U décide (0) ; le R de AT n’est pas une preuve adulte US/GB.
+    expect(ageFromCertifications(['AT:R', 'FR:U'])).toBe(0);
   });
   it('ignore les valeurs illisibles', () => {
     expect(ageFromCertifications(['XX:Approved', 'US:G'])).toBe(0);
