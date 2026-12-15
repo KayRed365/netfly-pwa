@@ -28,6 +28,14 @@ function pfpBase(): string {
 const CATALOG_URL = `${pfpBase()}/catalog.json`;
 const LS_KEY = 'nf_pfp_hayafin_catalog_v1';
 const LS_TTL = 24 * 3600 * 1000;
+/**
+ * BUG 6 (QA réelle 2026-12) : un catalogue partiel renvoyé par l'amont (R2
+ * dégradé, tronqué) ne doit JAMais écraser un cache local complet — sinon le
+ * picker restait réduit (une seule pilule, un seul groupe) pendant 24 h, y
+ * compris depuis la navbar. Sous ce seuil, la réponse est jugée malsaine :
+ * on garde le cache existant (ou on n'accepte que s'il n'y en a pas).
+ */
+const MIN_HEALTHY_CATALOG = 20;
 
 export function pfpUrl(uuid: string): string { return `${pfpBase()}/icons/${uuid}.png`; }
 export const NEUTRAL_PFP = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1a1306"/><circle cx="32" cy="25" r="11" fill="#C9993F"/><path d="M12 56c2-11 10-17 20-17s18 6 20 17z" fill="#C9993F"/></svg>');
@@ -47,7 +55,13 @@ export function isKidShow(show:string){const s=show.toLowerCase();return KID_SHO
 interface HayafinItem { uuid:string; name:string; show:string; key?:string }
 async function loadItems(): Promise<HayafinItem[]> {
   try { const c=JSON.parse(localStorage.getItem(LS_KEY)||'null') as {t:number;d:HayafinItem[]}|null; if(c&&Date.now()-c.t<LS_TTL&&c.d?.length)return c.d; } catch {}
-  try { const r=await fetch(CATALOG_URL,{cache:'no-cache'}); if(!r.ok)throw new Error(String(r.status)); const j=await r.json() as {items?:HayafinItem[]}; const d=(j.items||[]).filter(x=>x.uuid&&x.name&&x.show); if(d.length)localStorage.setItem(LS_KEY,JSON.stringify({t:Date.now(),d})); return d; }
+  try { const r=await fetch(CATALOG_URL,{cache:'no-cache'}); if(!r.ok)throw new Error(String(r.status)); const j=await r.json() as {items?:HayafinItem[]}; const d=(j.items||[]).filter(x=>x.uuid&&x.name&&x.show);
+    // BUG 6 : garde-fou anti-catalogue partiel (voir MIN_HEALTHY_CATALOG).
+    let prevLen=0; try { prevLen=(JSON.parse(localStorage.getItem(LS_KEY)||'null') as {d?:HayafinItem[]}|null)?.d?.length||0; } catch {}
+    if(d.length>=MIN_HEALTHY_CATALOG||d.length>=prevLen){ if(d.length)localStorage.setItem(LS_KEY,JSON.stringify({t:Date.now(),d})); return d; }
+    console.warn(`[pfp-catalog] catalogue amont suspect (${d.length} items < ${MIN_HEALTHY_CATALOG}) — cache local de ${prevLen} items conservé`);
+    return prevLen>0?(JSON.parse(localStorage.getItem(LS_KEY)||'null') as {d:HayafinItem[]}|null)?.d||[]:d;
+  }
   catch { try { return (JSON.parse(localStorage.getItem(LS_KEY)||'null') as {d?:HayafinItem[]}|null)?.d||[]; } catch { return []; } }
 }
 export async function loadCatalogPfps():Promise<Pfp[]>{return(await loadItems()).map(i=>({id:i.uuid,kind:'catalog',name:i.name,show:i.show,url:pfpUrl(i.uuid)}));}

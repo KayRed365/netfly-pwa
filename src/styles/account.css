@@ -11,6 +11,8 @@
    Le padding horizontal change avec la longueur du texte, mais la hauteur
    est verrouillee (32px) et les bords restent parfaitement arrondis. */
 .pfp-tabs{display:flex;flex:none;gap:6px;margin:12px 0 4px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none}.pfp-tabs::-webkit-scrollbar{display:none}
+/* BUG 6 : les pilules restent visibles pendant une recherche (estompées). */
+.pfp-tabs.searching{opacity:.55}
 .pfp-tab{flex:none;display:inline-flex;align-items:center;justify-content:center;height:32px;min-height:32px;padding:0 14px;border-radius:999px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.04);color:rgba(255,255,255,.65);font-size:13px;line-height:1;white-space:nowrap;cursor:pointer;transition:all .16s}
 .pfp-tab:hover{color:#fff;border-color:rgba(201,153,63,.35)}
 .pfp-tab.active{background:linear-gradient(135deg,rgba(246,221,160,.9),rgba(201,153,63,.9));color:#1a1306;border-color:transparent;font-weight:600}

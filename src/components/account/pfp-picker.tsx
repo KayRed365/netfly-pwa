@@ -132,6 +132,10 @@ export default function PfpPicker({open,onOpenChange,currentId,onPick}:Props){
       <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e)=>{void chooseFile(e.target.files?.[0]);e.target.value='';}}/>
     </div>
     <div className="pfp-search"><Search className="h-4 w-4 text-white/40"/><input className="pfp-search-input" data-testid="pfp-search" value={q} onChange={e=>setQ(e.target.value)} placeholder="Chercher un personnage ou une série"/></div>
-    {!needle&&<div className="pfp-tabs">{cats.map(c=><button key={c.id} type="button" className={`pfp-tab ${c.id===current?.id?'active':''}`} onClick={()=>setTab(c.id)}>{c.label}</button>)}</div>}
+    {/* BUG 6 (QA réelle 2026-12) : les pilules Films / Séries / Animes sont
+        TOUJOURS rendues dès qu'une catégorie existe — les deux points d'entrée
+        (navbar et « Gérer les profils ») partagent ce même composant. La recherche
+        active passe en surbrillance au lieu de masquer les pilules. */}
+    <div className={`pfp-tabs ${needle?'searching':''}`} data-testid="pfp-tabs">{cats.map(c=><button key={c.id} type="button" data-testid={`pfp-tab-${c.id}`} className={`pfp-tab ${c.id===current?.id?'active':''}`} onClick={()=>{setTab(c.id);setQ('');}}>{c.label}</button>)}</div>
     <div className="pfp-scroll" role="grid" aria-label="Icônes de profil">{loading?<div className="flex h-40 items-center justify-center"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/></div>:errorState?<p className="pfp-empty-msg">{errorState}</p>:!shown?<p className="pfp-empty-msg">Aucun résultat.</p>:groups.map(g=><div key={g.show} className="pfp-group"><div className="pfp-group-title">{g.show}<span>{g.items.length}</span></div><div className="pfp-grid">{g.items.map(p=><button type="button" key={p.id} className={`pfp-item ${selected===p.id?'active':''}`} onClick={()=>choose(p)} title={`${p.name} · ${p.show}`} role="gridcell"><PfpThumb p={p}/>{saving===p.id&&<span className="pfp-busy"><Loader2 className="h-4 w-4 animate-spin"/></span>}{selected===p.id&&saving!==p.id&&<span className="pfp-check"><Check className="h-3.5 w-3.5"/></span>}<span className="pfp-name">{p.name}</span></button>)}</div></div>)}</div></DialogContent></Dialog>;
 }
