@@ -21,6 +21,7 @@
 
 import { PLAYER_URL } from './player-bridge';
 import { pickStrictCandidate, sourceFingerprint } from './source-match';
+import { declaredHeight } from './source-meta';
 
 export interface ExtractedSource {
   url: string;
@@ -173,6 +174,19 @@ async function sourcesForGroup(p: ExtractQuery, group?: 'anime'): Promise<Extrac
 
 const RANK: Record<string, number> = { hls: 0, mp4: 1, embed: 2 };
 
+/**
+ * Phase 9.3 (QA 2026-12) : bonus de tri par qualité. Les sources 1080p+
+ * remontent dans le menu (profile `defaultQuality: '1080'` le demande) ;
+ * les 720p gardent leur rang naturel. Le bonus est un offset NÉGATIF :
+ * plus il est petit, plus la source sort tôt dans la liste triée.
+ */
+function qualitySortBonus(s: ExtractedSource): number {
+  const h = declaredHeight(s.quality, s.hoster) ?? declaredHeight(s.quality, s.url);
+  if (h !== undefined && h >= 1080) return -3;
+  if (h !== undefined && h >= 720) return -1;
+  return 0;
+}
+
 /** Phase 9.1 (QA 2026-12) : la PWA (navigateur/WebView) ne peut pas lire un
  *  torrent — seuls les clients natifs le gèrent (src-tauri/src/torrent.rs). */
 function isTorrentish(url: string): boolean {
@@ -276,8 +290,8 @@ export function mergeSourceLists(native: ExtractedSource[], player: ExtractedSou
     const na = nativeKeys.has(sourceFingerprint(a.url, a.lang)) ? 0 : 1;
     const nb = nativeKeys.has(sourceFingerprint(b.url, b.lang)) ? 0 : 1;
     if (na !== nb) return na - nb;
-    const ra = RANK[a.type] * 2 - (a.direct && a.type === 'hls' ? 1 : 0);
-    const rb = RANK[b.type] * 2 - (b.direct && b.type === 'hls' ? 1 : 0);
+    const ra = RANK[a.type] * 2 - (a.direct && a.type === 'hls' ? 1 : 0) + qualitySortBonus(a);
+    const rb = RANK[b.type] * 2 - (b.direct && b.type === 'hls' ? 1 : 0) + qualitySortBonus(b);
     return ra - rb;
   });
 }
@@ -312,8 +326,12 @@ export async function extractedSources(p: ExtractQuery): Promise<ExtractedSource
   }
 }
 
-/** Libellé de menu : « Voe · Lecteur externe », « Ansembed · Flux direct · 1080p ». */
+/** Libellé de menu : « Voe · Lecteur externe », « Ansembed · Flux direct · 1080p ».
+ *  Phase 9.3 : une source 720p affiche « 720p » pour que l'utilisateur sache
+ *  qu'une meilleure qualité existe peut-être dans une autre source. */
 export function sourceLabel(s: ExtractedSource): string {
   if (s.type === 'embed') return `${s.hoster} · Lecteur externe`;
-  return `${s.hoster} · Flux direct${s.quality ? ` · ${s.quality}` : ''}`;
+  const h = declaredHeight(s.quality, s.url) ?? declaredHeight(s.quality, s.hoster);
+  const q = s.quality || (h !== undefined && h < 1080 ? `${h}p` : undefined);
+  return `${s.hoster} · Flux direct${q ? ` · ${q}` : ''}`;
 }
