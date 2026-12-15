@@ -88,7 +88,9 @@ test('BUG 1.1 (navbar) : le picker d\'icônes du menu compte s\'ouvre en avant-p
   const avatarBtn = page.locator('[data-testid="navbar-avatar"], .acc-avatar-btn').first();
   test.skip(!(await avatarBtn.count()), 'bouton avatar navbar absent (variante UI)');
   await avatarBtn.click();
-  const changePhoto = page.getByRole('button', { name: /Changer la photo/i }).first();
+  // Les entrées du menu compte sont des role="menuitem" (le getByRole('button')
+  // d'origine ne les trouvait jamais — skip récurrent des runs #35-#40).
+  const changePhoto = page.getByRole('menuitem', { name: /Changer la photo/i }).first();
   if (!(await changePhoto.count())) {
     test.skip(true, 'entrée « Changer la photo » absente du menu compte aujourd\'hui');
     return;
