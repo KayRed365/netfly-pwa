@@ -11,7 +11,8 @@ import ContinueWatchingCard from '@/components/ui/continue-watching-card';
 import { MediaCardSkeleton, WideCardSkeleton, ChannelCardSkeleton } from '@/components/ui/custom-skeleton';
 import PlayerModal, { filterPremiumPlayers } from '@/components/ui/player-modal';
 import { forYou } from '@/lib/taste';
-import { removeFromHistory, clearHistory } from '@/lib/history';
+import { removeFromHistory, clearHistory, mergeHistory } from '@/lib/history';
+import { fetchContinueWatching } from '@/lib/profile-history';
 import { extractedSources, sourceLabel } from '@/lib/extractors';
 import { getEpisodeSources } from '@/lib/catalog-episodes';
 import {
@@ -46,7 +47,7 @@ type ResumeState = {
   sub?: string;
 };
 
-/** « S1 · É3 », « Saison 1 · Épisode 03 » → { season, episode }. */
+/** « S1 · É3 », « Saison 1 · Épisode 03 » -> { season, episode }. */
 function parseEpisode(info?: string): { season: number; episode: number } | null {
   if (!info) return null;
   const m = info.match(/S(?:aison)?\s*(\d+)\D+?[ÉE](?:pisode)?\s*(\d+)/i);
@@ -65,9 +66,20 @@ async function resolveTokens(list: Array<{ id?: string; hoster?: string; lang?: 
     .filter((o): o is PlayOption => !!o);
 }
 
+/** Déduplication d'œuvre par id (Phase 4.1) : une œuvre ne peut apparaître qu'une fois par page d'accueil. */
+function uniqById(): (item: Card) => boolean {
+  const seen = new Set<string>();
+  return (item) => {
+    if (seen.has(item.id)) return false;
+    seen.add(item.id);
+    return true;
+  };
+}
+
 export default function Index() {
   const [movies, setMovies] = useState<Card[]>([]);
   const [series, setSeries] = useState<Card[]>([]);
+  const [topCharts, setTopCharts] = useState<Card[]>([]);
   const [personal, setPersonal] = useState<{ genres: string[]; items: Card[] }>({ genres: [], items: [] });
   const [kidsRows, setKidsRows] = useState<{ label: string; items: Card[] }[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
@@ -121,6 +133,19 @@ export default function Index() {
       setContinueWatching(getContinueWatching());
       setIsLoading(false);
 
+      // BUG 1.3 (QA 2026-12) : « Continuer à regarder » suit le profil dans
+      // Supabase — le cache local n'est qu'un repli hors-ligne. Au chargement
+      // (notamment à l'ouverture de l'EXE), on tire la liste DU NUAGE et on la
+      // fusionne dans le cache : ce qui a été vu sur un autre appareil
+      // apparaît immédiatement ici. L'échec réseau ne casse rien (le cache
+      // local reste affiché).
+      fetchContinueWatching(20)
+        .then((remote) => {
+          if (cancelled || !remote) return;
+          setContinueWatching(mergeHistory(remote));
+        })
+        .catch(() => undefined);
+
       // Rangées Jeunesse : chargées uniquement sur un profil Enfant.
       // 50 cartes demandées (au lieu de 24) pour compenser le filtrage par
       // âge fail-closed côté API et tenir >= 20 titres par rangée.
@@ -148,7 +173,11 @@ export default function Index() {
           getChart('top_series', 60),
         ]).then((charts) => {
           if (cancelled) return;
-          const extra = charts.flatMap((c) => (c.status === 'fulfilled' ? c.value.items : []));
+          const all = charts.map((c) => (c.status === 'fulfilled' ? c.value.items : []));
+          const extra = all.flat();
+          // Phase 4.1 : vrais classements Top (top_movies/top_series) pour
+          // « Les mieux notés », au lieu de recopier les rangées du moment.
+          setTopCharts([...all[2], ...all[3]]);
           setPersonal(forYou([...topMovies, ...topSeries, ...extra]));
         });
       }
@@ -213,7 +242,7 @@ export default function Index() {
         ]).filter((o) => (seen.has(o.url) ? false : (seen.add(o.url), true)));
 
         if (!options.length) {
-          toast.error(`Aucune source ne répond pour « ${item.title} » pour l’instant.`);
+          toast.error(`Aucune source ne répond pour « ${item.title} » pour l'instant.`);
           return;
         }
         setResumePlayer({
@@ -242,7 +271,7 @@ export default function Index() {
           return;
         }
       }
-      toast.error('Cette reprise date de l’ancienne version. Ouvre la fiche pour relancer la lecture.');
+      toast.error('Cette reprise date de l'ancienne version. Ouvre la fiche pour relancer la lecture.');
     } catch (error) {
       console.error('Reprise de lecture impossible', error);
       toast.error('Reprise impossible pour le moment. Réessaie dans un instant.');
@@ -273,8 +302,19 @@ export default function Index() {
     setContinueWatching(getContinueWatching());
   }, []);
 
-  const topRated = [...movies, ...series]
-    .filter((item) => typeof item.rating === 'number')
+  // Phase 4.1 (QA 2026-12) : une œuvre ne peut apparaître qu'UNE fois sur
+  // l'accueil. Ordre de priorité d'affichage : Continuer à regarder (hors
+  // dédup — ce sont des reprises), rangées Jeunesse, « Pour toi », Films du
+  // moment, Séries du moment, puis « Les mieux notés ».
+  const isFresh = uniqById();
+  const rowMovies = movies.filter(isFresh);
+  const rowSeries = series.filter(isFresh);
+  const fySeen = uniqById();
+  const personalItems = personal.items.filter((i) => fySeen(i) || rowMovies.includes(i) || rowSeries.includes(i) ? fySeen(i) : true);
+  const topRatedSeen = uniqById();
+  const topRated = topCharts
+    .filter((i) => typeof i.rating === 'number' && (i.rating || 0) >= 7)
+    .filter(topRatedSeen)
     .sort((a, b) => (b.rating || 0) - (a.rating || 0))
     .slice(0, 18);
 
@@ -330,26 +370,26 @@ export default function Index() {
         {isKid &&
           kidsRows.map((row) => (
             <Carousel key={`kids-${row.label}`} title={row.label}>
-              {row.items.map((item) => <TitleCard key={`kids-${item.id}`} item={item} />)}
+              {row.items.filter(isFresh).map((item) => <TitleCard key={`kids-${item.id}`} item={item} />)}
             </Carousel>
           ))}
 
         {personal.items.length >= 4 && (
           <Carousel title={forYouTitle}>
-            {personal.items.map((item) => <TitleCard key={`fy-${item.id}`} item={item} />)}
+            {personalItems.map((item) => <TitleCard key={`fy-${item.id}`} item={item} />)}
           </Carousel>
         )}
 
         <Carousel title="Films du moment" viewAllLink="/search">
           {isLoading
             ? Array.from({ length: 8 }).map((_, i) => <MediaCardSkeleton key={i} />)
-            : movies.map((item) => <TitleCard key={item.id} item={item} />)}
+            : rowMovies.map((item) => <TitleCard key={item.id} item={item} />)}
         </Carousel>
 
         <Carousel title="Séries du moment" viewAllLink="/search">
           {isLoading
             ? Array.from({ length: 8 }).map((_, i) => <MediaCardSkeleton key={i} />)
-            : series.map((item) => <TitleCard key={item.id} item={item} />)}
+            : rowSeries.map((item) => <TitleCard key={item.id} item={item} />)}
         </Carousel>
 
         {!isKid && (
