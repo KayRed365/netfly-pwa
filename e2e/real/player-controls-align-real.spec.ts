@@ -137,7 +137,18 @@ test('BUG 7 : bouton Qualité aligné à droite en mode fenêtre, sous la barre 
   ).catch(() => null);
   log('top-bar :', JSON.stringify(btns));
   const qGap = normal!.frame.x + normal!.frame.width - (normal!.bq.x + normal!.bq.width);
-  const lastGap = normal!.frame.x + normal!.frame.width - (normal!.bc.x + normal!.bc.width);
+  // Le « dernier bouton visible » est RE-LU à l'instant de l'assertion : dans
+  // le run #39 la mesure initiale a capturé une barre partielle (bS/bF pas
+  // encore rendus) pendant que le diagnostic, une seconde plus tard, voyait
+  // la barre complète — course entre les deux lectures.
+  const lastBtnNow = await pf!.evaluate(() => {
+    const all = Array.from(document.querySelectorAll('.tb button, .tb .chip')).filter((b) => (b as HTMLElement).offsetParent !== null);
+    const b = all[all.length - 1] as HTMLElement | undefined;
+    if (!b) return null;
+    const r = b.getBoundingClientRect();
+    return { x: r.x, y: r.y, width: r.width, height: r.height };
+  }).catch(() => null);
+  const lastGap = lastBtnNow ? normal!.frame.x + normal!.frame.width - (lastBtnNow.x + lastBtnNow.width) : -1;
   log(`mode fenêtre : Qualité à ${Math.round(qGap)}px du bord droit, dernier bouton visible à ${Math.round(lastGap)}px`);
   await page.screenshot({ path: `${dir}/player-controls-windowed.png`, fullPage: false }).catch(() => undefined);
   // BUG 7 (critère mission : « Qualité à droite, pas au milieu ») : avant

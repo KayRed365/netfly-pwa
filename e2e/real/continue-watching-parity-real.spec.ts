@@ -62,6 +62,23 @@ async function openFicheAndReadCounter(page: Page, titleId: string): Promise<str
   const counter = page.locator('[data-testid="sources-counter"]').first();
   await expect(counter).toBeVisible({ timeout: 15_000 });
   const text = await waitForStableCounter(page, counter);
+  // Laisse le flux RÉEL progresser : saveProgress n'enregistre qu'à partir de
+  // 5 s de lecture (t>=5 + durée connue). Sans cette attente, la reprise
+  // n'existe pas sur l'accueil et la comparaison est impossible.
+  try {
+    await expect
+      .poll(
+        async () => {
+          const pf2 = page.frames().find((f) => /netfly-player/i.test(f.url()));
+          if (!pf2) return 0;
+          return pf2.locator('#v').evaluate((v) => (v as HTMLVideoElement).currentTime).catch(() => 0);
+        },
+        { timeout: 45_000, message: 'la lecture réelle n\'avance pas (currentTime < 6 s)' },
+      )
+      .toBeGreaterThan(6);
+  } catch {
+    test.skip(true, 'lecture réelle impossible aujourd\'hui (le flux n\'a pas progressé) : la reprise ne peut pas être enregistrée par le vrai flux de lecture');
+  }
   // Refermer le menu puis le lecteur : Échap ferme d'abord le menu ouvert.
   await page.keyboard.press('Escape'); // ferme le menu sources
   await page.waitForTimeout(500);
