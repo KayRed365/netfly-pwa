@@ -54,14 +54,23 @@ async function measureQuality(page: Page): Promise<{ bq: Box; bc: Box; frame: Bo
       continue;
     }
     const bq = await playerFrame.locator('#bQ').boundingBox().catch(() => null);
-    const bc = await playerFrame.locator('#bC').boundingBox().catch(() => null);
-    if (!bq || !bc) {
-      why = `boutons top-bar non mesurables (bQ=${!!bq}, bC=${!!bc})`;
+    // DERNIER bouton VISIBLE de la top-bar : en mode embed le lecteur masque
+    // #bC (Fermer) — `.nf-embed #bC{display:none}` — la mesure porte donc sur
+    // le dernier bouton rendu (c'est lui qui doit être collé à droite, BUG 7).
+    const lastBtn = await playerFrame.evaluate(() => {
+      const btns = Array.from(document.querySelectorAll('.tb button')).filter((b) => (b as HTMLElement).offsetParent !== null);
+      const b = btns[btns.length - 1] as HTMLElement | undefined;
+      if (!b) return null;
+      const r = b.getBoundingClientRect();
+      return { x: r.x, y: r.y, width: r.width, height: r.height, id: b.id };
+    }).catch(() => null);
+    if (!bq || !lastBtn) {
+      why = `boutons top-bar non mesurables (bQ=${!!bq}, dernier=${!!lastBtn})`;
       await page.waitForTimeout(1000);
       continue;
     }
     const hostBar = await page.locator('.pb-winbar').first().boundingBox().catch(() => null);
-    return { bq, bc, frame, hostBar };
+    return { bq, bc: lastBtn, frame, hostBar };
   }
   log(`mesure impossible : ${why}`);
   return null;

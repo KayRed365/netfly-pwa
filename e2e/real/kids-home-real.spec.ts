@@ -117,6 +117,9 @@ test('BUG 3 : accueil du profil Enfant (12 ans) — aucune fiche > 12 ans dans a
   page.on('request', (req) => {
     const u = req.url();
     if (!/\/api\/v2\/(trending|charts|search)\?/.test(u)) return;
+    // Rangées Jeunesse (name=kids_*) : filtrées côté API PAR CHART NAME, sans
+    // kids=1 (comportement voulu — "toujours filtrée, même hors profil Enfant").
+    if (/name=kids_/.test(u)) return;
     if (!/[?&]kids=1(&|$)/.test(u) || !/[?&]max_age=12(&|$)/.test(u)) unfiltered.push(u);
   });
 
