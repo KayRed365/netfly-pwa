@@ -261,7 +261,7 @@ export default function Index() {
           return;
         }
       }
-      toast.error('Cette reprise date de l'ancienne version. Ouvre la fiche pour relancer la lecture.');
+      toast.error('Cette reprise date de l’ancienne version. Ouvre la fiche pour relancer la lecture.');
     } catch (error) {
       console.error('Reprise de lecture impossible', error);
       toast.error('Reprise impossible pour le moment. Réessaie dans un instant.');
