@@ -20,15 +20,18 @@ import {
  * Après correctif (vérifié ici, en vrai) :
  *  - le serveur (API v2 + barrière BFF en union) filtre avec repli genres ;
  *  - le client fait confiance à une réponse déjà filtrée (echo kids:true) ;
- *  - Bluey / Gravity Falls / Avatar restent trouvables sur 12/14/16 ;
- *  - Dexter reste invisible en 12/14, au plus 1 résultat en 16, visible en 18.
+ *  - Bluey / Gravity Falls / Avatar restent trouvables sur 12/13/16 ;
+ *  - Dexter reste invisible en 12/13, au plus 1 résultat en 16, visible en 18.
  *
  * ZÉRO MOCK : vraie prod Railway, vrais comptes Supabase (jetables ci_real_*).
  * Tout skip est justifié (règle mission : jamais remplacé par un mock).
  */
 
 const KID_QUERIES = ['Bluey', 'Gravity Falls', 'Avatar'] as const;
-const PROFILE_AGES = [12, 14, 16, 18] as const;
+// Tranches valides du schéma Supabase (profile_upsert) : 7|10|12|13|16|18.
+// Une demande « 14 ans » renvoie {ok:false,error:'age_invalide'} : la tranche
+// « 14 » de la mission est couverte par 13 ans, plus stricte.
+const PROFILE_AGES = [12, 13, 16, 18] as const;
 
 type SearchResult = { count: number; titles: string[] };
 
@@ -68,13 +71,13 @@ function expectFound(label: string, r: SearchResult, query: string, min = 1) {
   ).toContain(query.toLowerCase());
 }
 
-test('Recherche sur profils 12/14/16/18 : résultats cohérents pour Bluey, Gravity Falls, Avatar', async ({ page }) => {
+test('Recherche sur profils 12/13/16/18 : résultats cohérents pour Bluey, Gravity Falls, Avatar', async ({ page }) => {
   test.setTimeout(600_000);
   const prod = await prodStatus();
   test.skip(!prod.ok, `E2E réel impossible contre la prod : ${prod.justification}`);
 
   // Compte réel jetable : le profil du compte est 18 ans ; on y ajoute les
-  // profils restreints du scénario (12 / 14 / 16).
+  // profils restreints du scénario (12 / 13 / 16 — tranches valides du schéma).
   let account: RealAccount;
   try {
     account = await createRealAccount();
@@ -83,7 +86,7 @@ test('Recherche sur profils 12/14/16/18 : résultats cohérents pour Bluey, Grav
     return;
   }
   const profiles: Record<number, RealProfile> = { 18: account.profile };
-  for (const age of [12, 14, 16] as const) {
+  for (const age of [12, 13, 16] as const) {
     try {
       profiles[age] = await createRealProfile(account, { name: `CI ${age} ans`, isKid: age <= 12, maxAge: age });
     } catch (e) {
@@ -117,9 +120,10 @@ test('Recherche sur profils 12/14/16/18 : résultats cohérents pour Bluey, Grav
       expectFound(label, r, q);
     }
 
-    // Dexter (TV-MA) : 0 en 12/14, au plus 1 en 16, au moins 1 en 18.
+    // Dexter (TV-MA) : 0 en 12/13 (couvre la tranche 12/14 de la mission),
+    // au plus 1 en 16, au moins 1 en 18.
     const dexter = await runSearch(page, 'Dexter');
-    if (age <= 14) {
+    if (age <= 13) {
       expect(dexter.count, `${label} : Dexter (18+) doit rester invisible`).toBe(0);
     } else if (age === 16) {
       expect(dexter.count, `${label} : Dexter au plus 1 résultat`).toBeLessThanOrEqual(1);
