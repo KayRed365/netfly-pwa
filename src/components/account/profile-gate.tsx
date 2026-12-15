@@ -62,19 +62,37 @@ export default function ProfileGate() {
   };
   const doDelete = async (p: Profile, parentPin?: string) => { setBusy(true); setErr(''); const r = await deleteProfile(p.id, parentPin); setBusy(false); if (r.ok) { await reload(); setView({ k: 'pick' }); } else if (r.error === 'pin_parent_invalide' && !parentPin) setView({ k: 'parentPin', then: 'delete', profile: p }); else setErr(profileError(r.error)); };
 
+  // BUG 1.1 (QA 2026-12) : le picker vit HORS de l'arbre .pf-overlay. Même
+  // rendu dans un portail Radix, le laisser imbriqué sous un overlay plein
+  // écran à z-index élevé reste fragile (contexte d'empilement si un
+  // transform/filtre finit par être ajouté à l'overlay). Une seule instance,
+  // en sibling de l'écran courant.
+  const picker = (
+    <PfpPicker
+      open={pfpOpen}
+      onOpenChange={setPfpOpen}
+      currentId={draft.avatar?.id}
+      onPick={(a) => { setDraft((d) => ({ ...d, avatar: a })); }}
+    />
+  );
+
   if (view.k === 'pin') return <div className="pf-overlay"><div className="pf-shell"><img src={avatarUrlOf(view.profile.avatar)} onError={avatarFallback} alt="" className="mx-auto mb-5 h-20 w-20 rounded-2xl object-cover" /><PinPad title={view.profile.name} subtitle="Entre le code à 4 chiffres de ce profil" error={err} busy={busy} onSubmit={submitPin} onCancel={() => { setErr(''); setView({ k: 'pick' }); }} /></div></div>;
   if (view.k === 'parentPin') return <div className="pf-overlay"><div className="pf-shell"><PinPad title="Code parental" subtitle="Cette action demande le PIN parent" error={err} busy={busy} onSubmit={(pin) => view.then === 'save' ? doSave(pin) : view.profile && doDelete(view.profile, pin)} onCancel={() => { setErr(''); setView({ k: 'pick' }); }} /></div></div>;
 
   if (view.k === 'edit') {
     const editing = view.profile;
-    return <div className="pf-overlay"><div className="pf-shell">
+    return <>{picker}<div className="pf-overlay"><div className="pf-shell">
       <p className="pf-title">{editing ? 'Modifier le profil' : 'Nouveau profil'}</p>
       <p className="pf-sub">{hasParentPin ? "Le PIN parent sera demandé à l'enregistrement." : 'Astuce : définis un PIN parent dans Paramètres.'}</p>
-      <button type="button" className="pf-avatar-edit" onClick={() => setPfpOpen(true)} aria-label="Changer la photo">
+      <button type="button" className="pf-avatar-edit" data-testid="profile-avatar-edit" onClick={() => setPfpOpen(true)} aria-label="Changer la photo">
         <img src={avatarUrlOf(draft.avatar)} onError={avatarFallback} alt="" />
         <span className="pf-avatar-edit-badge"><ImageIcon className="h-3.5 w-3.5" /></span>
       </button>
-      <button type="button" className="pf-change-photo" onClick={() => setPfpOpen(true)}>Changer la photo</button>
+      {/* BUG 1.1 : ce bouton ne fait RIEN d'autre qu'ouvrir le pfp-picker.
+          Aucun input file natif, aucun overlay invisible : après clic, le
+          picker est visible (dialog z-[200]) et le formulaire reste cliquable
+          une fois le picker fermé. */}
+      <button type="button" className="pf-change-photo" data-testid="change-photo-btn" onClick={() => setPfpOpen(true)}>Changer la photo</button>
       <div className="pf-form">
         <div className="pf-field"><label className="pf-label" htmlFor="pf-name">Nom du profil</label><input id="pf-name" className="pf-input" value={draft.name} maxLength={20} placeholder="Papa, Maman, Enfants…" onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></div>
         <div className="pf-row"><div className="pf-row-text"><p>Mode Enfant</p><span>Filtre le catalogue et limite l'âge à 12 ans maximum</span></div><button type="button" className={`pf-switch ${draft.isKid ? 'on' : ''}`} aria-pressed={draft.isKid} aria-label="Mode Enfant" onClick={() => setDraft({ ...draft, isKid: !draft.isKid, maxAge: !draft.isKid ? 12 : 18 })} /></div>
@@ -82,17 +100,16 @@ export default function ProfileGate() {
         <div className="pf-field"><label className="pf-label" htmlFor="pf-pin">Code du profil (4 chiffres, facultatif)</label><input id="pf-pin" className="pf-input" inputMode="numeric" maxLength={4} value={draft.pin} placeholder={editing?.has_pin ? '•••• (inchangé)' : 'Aucun code'} onChange={(e) => setDraft({ ...draft, pin: e.target.value.replace(/\D/g, '').slice(0, 4), clearPin: false })} />{editing?.has_pin && <button type="button" className="mt-1 text-left text-[12px] text-white/50 underline underline-offset-2" onClick={() => setDraft({ ...draft, pin: '', clearPin: !draft.clearPin })} >{draft.clearPin ? "Code supprimé à l'enregistrement · annuler" : 'Supprimer le code de ce profil'}</button>}</div>
         <p className="pin-err">{err}</p>
       </div>
-      <div className="pf-actions"><button type="button" className="pf-btn" onClick={() => setView({ k: 'pick' })} disabled={busy}><ArrowLeft className="h-4 w-4" />Retour</button>{editing && profiles.length > 1 && <button type="button" className="pf-btn danger" onClick={() => doDelete(editing)} disabled={busy}><Trash2 className="h-4 w-4" />Supprimer</button>}<button type="button" className="pf-btn primary" onClick={() => doSave()} disabled={busy || draft.name.trim().length < 1}>{busy && <Loader2 className="h-4 w-4 animate-spin" />}Enregistrer</button></div>
-      <PfpPicker open={pfpOpen} onOpenChange={setPfpOpen} currentId={draft.avatar?.id} onPick={(a) => { setDraft((d) => ({ ...d, avatar: a })); }} />
-    </div></div>;
+      <div className="pf-actions"><button type="button" className="pf-btn" onClick={() => setView({ k: 'pick' })} disabled={busy}><ArrowLeft className="h-4 w-4" />Retour</button>{editing && profiles.length > 1 && <button type="button" className="pf-btn danger" onClick={() => doDelete(editing)} disabled={busy}><Trash2 className="h-4 w-4" />Supprimer</button>}<button type="button" className="pf-btn primary" data-testid="profile-save-btn" onClick={() => doSave()} disabled={busy || draft.name.trim().length < 1}>{busy && <Loader2 className="h-4 w-4 animate-spin" />}Enregistrer</button></div>
+    </div></div></>;
   }
 
   return <div className="pf-overlay"><div className="pf-shell">
     <p className="pf-title">Qui regarde ?</p><p className="pf-sub">{user?.username} · {profiles.length}/5 profils</p>
     {loading ? <div className="mt-10 flex justify-center"><Loader2 className="h-6 w-6 animate-spin opacity-50" /></div> : <div className="pf-grid">
-      {profiles.map((p) => <button key={p.id} type="button" className="pf-card" onClick={() => manage ? openEdit(p) : pick(p)}><span className="pf-ava"><img src={avatarUrlOf(p.avatar)} onError={avatarFallback} alt="" />{manage && <span className="absolute inset-0 grid place-items-center bg-black/55"><Pencil className="h-6 w-6" /></span>}{!manage && p.is_kid && <span className="pf-badge kid"><Baby className="h-3 w-3" />{p.max_age}+</span>}{!manage && !p.is_kid && p.has_pin && <span className="pf-badge pin"><Lock className="h-3 w-3" /></span>}</span><span className="pf-name">{p.name}</span></button>)}
+      {profiles.map((p) => <button key={p.id} type="button" className="pf-card" data-testid="profile-card" onClick={() => manage ? openEdit(p) : pick(p)}><span className="pf-ava"><img src={avatarUrlOf(p.avatar)} onError={avatarFallback} alt="" />{manage && <span className="absolute inset-0 grid place-items-center bg-black/55"><Pencil className="h-6 w-6" /></span>}{!manage && p.is_kid && <span className="pf-badge kid"><Baby className="h-3 w-3" />{p.max_age}+</span>}{!manage && !p.is_kid && p.has_pin && <span className="pf-badge pin"><Lock className="h-3 w-3" /></span>}</span><span className="pf-name">{p.name}</span></button>)}
       {profiles.length < 5 && <button type="button" className="pf-card pf-add" onClick={() => openEdit(null)}><span className="pf-ava"><Plus className="h-8 w-8" /></span><span className="pf-name">Ajouter</span></button>}
     </div>}
-    <p className="pin-err">{err}</p><div className="pf-actions"><button type="button" className="pf-btn" onClick={() => setManage((v) => !v)}><Pencil className="h-4 w-4" />{manage ? 'Terminé' : 'Gérer les profils'}</button></div>
+    <p className="pin-err">{err}</p><div className="pf-actions"><button type="button" className="pf-btn" data-testid="manage-profiles-btn" onClick={() => setManage((v) => !v)}><Pencil className="h-4 w-4" />{manage ? 'Terminé' : 'Gérer les profils'}</button></div>
   </div></div>;
 }
