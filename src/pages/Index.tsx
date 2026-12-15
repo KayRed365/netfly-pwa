@@ -66,16 +66,6 @@ async function resolveTokens(list: Array<{ id?: string; hoster?: string; lang?: 
     .filter((o): o is PlayOption => !!o);
 }
 
-/** Déduplication d'œuvre par id (Phase 4.1) : une œuvre ne peut apparaître qu'une fois par page d'accueil. */
-function uniqById(): (item: Card) => boolean {
-  const seen = new Set<string>();
-  return (item) => {
-    if (seen.has(item.id)) return false;
-    seen.add(item.id);
-    return true;
-  };
-}
-
 export default function Index() {
   const [movies, setMovies] = useState<Card[]>([]);
   const [series, setSeries] = useState<Card[]>([]);
@@ -303,18 +293,45 @@ export default function Index() {
   }, []);
 
   // Phase 4.1 (QA 2026-12) : une œuvre ne peut apparaître qu'UNE fois sur
-  // l'accueil. Ordre de priorité d'affichage : Continuer à regarder (hors
-  // dédup — ce sont des reprises), rangées Jeunesse, « Pour toi », Films du
-  // moment, Séries du moment, puis « Les mieux notés ».
-  const isFresh = uniqById();
-  const rowMovies = movies.filter(isFresh);
-  const rowSeries = series.filter(isFresh);
-  const fySeen = uniqById();
-  const personalItems = personal.items.filter((i) => fySeen(i) || rowMovies.includes(i) || rowSeries.includes(i) ? fySeen(i) : true);
-  const topRatedSeen = uniqById();
+  // l'accueil. Ordre de consommation des ids (celui du rendu, du haut vers le
+  // bas) : rangées Jeunesse -> « Pour toi » -> Films du moment -> Séries du
+  // moment -> « Les mieux notés ». Chaque rangée exclut tout ce qui est déjà
+  // apparu au-dessus d'elle.
+  const kidsSeen = new Set<string>();
+  const kidsDedup = kidsRows.map((row) => ({
+    ...row,
+    items: row.items.filter((i) => {
+      if (kidsSeen.has(i.id)) return false;
+      kidsSeen.add(i.id);
+      return true;
+    }),
+  }));
+
+  const rowSeen = new Set<string>();
+  const keepFresh = (list: Card[]): Card[] =>
+    list.filter((i) => {
+      if (rowSeen.has(i.id) || kidsSeen.has(i.id)) return false;
+      rowSeen.add(i.id);
+      return true;
+    });
+  const rowMovies = keepFresh(movies);
+  const rowSeries = keepFresh(series);
+
+  const fySeen = new Set<string>();
+  const personalItems = personal.items.filter((i) => {
+    if (rowSeen.has(i.id) || kidsSeen.has(i.id) || fySeen.has(i.id)) return false;
+    fySeen.add(i.id);
+    return true;
+  });
+
+  const topSeen = new Set<string>();
   const topRated = topCharts
     .filter((i) => typeof i.rating === 'number' && (i.rating || 0) >= 7)
-    .filter(topRatedSeen)
+    .filter((i) => {
+      if (rowSeen.has(i.id) || kidsSeen.has(i.id) || fySeen.has(i.id) || topSeen.has(i.id)) return false;
+      topSeen.add(i.id);
+      return true;
+    })
     .sort((a, b) => (b.rating || 0) - (a.rating || 0))
     .slice(0, 18);
 
@@ -368,9 +385,9 @@ export default function Index() {
 
         {/* Rangées Jeunesse : uniquement sur un profil Enfant, au-dessus du reste. */}
         {isKid &&
-          kidsRows.map((row) => (
+          kidsDedup.map((row) => (
             <Carousel key={`kids-${row.label}`} title={row.label}>
-              {row.items.filter(isFresh).map((item) => <TitleCard key={`kids-${item.id}`} item={item} />)}
+              {row.items.map((item) => <TitleCard key={`kids-${item.id}`} item={item} />)}
             </Carousel>
           ))}
 
