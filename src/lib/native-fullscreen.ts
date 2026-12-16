@@ -19,7 +19,7 @@ interface TauriWindowApi {
     setAlwaysOnTop?: (on: boolean) => Promise<void>;
     setSize?: (size: { type: 'Logical'; width: number; height: number }) => Promise<void>;
     center?: () => Promise<void>;
-    setDecorations?: (on: boolean) => Promise<void>;
+    innerSize?: () => Promise<{ width: number; height: number }>;
   };
 }
 
@@ -89,7 +89,10 @@ export async function toggleNativePip(): Promise<boolean> {
       return true;
     }
     // Entrée en PiP : taille actuelle mémorisée pour la sortie.
-    const size = await (w.__TAURI__?.window as unknown as { getCurrentWindow?: () => { innerSize?: () => Promise<{ width: number; height: number }> } }?.getCurrentWindow?.()?.innerSize?.());
+    let size: { width: number; height: number } | undefined;
+    try {
+      size = await cur.innerSize?.();
+    } catch { /* taille indisponible : défaut ci-dessous */ }
     pipRestore = size ? { w: Math.round(size.width), h: Math.round(size.height) } : { w: 1280, h: 800 };
     await cur.setAlwaysOnTop(true);
     await cur.setSize({ type: 'Logical', width: 480, height: 270 });
