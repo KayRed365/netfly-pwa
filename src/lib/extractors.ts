@@ -286,8 +286,22 @@ export function mergeSourceLists(native: ExtractedSource[], player: ExtractedSou
   const all = [
     ...native.map((s) => ({ ...s, direct: s.type === 'embed' ? false : true })),
     ...player.map((s) => ({ ...s, direct: s.type === 'embed' ? false : s.direct })),
-  ].filter((s) => IS_NATIVE_APP || !isTorrentish(s.url));
-  const kept = all.filter((s) => !!s.url);
+  ];
+  // PHASE 7.1 (QA 2026-12) : les sources « client-power » (torrents/magnets)
+  // existent dans l'amont mais ne peuvent être lues que par l'app native
+  // (src-tauri/src/torrent.rs). Hors natif, elles sont retirées du menu — et
+  // l'utilisateur en est prévenu : PlayerBridge écoute l'événement ci-dessous
+  // et affiche « N source(s) requièrent l'application native » + bouton APK.
+  let dropped = 0;
+  if (!IS_NATIVE_APP) {
+    dropped = all.filter((s) => isTorrentish(s.url)).length;
+    if (dropped > 0) {
+      try {
+        window.dispatchEvent(new CustomEvent('netfly:native-sources-dropped', { detail: { count: dropped } }));
+      } catch { /* environnement sans événements (tests SSR) */ }
+    }
+  }
+  const kept = all.filter((s) => (IS_NATIVE_APP || !isTorrentish(s.url)) && !!s.url);
   const nativeKeys = new Set(native.map((s) => sourceFingerprint(s.url, s.lang)));
   return dedupeProviderPanels(dedupeSources(kept)).sort((a, b) => {
     const na = nativeKeys.has(sourceFingerprint(a.url, a.lang)) ? 0 : 1;

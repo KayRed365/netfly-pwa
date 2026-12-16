@@ -142,8 +142,12 @@ test('Vikings S1E1 : cliquer sur un sous-titre l\'active réellement', async ({ 
       // piste choisie (.sel) ? Si oui, la PWA et le lecteur font leur travail
       // et c'est le VTT amont (OpenSubtitles) qui ne répond pas — skip motivé.
       // Sinon (ni activation ni sélection) : échec réel de l'interaction.
+      // FIX flaky (CI 49714753210) : le sheet se FERME après le clic de
+      // sélection — chercher « .nfs-sheet.on … .sel » était toujours faux et
+      // transformait un amont lent en échec d'interaction. La classe .sel
+      // persiste dans le DOM du sheet, fermé ou non : on l'accepte.
       const acknowledged = await pf.evaluate(() => {
-        const sel = !!document.querySelector('.nfs-sheet.on [data-testid^="subtitle-item-"]:not([data-testid="subtitle-item-off"]).sel');
+        const sel = !!document.querySelector('.nfs-sheet [data-testid^="subtitle-item-"]:not([data-testid="subtitle-item-off"]).sel');
         return sel;
       }).catch(() => false);
       const activated = await pf.locator('#v').evaluate((v) =>

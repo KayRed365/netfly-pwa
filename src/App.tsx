@@ -18,6 +18,7 @@ import DriveBanner from './components/account/drive-banner';
 import KidsAmbiance from './components/account/kids-ambiance';
 import TermsGate from './components/legal/TermsGate';
 import { bootstrapNativePlugins } from './lib/native-bootstrap';
+import { installNativeFullscreen } from './lib/native-fullscreen';
 import { completeDriveRedirect } from './lib/drive-backup';
 const TitleDetail=lazy(()=>import('./pages/TitleDetail')); const MovieDetail=lazy(()=>import('./pages/MovieDetail')); const SeriesDetail=lazy(()=>import('./pages/SeriesDetail')); const LiveTV=lazy(()=>import('./pages/LiveTV')); const Favorites=lazy(()=>import('./pages/Favorites')); const WatchParty=lazy(()=>import('./pages/WatchParty')); const Download=lazy(()=>import('./pages/Download')); const Settings=lazy(()=>import('./pages/Settings')); const Extensions=lazy(()=>import('./pages/Extensions')); const NativeStatus=lazy(()=>import('./pages/NativeStatus')); const Terms=lazy(()=>import('./pages/Terms')); const TitleScans=lazy(()=>import('./components/ui/title-scans')); const TitleParentalGuard=lazy(()=>import('./components/account/title-parental-guard'));
 const E2E=import.meta.env.VITE_E2E==='1'; const Harness=E2E?lazy(()=>import('./pages/Harness')):null; const queryClient=new QueryClient();
@@ -25,7 +26,7 @@ function RouteFallback(){return <div className="min-h-screen bg-background grid 
 const App=()=>{useRegisterSW({onRegistered(){console.log('SW Registered');},onRegisterError(error){console.error('SW registration error',error);}});
 // Retour OAuth Google (mobile) puis téléchargement des plugins dans l'EXE/APK.
 // Les deux sont sans effet dans un navigateur classique sans retour OAuth.
-useEffect(()=>{completeDriveRedirect();void bootstrapNativePlugins();
+useEffect(()=>{completeDriveRedirect();void bootstrapNativePlugins();installNativeFullscreen();
 // Ticket test Android #5 : tout changement de profil vide aussi le cache
 // React Query (fiches, listes) en plus des caches localStorage vidés par
 // flushCaches() — aucune donnée d'un profil ne fuite vers l'autre.
