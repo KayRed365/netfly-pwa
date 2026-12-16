@@ -216,7 +216,15 @@ export async function installRealSession(page: Page, token: string, profile?: Re
         localStorage.setItem('netfly.terms.accepted', '2026-12-09');
         localStorage.setItem('netfly.account.token', t as string);
         localStorage.setItem('nf_app_promo_off', '1');
-        if (p) localStorage.setItem('netfly.profile.active', JSON.stringify(p));
+        // FIX PHASE 4.1 (CI 49714753210) : l'init script se réexécute à CHAQUE
+        // navigation, y compris au `page.reload()` du test. Réécrire le profil
+        // actif détruisait les réglages persistés par l'app (Milieu, couleur…)
+        // avant le boot : le test de persistance observait un retour au défaut.
+        // Un vrai F5 utilisateur ne réinstalle pas sa session : on pose le
+        // profil SEULEMENT s'il n'existe pas encore dans le stockage.
+        if (p && !localStorage.getItem('netfly.profile.active')) {
+          localStorage.setItem('netfly.profile.active', JSON.stringify(p));
+        }
       } catch {
         /* stockage indisponible */
       }
