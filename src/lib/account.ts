@@ -9,6 +9,11 @@ import { supabase, isSupabaseConfigured } from '@/integrations/supabase/client';
 
 const TOKEN_KEY = 'netfly.account.token';
 const DEVICE_KEY = 'netfly.account.device';
+/** Miroir local du dernier utilisateur connu (avatar inclus).
+ * Sert d'affichage instantané au démarrage (avant la réponse Supabase) et de
+ * persistance hors ligne : l'avatar choisi reste visible après un redémarrage
+ * sans réseau, en attendant que restore() rafraîchisse depuis la base. */
+const USER_CACHE_KEY = 'netfly.account.user';
 
 export interface AccountAvatar {
   kind?: string;
@@ -43,6 +48,24 @@ export function deviceId(): string {
 
 export function sessionToken(): string | null {
   try { return localStorage.getItem(TOKEN_KEY); } catch { return null; }
+}
+
+/** Dernier utilisateur connu en local (null si absent/corrompu). */
+export function cachedUser(): AccountUser | null {
+  try {
+    const raw = localStorage.getItem(USER_CACHE_KEY);
+    if (!raw) return null;
+    const u = JSON.parse(raw) as AccountUser;
+    return u && typeof u.username === 'string' ? u : null;
+  } catch { return null; }
+}
+
+/** Mémorise (ou efface) le miroir local du compte. Ne lève jamais. */
+export function rememberUser(user: AccountUser | null): void {
+  try {
+    if (user) localStorage.setItem(USER_CACHE_KEY, JSON.stringify(user));
+    else localStorage.removeItem(USER_CACHE_KEY);
+  } catch { /* stockage indisponible */ }
 }
 
 function setToken(t: string | null) {
@@ -91,9 +114,12 @@ function toResult(d: Rpc | null): AuthResult {
     // Le jeton d'enrolement est sauvegardé pour account_confirm_totp, mais le
     // compte ne devient PAS actif dans l'UI avant validation du premier code.
     setToken(String(d.token || sessionToken() || ''));
+    const user = userOf(d);
+    // Persistance locale : l'avatar et le pseudo survivent au redémarrage.
+    if (!pending) rememberUser(user);
     return {
       ok: true,
-      user: userOf(d),
+      user,
       otpauth: typeof d.otpauth === 'string' ? d.otpauth : undefined,
       totpSecret: typeof d.totp_secret === 'string' ? d.totp_secret : undefined,
       enrolmentPending: pending,
@@ -139,14 +165,16 @@ export async function confirmTotp(code: string): Promise<AuthResult> {
 
 export async function restore(): Promise<AccountUser | null> {
   const t = sessionToken();
-  if (!t) return null;
+  if (!t) { rememberUser(null); return null; }
   const d = await rpc('account_session', { p_token: t });
   if (!d || d.ok !== true || d.totp_confirmed === false) {
     // Une session d'enrolement ne doit jamais contourner le QR au rechargement.
-    if (!d || d.ok !== true) setToken(null);
+    if (!d || d.ok !== true) { setToken(null); rememberUser(null); }
     return null;
   }
-  return userOf(d);
+  const user = userOf(d);
+  rememberUser(user);
+  return user;
 }
 
 export async function setAvatar(avatar: AccountAvatar): Promise<boolean> {
@@ -159,5 +187,6 @@ export async function setAvatar(avatar: AccountAvatar): Promise<boolean> {
 export async function logout(): Promise<void> {
   const t = sessionToken();
   setToken(null);
+  rememberUser(null);
   if (t) await rpc('account_logout', { p_token: t });
 }

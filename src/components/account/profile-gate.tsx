@@ -61,6 +61,17 @@ export default function ProfileGate() {
   }, [lockLeft === 0]);
   const reload = useCallback(async () => { const r = await listProfiles(); if (r.ok) { setProfiles(r.data.profiles); setHasParentPin(r.data.hasParentPin); } setLoading(false); }, []);
   useEffect(() => { if (needsPick) { setLoading(true); reload(); } }, [needsPick, reload]);
+  // PHASE 1.1 (QA réelle 2026-12) : « Changer de profil » depuis un profil
+  // protégé réaffichait le clavier PIN au lieu du sélecteur. Cause : ce
+  // composant reste monté (il rend `null`) pendant toute la session ; son
+  // état `view` gardait `{ k: 'pin', profile }` du déblocage initial. Dès que
+  // `needsPick` repassait à vrai (sortie du profil), le rendu re prenait la
+  // branche « pin » — l'utilisateur avait l'impression de devoir déverrouiller
+  // pour POUVOIR quitter. Le PIN protège l'ENTRÉE, jamais la sortie : on
+  // remet donc l'écran sur le sélecteur à chaque retour à « Qui regarde ? ».
+  useEffect(() => {
+    if (needsPick) { setView({ k: 'pick' }); setErr(''); setManage(false); guardFails.current = 0; setLockLeft(0); }
+  }, [needsPick]);
   if (accLoading || isGuest || !needsPick) return null;
 
   const pick = async (p: Profile) => { if (p.has_pin) { setErr(''); setView({ k: 'pin', profile: p }); return; } setActiveProfile(p); refreshLocks(); };

@@ -116,13 +116,16 @@ export type ChartName =
   | 'top_movies'
   | 'top_series';
 
-/** Rangées Jeunesse : toujours filtrées par l'API, même hors profil Enfant. */
-export type KidsChartName = 'kids_animation' | 'kids_pixar' | 'kids_cartoons';
+/** Rangées Jeunesse : toujours filtrées par l'API, même hors profil Enfant.
+ * CHANTIER 5 : ajout de « Disney » (kids_disney) pour que la page d'accueil
+ * d'un profil Enfant ne soit jamais vide. */
+export type KidsChartName = 'kids_animation' | 'kids_pixar' | 'kids_cartoons' | 'kids_disney';
 
 export const KIDS_ROWS: { name: KidsChartName; label: string }[] = [
   { name: 'kids_animation', label: 'Top Dessins Animés' },
   { name: 'kids_pixar', label: 'Pixar' },
   { name: 'kids_cartoons', label: 'Cartoons' },
+  { name: 'kids_disney', label: 'Disney' },
 ];
 
 const CACHE_KEY = 'netfly_v2_cache_v1';

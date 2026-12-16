@@ -28,9 +28,14 @@ describe('filterByMaxAge', () => {
     expect(out.map((c) => c.id)).toEqual(['toy-story']);
   });
 
-  it('profil 12 ans : aucun titre au-dessus de 12 ans', async () => {
+  it('profil 12 ans : aucun titre au-dessus de 12 ans (PG = 13)', async () => {
+    // CHANTIER 5 : PG passe de 10 à 13 -> « shrek » (US:PG) n'est plus visible
+    // d'un profil Enfant de 12 ans ; il faudra 13 ans pour le voir.
     const out = await filterByMaxAge(catalogue, 12, load);
-    expect(out.map((c) => c.id)).toEqual(['toy-story', 'shrek']);
+    expect(out.map((c) => c.id)).toEqual(['toy-story']);
+    // À 13 ans, le PG (shrek) ET le PG-13 (avengers, âge 13) redeviennent visibles.
+    const teen = await filterByMaxAge(catalogue, 13, load);
+    expect(teen.map((c) => c.id)).toEqual(['toy-story', 'shrek', 'avengers']);
   });
 
   it('une fiche illisible est retirée', async () => {

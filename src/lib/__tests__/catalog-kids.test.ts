@@ -22,8 +22,9 @@ describe('kidsParams', () => {
 });
 
 describe('KIDS_ROWS', () => {
-  it('declare les trois rangees Jeunesse demandees', () => {
-    expect(KIDS_ROWS.map((r) => r.label)).toEqual(['Top Dessins Animés', 'Pixar', 'Cartoons']);
+  it('declare les quatre rangees Jeunesse demandees', () => {
+    // CHANTIER 5 : « Disney » rejoint les rangées Jeunesse.
+    expect(KIDS_ROWS.map((r) => r.label)).toEqual(['Top Dessins Animés', 'Pixar', 'Cartoons', 'Disney']);
   });
 
   it('chaque rangee pointe vers un chart kids_*', () => {
