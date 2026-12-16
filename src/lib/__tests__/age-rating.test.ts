@@ -35,9 +35,9 @@ describe('ageFromCertifications (marché primaire, QA Phase 3.2)', () => {
     expect(ageFromCertifications(['AU:G', 'GB:R18'])).toBe(18);
   });
   it('BUG 3 : un chiffre étranger >= 16 ne relève plus le marché primaire', () => {
-    // Le Grinch : US:PG (marché primaire = 10) ; MY:18PL est une
-    // sur-classification étrangère — le marché primaire US->FR décide.
-    expect(ageFromCertifications(['US:PG', 'MY:18PL', 'SG:M18'])).toBe(10);
+    // Le Grinch : US:PG (marché primaire = 13 depuis CHANTIER 5) ; MY:18PL est
+    // une sur-classification étrangère — le marché primaire US->FR décide.
+    expect(ageFromCertifications(['US:PG', 'MY:18PL', 'SG:M18'])).toBe(13);
     expect(ageFromCertifications(['AU:G', 'AR:18'])).toBe(0);
   });
   it('« R » hors US/GB : code étranger orphelin, ignoré', () => {
@@ -63,7 +63,9 @@ describe('allowedForKid', () => {
   it('refuse un film PG à un profil Enfant de 12 ans (Pride and Prejudice)', () => {
     // CHANTIER 5 : PG = 13 (avant 10) : un profil de 12 ans ne voit que du
     // tout public ; PG et PG-13 arrivent à partir de 13 ans.
-    expect(allowedForKid(['GB:PG', 'FR:U'], 12)).toBe(false);
+    // NB : sans classification FR — une classification « Tous publics » FR
+    // reste le marché primaire et rend le titre visible (voulu).
+    expect(allowedForKid(['GB:PG'], 12)).toBe(false);
     expect(allowedForKid(['US:TV-PG'], 12)).toBe(false);
     expect(allowedForKid(['GB:PG'], 13)).toBe(true);
   });
