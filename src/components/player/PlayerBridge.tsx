@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { X, Maximize2, Minimize2, CalendarClock, ListVideo, Check, Loader2, PlayCircle } from 'lucide-react';
+import { X, Maximize2, Minimize2, CalendarClock, ListVideo, Check, Loader2, PlayCircle, PictureInPicture2 } from 'lucide-react';
 import { buildPlayerUrl, isPlayerMessage, postToPlayer, extractDirectStream, isExtractableHoster, type BridgeKind, type BridgeSource } from '@/lib/player-bridge';
 import { launchNativePlayer, isAndroidShell } from '@/lib/native-player-launch';
+import { toggleNativePip, requestAndroidPip, setShellFullscreen } from '@/lib/native-fullscreen';
 import { getSkipSegments } from '@/lib/skip-segments';
 import { getSubtitleTracks, subtitleContentUrl } from '@/lib/subtitle-tracks';
 import { externalAudioFor } from '@/lib/audio-sources';
@@ -131,6 +132,38 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // (extractors.ts émet netfly:native-sources-dropped) — bandeau explicite
   // « nécessite l'application native » + bouton APK, jamais une perte muette.
   const [nativeDropped,setNativeDropped]=useState(0);
+  // PHASE E (QA 2026-12) — PiP depuis la barre du lecteur. Trois moteurs par
+  // priorité : fenêtre OS (EXE Windows, 480x270 always-on-top), commande shell
+  // Android (enterPictureInPictureMode), puis repli web = mini-fenêtre fixe
+  // (top 20px / right 20px / 320px) flottant au-dessus de l'app.
+  const [pip,setPip]=useState(false);
+  const nativePipRef=useRef(false);
+  const togglePip=useCallback(async()=>{
+    const exe=await toggleNativePip().catch(()=>false);
+    if(exe){nativePipRef.current=!nativePipRef.current;return;}
+    const android=await requestAndroidPip().catch(()=>false);
+    if(android)return; // le shell Android affiche la vignette OS lui-même
+    setPip((v)=>!v);
+  },[]);
+  // Démontage (fermeture du lecteur) : restaurer la fenêtre EXE si le PiP
+  // natif est actif — jamais une app laissée en vignette 480x270.
+  useEffect(()=>()=>{if(nativePipRef.current){nativePipRef.current=false;void toggleNativePip().catch(()=>{});}},[]);
+  // PHASE F (QA 2026-12) — bouton « Agrandir » : plein écran RÉEL. Shell
+  // natif = Window::setFullscreen(true)+setDecorations(false) (barre des
+  // tâches disparue, liseré blanc supprimé) ; navigateur web = API standard
+  // requestFullscreen() (geste utilisateur du clic). Le mode cinéma reste
+  // appliqué même si la demande plein écran est refusée.
+  const toggleCinema=useCallback(async()=>{
+    const next=!cinemaRef.current;
+    setCinema(next);
+    const native=await setShellFullscreen(next).catch(()=>false);
+    if(!native){
+      try{
+        if(next&&document.fullscreenEnabled)await document.documentElement.requestFullscreen();
+        else if(!next&&document.fullscreenElement)await document.exitFullscreen();
+      }catch{/* refusé (iframe sans permission, etc.) : le mode cinéma reste */}
+    }
+  },[]);
   // BUG 7 (QA réelle 2026-12) : l'état cinéma est transmis au lecteur distant
   // (message host-chrome) pour qu'il réserve la zone de la barre hôte UNIQUEMENT
   // en mode cinéma — plus de bouton Qualité décalé au milieu avec un grand vide
@@ -405,5 +438,5 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   const resLabel=(s:BridgeSource)=>{const h=heightOf(s);return h?`${h}p · `:'';};
   const sourceMenu=menuOpen&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setMenu(false);}}/><div className="pb-srcmenu glass" role="menu" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Sources</h4>{counterText&&<div className="pb-srccount" data-testid="sources-counter">{counterText}</div>}{menuItems.map(({s,i})=>{const direct=playable(s.url);return <button key={`${s.url}-${i}`} type="button" role="menuitem" data-testid="source-item" data-source-kind={direct?'direct':'external'} className={i===idx?'on':''} onMouseDown={e=>e.preventDefault()} onClick={()=>go(i)}><span>{menuLabel(s,`Source ${i+1}`)}<small>{resLabel(s)}<span className={direct?'pb-badge pb-badge-direct':'pb-badge pb-badge-external'} data-testid="source-badge">{direct?'Flux direct':'Lecteur externe'}</span></small></span>{i===idx&&<Check className="h-4 w-4" strokeWidth={2.2}/>}</button>;})}</div></>;
   if(inline)return <div className="pb-inline" data-no-immersive><div className="pb-shell">{frame}</div></div>;
-  return <div className={cinema?'pb-backdrop pb-cinema':'pb-backdrop pb-windowed'} data-no-immersive onClick={e=>{if(windowed&&e.target===e.currentTarget)onClose();}}><div className="pb-window"><div className="pb-stage">{frame}{sourceMenu}<div className="pb-winbar">{list.length>1&&<button type="button" className="glass-button pb-srcbtn" aria-label="Changer de source" aria-haspopup="menu" aria-expanded={menuOpen} onMouseDown={e=>e.preventDefault()} onClick={e=>{e.stopPropagation();setMenu(v=>!v);}}><ListVideo className="h-4 w-4" strokeWidth={1.75}/><span>Sources</span></button>}<button type="button" className="glass-button glass-round" aria-label={cinema?'Réduire':'Mode cinéma'} onClick={()=>setCinema(v=>!v)}>{cinema?<Minimize2 className="h-4 w-4" strokeWidth={1.75}/>:<Maximize2 className="h-4 w-4" strokeWidth={1.75}/>}</button><button type="button" className="glass-button glass-round" aria-label="Fermer" onClick={onClose}><X className="h-4 w-4" strokeWidth={1.75}/></button></div></div>{windowed&&<div className="pb-meta">{poster&&<img className="pb-meta-poster" src={poster} alt="" loading="lazy"/>}<div className="pb-meta-txt"><h3>{title}</h3>{sub&&<p className="pb-meta-sub">{sub}</p>}{description&&<p className="pb-meta-desc">{description}</p>}{list.length>0&&<p className="pb-meta-src" data-testid="sources-counter-meta">{counterText} · {cur?.label||'Source'}{hosterMode?` · lecteur externe`:' · flux direct'}</p>}{realHeight>0&&<p className="pb-meta-src" data-testid="real-quality">Qualité réelle : {realHeight}p</p>}{nativeDropped>0&&<p className="pb-meta-src pb-native-note" data-testid="native-required" style={{color:'var(--gold-bright,#e8b64c)'}}>App native requise : {nativeDropped} source(s) torrent — <a href={APK_URL} target="_blank" rel="noreferrer" style={{textDecoration:'underline'}}>Obtenir l'application</a></p>}</div></div>}</div></div>;
+  return <div className={(cinema?'pb-backdrop pb-cinema':'pb-backdrop pb-windowed')+(pip?' pb-pip-backdrop':'')} data-no-immersive onClick={e=>{if(windowed&&e.target===e.currentTarget)onClose();}}><div className={pip?'pb-window pb-pip':'pb-window'}><div className="pb-stage">{frame}{sourceMenu}<div className="pb-winbar">{list.length>1&&<button type="button" className="glass-button pb-srcbtn" aria-label="Changer de source" aria-haspopup="menu" aria-expanded={menuOpen} onMouseDown={e=>e.preventDefault()} onClick={e=>{e.stopPropagation();setMenu(v=>!v);}}><ListVideo className="h-4 w-4" strokeWidth={1.75}/><span>Sources</span></button>}<button type="button" className="glass-button glass-round" aria-label={cinema?'Réduire':'Mode cinéma'} onClick={()=>{void toggleCinema();}}>{cinema?<Minimize2 className="h-4 w-4" strokeWidth={1.75}/>:<Maximize2 className="h-4 w-4" strokeWidth={1.75}/>}</button><button type="button" className="glass-button glass-round" aria-label="Mode PiP" aria-pressed={pip} onClick={()=>{void togglePip();}}><PictureInPicture2 className="h-4 w-4" strokeWidth={1.75}/></button><button type="button" className="glass-button glass-round" aria-label="Fermer" onClick={()=>{if(pip)void togglePip();if(document.fullscreenElement){const fs=document as Document&{exitFullscreen?:()=>Promise<void>};void fs.exitFullscreen?.().catch(()=>{});}void setShellFullscreen(false).catch(()=>{});onClose();}}><X className="h-4 w-4" strokeWidth={1.75}/></button></div></div>{windowed&&<div className="pb-meta">{poster&&<img className="pb-meta-poster" src={poster} alt="" loading="lazy"/>}<div className="pb-meta-txt"><h3>{title}</h3>{sub&&<p className="pb-meta-sub">{sub}</p>}{description&&<p className="pb-meta-desc">{description}</p>}{list.length>0&&<p className="pb-meta-src" data-testid="sources-counter-meta">{counterText} · {cur?.label||'Source'}{hosterMode?` · lecteur externe`:' · flux direct'}</p>}{realHeight>0&&<p className="pb-meta-src" data-testid="real-quality">Qualité réelle : {realHeight}p</p>}{nativeDropped>0&&<p className="pb-meta-src pb-native-note" data-testid="native-required" style={{color:'var(--gold-bright,#e8b64c)'}}>App native requise : {nativeDropped} source(s) torrent — <a href={APK_URL} target="_blank" rel="noreferrer" style={{textDecoration:'underline'}}>Obtenir l'application</a></p>}</div></div>}</div></div>;
 }

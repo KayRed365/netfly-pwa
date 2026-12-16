@@ -18,6 +18,7 @@ interface TauriWindowApi {
     isFullscreen?: () => Promise<boolean>;
     setAlwaysOnTop?: (on: boolean) => Promise<void>;
     setSize?: (size: { type: 'Logical'; width: number; height: number }) => Promise<void>;
+    setDecorations?: (on: boolean) => Promise<void>;
     center?: () => Promise<void>;
     innerSize?: () => Promise<{ width: number; height: number }>;
   };
@@ -56,6 +57,32 @@ export async function toggleFullscreen(): Promise<boolean> {
     return true;
   } catch (err) {
     console.warn('[native-fullscreen] F11 refusé par le shell (permission ?)', err);
+    return false;
+  }
+}
+
+/**
+ * PHASE F (QA 2026-12) — plein écran piloté par le bouton « Agrandir » du
+ * lecteur. Dans le shell natif : Window::setFullscreen(true) — la fenêtre OS
+ * passe VRAIMENT plein écran (barre des tâches disparue). PHASE 6.1-bis :
+ * setDecorations(false) en entrée et true en sortie supprime le liseré blanc
+ * résiduel autour de la fenêtre sans bordures.
+ * Dans un navigateur web, cette fonction n'a rien à faire : le bouton utilise
+ * l'API standard requestFullscreen() côté composant. Retourne true si le
+ * shell natif a réellement traité la demande.
+ */
+export async function setShellFullscreen(on: boolean): Promise<boolean> {
+  const w = window as TauriGlobal;
+  const cur = w.__TAURI__?.window?.getCurrentWindow?.();
+  if (!cur?.setFullscreen) return false;
+  try {
+    const current = cur.isFullscreen ? await cur.isFullscreen().catch(() => false) : false;
+    if (current === on) return true;
+    await cur.setFullscreen(on);
+    await cur.setDecorations?.(!on).catch(() => undefined);
+    return true;
+  } catch (err) {
+    console.warn('[native-fullscreen] plein écran refusé par le shell (permission ?)', err);
     return false;
   }
 }
@@ -99,6 +126,24 @@ export async function toggleNativePip(): Promise<boolean> {
     return true;
   } catch (err) {
     console.warn('[native-pip] bascule refusée par le shell (permission ?)', err);
+    return false;
+  }
+}
+
+/**
+ * PHASE E (QA 2026-12) — PiP Android : demande au shell APK d'appeler
+ * Activity.enterPictureInPictureMode(). La commande `android_pip` doit être
+ * déclarée dans le shell Tauri netfly-native (invoke handler). Retourne true
+ * si le shell a accepté la demande — sinon l'appelant utilise son repli web.
+ */
+export async function requestAndroidPip(): Promise<boolean> {
+  const w = window as unknown as { __TAURI__?: { invoke?: (cmd: string) => Promise<unknown> } };
+  if (!w.__TAURI__?.invoke) return false;
+  try {
+    await w.__TAURI__.invoke('android_pip');
+    return true;
+  } catch (err) {
+    console.warn('[native-pip] android_pip indisponible dans ce shell', err);
     return false;
   }
 }
