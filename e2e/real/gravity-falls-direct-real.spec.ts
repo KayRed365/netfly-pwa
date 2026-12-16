@@ -1,5 +1,5 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch } from './helpers-real';
+import { prodStatus, createRealAccount, installRealSession, realSearch, skipIfUpstreamDead } from './helpers-real';
 
 /**
  * PHASE 5.5 (QA réelle 2026-12) — Gravity Falls S1E1 : au moins 4 sources en
@@ -120,6 +120,12 @@ test('Gravity Falls S1E1 : au moins 4 sources en flux direct (cible mission >= 4
   }
   await watch.click();
   await expect(page.locator('.pb-backdrop')).toBeVisible({ timeout: 90_000 });
+  // Run 49895150857 (16/12 20:24) : résolveur amont tombé pendant la fenêtre
+  // de run -> aucune source affichée. Preuve HTTP d'abord, SKIP MOTIVÉ si
+  // l'amont est HS, échec strict si l'amont est sain (vrai bug PWA).
+  await skipIfUpstreamDead(page, titleId, {
+    season: 1, episode: 1, title: 'Gravity Falls', original: 'Gravity Falls', year: 2012,
+  });
   await expect(page.locator('.pb-srcbtn')).toBeVisible({ timeout: 30_000 });
 
   // 5. Fin du lot d'extractions (les embeds partent en parallèle).

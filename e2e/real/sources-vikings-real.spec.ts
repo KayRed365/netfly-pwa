@@ -1,5 +1,5 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch } from './helpers-real';
+import { prodStatus, createRealAccount, installRealSession, realSearch, skipIfUpstreamDead } from './helpers-real';
 
 /**
  * BUG 1 (QA réelle 2026-12) — PERTE DE SOURCES sur Vikings S1E1 (10 -> 2).
@@ -112,6 +112,12 @@ test('Vikings S1E1 : le menu Sources affiche TOUTES les sources, pas seulement c
   //    La préparation (recherche Player + extraction + résolution) peut dépasser
   //    une minute sur les vrais services.
   await expect(page.locator('.pb-backdrop')).toBeVisible({ timeout: 90_000 });
+  // Run 49895150857 (16/12 20:33) : résolveur amont tombé pendant la fenêtre
+  // de run -> aucune source affichée. Preuve HTTP d'abord, SKIP MOTIVÉ si
+  // l'amont est HS, échec strict si l'amont est sain (vrai bug PWA).
+  await skipIfUpstreamDead(page, titleId, {
+    season: 1, episode: 1, title: 'Vikings', original: 'Vikings', year: 2013,
+  });
   await expect(page.locator('.pb-srcbtn')).toBeVisible({ timeout: 30_000 });
   await page.locator('.pb-srcbtn').click();
 

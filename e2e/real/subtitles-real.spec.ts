@@ -1,5 +1,5 @@
 import { test, expect, type Frame } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch } from './helpers-real';
+import { prodStatus, createRealAccount, installRealSession, realSearch, skipIfUpstreamDead } from './helpers-real';
 
 /**
  * BUG 2 (QA réelle 2026-12) — « cliquer sur un sous-titre ne l'active pas ».
@@ -82,6 +82,12 @@ test('Vikings S1E1 : cliquer sur un sous-titre l\'active réellement', async ({ 
   }
   await watch.click();
   await expect(page.locator('.pb-backdrop')).toBeVisible({ timeout: 90_000 });
+  // Run 49895150857 (16/12 20:37) : sans source résolue, aucun iframe player
+  // n'existe et le clic sous-titre est impossible — preuve HTTP puis SKIP
+  // MOTIVÉ quand l'amont est HS (échec amont, pas un bug PWA).
+  await skipIfUpstreamDead(page, titleId, {
+    season: 1, episode: 1, title: 'Vikings', original: 'Vikings', year: 2013,
+  });
 
   // 4. La vraie <video> du lecteur doit jouer (HLS réel, pas de mock).
   const pf = await playerFrame(page);

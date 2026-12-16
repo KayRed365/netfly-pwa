@@ -1,5 +1,5 @@
 import { test, expect, type Frame } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch } from './helpers-real';
+import { prodStatus, createRealAccount, installRealSession, realSearch, skipIfUpstreamDead } from './helpers-real';
 
 /**
  * PHASE 2 (QA réelle 2026-12) — sous-titres :
@@ -47,6 +47,12 @@ async function openVikingsPlayer(
   if (!(await watch.isEnabled())) test.skip(true, 'S1E1 non lançable dans le vrai catalogue aujourd\'hui');
   await watch.click();
   await expect(page.locator('.pb-backdrop')).toBeVisible({ timeout: 90_000 });
+  // Run 49895150857 (16/12 20:34) : sans source résolue, aucun iframe player
+  // n'existe et le réglage d'offset n'a pas de cadre — preuve HTTP puis SKIP
+  // MOTIVÉ quand l'amont est HS (échec amont, pas un bug PWA).
+  await skipIfUpstreamDead(page, titleId, {
+    season: 1, episode: 1, title: 'Vikings', original: 'Vikings', year: 2013,
+  });
   const frame = await playerFrame(page);
   await expect
     .poll(async () => frame.locator('#v').evaluate((v) => (v as HTMLVideoElement).readyState).catch(() => 0), {

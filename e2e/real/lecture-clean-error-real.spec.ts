@@ -1,5 +1,5 @@
 import { test, expect, type Frame } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch } from './helpers-real';
+import { prodStatus, createRealAccount, installRealSession, realSearch, skipIfUpstreamDead } from './helpers-real';
 
 /**
  * BUG 1.2 (QA réelle 2026-12) — au clic « Lecture », une erreur de type
@@ -109,6 +109,12 @@ test('BUG 1.2 : Vikings S1E1 — aucun message technique pendant les échecs de 
   }
   await watch.click();
   await expect(page.locator('.pb-backdrop')).toBeVisible({ timeout: 90_000 });
+  // Run 49895150857 (16/12 20:28) : sans source résolue, aucun iframe player
+  // n'existe et l'audit UX d'échec n'a pas de cadre à auditer — preuve HTTP
+  // puis SKIP MOTIVÉ quand l'amont est HS (échec amont, pas un bug PWA).
+  await skipIfUpstreamDead(page, titleId, {
+    season: 1, episode: 1, title: 'Vikings', original: 'Vikings', year: 2013,
+  });
 
   const pf = await playerFrame(page);
   await collectErrorTexts(page, pf);

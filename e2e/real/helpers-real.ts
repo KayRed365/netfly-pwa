@@ -341,3 +341,29 @@ export async function raceSourceButtonOrFailCard(
     failCard.waitFor({ state: 'visible', timeout: timeoutMs }).then(() => false),
   ]).catch(() => null);
 }
+
+/**
+ * Garde standard des specs « player réel » (runs schedule 16/12) : si le
+ * player n'affiche AUCUNE source (carte « Bientôt disponible » / aucun bouton),
+ * la preuve HTTP des MÊMES endpoints BFF décide :
+ *   amont HS    -> SKIP MOTIVÉ (échec amont, jamais un échec faux de la PWA) ;
+ *   amont sain  -> pas de skip : le test continue et restera rouge si la PWA
+ *                  n'affiche rien (vrai bug PWA).
+ */
+export async function skipIfUpstreamDead(
+  page: Page,
+  titleId: string,
+  opts: { season: number; episode: number; title: string; original?: string | null; year?: number | null },
+  timeoutMs = 120_000,
+): Promise<void> {
+  const raced = await raceSourceButtonOrFailCard(page, timeoutMs);
+  if (raced === false || raced === null) {
+    const proof = await episodeSourcesProof(titleId, opts);
+    console.log('[e2e] preuve HTTP du résolveur :', proof.detail);
+    const upstreamDead = proof.sourcesCount === 0 || proof.playStatus !== 200 || !proof.hasUrl;
+    test.skip(
+      upstreamDead,
+      `aucune source affichée par le player et amont résolveur HS aujourd'hui (preuve : ${proof.detail}) — échec amont, pas un bug PWA`,
+    );
+  }
+}
