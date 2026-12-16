@@ -33,9 +33,14 @@ describe('allowedFor — profils restreints (16 ans compris)', () => {
     expect(allowedFor(p(16), [])).toBe(false);
   });
 
-  it('profil 12 ans (Enfant) : le comportement historique est conservé', () => {
+  it('profil 12 ans (Enfant) : TV-G accepté, TV-PG refusé depuis CHANTIER 5 (PG = 13 ans)', () => {
     const kid = p(12, true);
-    expect(allowedFor(kid, 'TV-PG')).toBe(true);
+    expect(allowedFor(kid, 'TV-G')).toBe(true);
+    expect(allowedFor(kid, 'G')).toBe(true);
+    // CHANTIER 5 : PG / TV-PG passent de 10 à 13 ans. Un profil de 12 ans
+    // ne voit plus du PG (il retrouve ces titres à 13 ans).
+    expect(allowedFor(kid, 'TV-PG')).toBe(false);
+    expect(allowedFor(kid, 'PG')).toBe(false);
     expect(allowedFor(kid, 'TV-14')).toBe(false);
   });
 
