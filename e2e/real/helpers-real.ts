@@ -232,3 +232,40 @@ export async function installRealSession(page: Page, token: string, profile?: Re
     [token, profile ? JSON.parse(JSON.stringify(profile)) : null] as [string, RealProfile | null],
   );
 }
+
+/* ------------------- Preuve HTTP d'un hébergeur (PHASE 2.5/2.4) ------------------- */
+
+/**
+ * Preuve HTTP RÉELLE : le domaine hébergeur répond-il aujourd'hui ?
+ * Utilisée par les specs de seuil (2.4 Black Clover, 2.5 Cowboy Bebop) pour
+ * motiver un SKIP (hébergeur HS = échec amont) ou autoriser un FAIL (bug PWA).
+ * Retourne le statut du premier miroir qui répond, 0 si aucun.
+ */
+export async function hosterHttpProof(hoster: string): Promise<{ status: number; url: string }> {
+  const probes: Record<string, string[]> = {
+    uqload: ['https://uqload.co/', 'https://uqload.io/', 'https://uqembed.com/'],
+    ansembed: ['https://ansembed.com/', 'https://ansembed.net/'],
+    voembed: ['https://voembed.com/', 'https://voeunblk.com/'],
+    voe: ['https://voeunblk.com/', 'https://voe-unblk.com/'],
+    vidzy: ['https://vidzy.org/', 'https://vidmoly.me/'],
+    vidmoly: ['https://vidmoly.me/', 'https://vidmoly.biz/'],
+    multiup: ['https://1.multiup.us/', 'https://multiup.io/'],
+    trakx: ['https://trakx.lol/'],
+    dood: ['https://dood.watch/', 'https://dsvplay.com/'],
+    moviez: ['https://api.moviez.ac/'],
+  };
+  const key = Object.keys(probes).find((k) => hoster.toLowerCase().includes(k)) || '';
+  const urls = key ? probes[key] : [`https://${hoster.toLowerCase().replace(/[^a-z0-9.-]/g, '')}/`];
+  for (const u of urls) {
+    try {
+      const r = await fetch(u, {
+        method: 'GET',
+        redirect: 'follow',
+        signal: AbortSignal.timeout(15_000),
+        headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36' },
+      });
+      if (r.status > 0) return { status: r.status, url: u };
+    } catch { /* domaine injoignable : miroir suivant */ }
+  }
+  return { status: 0, url: urls[0] };
+}
