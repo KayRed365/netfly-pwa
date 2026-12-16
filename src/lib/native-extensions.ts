@@ -39,12 +39,12 @@ export interface ExtRepo {
 
 /** Mêmes 7 dépôts que le shell natif (`repos.ts`), mêmes URL vérifiées. */
 export const BUILTIN_REPOS: Array<Omit<ExtRepo, 'enabled' | 'builtin'> & { defaultEnabled: boolean }> = [
-  { url: 'https://raw.githubusercontent.com/ycngmn/CuxPlug/main/repo.json', name: 'CuxPlug', note: 'Anime + FR', defaultEnabled: true },
+  { url: 'https://raw.githubusercontent.com/HatsuneMikuUwU/AnimeX/master/repo.json', name: 'AnimeX', note: 'Anime (remplace CuxPlug, dépôt supprimé en amont)', defaultEnabled: true },
   { url: 'https://raw.githubusercontent.com/zzikozz/frenchCS/main/repo.json', name: 'frenchCS (zzikozz)', note: 'Contenu FR', defaultEnabled: true },
   { url: 'https://raw.githubusercontent.com/self-similarity/MegaRepo/builds/repo.json', name: 'MegaRepo', note: 'Le plus gros', defaultEnabled: false },
   { url: 'https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json', name: 'Phisher', note: 'Anime + IPTV + Films', defaultEnabled: true },
   { url: 'https://raw.githubusercontent.com/Sushan64/NetMirror-Extension/builds/Netflix.json', name: 'NetMirror', note: 'Miroirs OTT', defaultEnabled: true },
-  { url: 'https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/main/CNC.json', name: 'CNC Verse', note: 'OTT + MovieBox', defaultEnabled: false },
+  { url: 'https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/refs/heads/builds/CNC.json', name: 'CNC Verse', note: 'OTT + MovieBox (branche builds)', defaultEnabled: false },
   { url: 'https://raw.githubusercontent.com/SaurabhKaperwan/CSX/builds/CS.json', name: 'CSX', note: 'CineStream', defaultEnabled: false },
 ];
 
