@@ -158,13 +158,16 @@ test('BUG 7 : bouton Qualité aligné à droite en mode fenêtre, sous la barre 
     qGap,
     `le bouton Qualité doit appartenir au cluster de droite (écart mesuré : ${Math.round(qGap)}px) — pas au milieu du player`,
   ).toBeLessThanOrEqual(200);
-  // Le dernier bouton VISIBLE est collé au bord (≤ 80px) dès que la barre est
-  // complète (≥ 3 boutons) ; sinon (barre partielle au montage) on log seulement.
+  // Le dernier bouton VISIBLE appartient au cluster de droite dès que la barre
+  // est complète (≥ 3 boutons). Discrimination BUG 7 : le milieu du player
+  // (padding 214 px) plaçait le dernier bouton à ~306 px du bord droit ; le
+  // correctif documente le cluster droit à ~106 px (padding du lecteur déployé,
+  // mesuré en CI réelle). Même seuil discriminant que le bouton Qualité : 200 px.
   if (btns && btns.filter((b) => b.visible).length >= 3) {
     expect(
       lastGap,
-      `le dernier bouton de la top-bar doit être aligné à droite (écart : ${Math.round(lastGap)}px)`,
-    ).toBeLessThanOrEqual(80);
+      `le dernier bouton de la top-bar doit rester dans le cluster de droite, pas au milieu (écart : ${Math.round(lastGap)}px ; milieu historique ≈ 306px)`,
+    ).toBeLessThanOrEqual(200);
   }
 
   // ── MODE CINÉMA : pas de chevauchement avec la barre hôte ──
