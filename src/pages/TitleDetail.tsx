@@ -320,24 +320,26 @@ export default function TitleDetail() {
     if (!view || movieSourceCount === 0 || moviePending) return;
     setPlayError(null);
     setMoviePending(true);
+    // PHASE A (fiche film) : le player s'ouvre IMMÉDIATEMENT — la résolution
+    // des sources continue en arrière-plan (miroir de SeriesDetail pour les
+    // épisodes). Un clic « Regarder » donne TOUJOURS une réaction visible :
+    // « Recherche des sources… » pendant la résolution, puis lecture ou carte
+    // d'échec honnête de PlayerBridge — jamais de clic sans effet.
+    setPlayer({
+      title: view.title,
+      options: [],
+      sub: [view.year, formatRuntime(view.runtime_minutes)].filter(Boolean).join(' · '),
+      description: view.synopsis,
+      backdrop: view.backdrops?.[0],
+    });
     try {
       const hosted = await resolveOptions(playableSources);
       // BUG 5 : pipeline partagé avec « Continuer à regarder » (lib/play-options).
       const options = await buildPlayOptions(extracted, hosted);
-      if (options.length === 0) {
-        setPlayError('Les sources de ce titre ne répondent pas pour l’instant. Réessaie dans un moment.');
-        return;
-      }
-      recordTaste({ id: token, genres: view.genres }, true);
-      setPlayer({
-        title: view.title,
-        options,
-        sub: [view.year, formatRuntime(view.runtime_minutes)].filter(Boolean).join(' · '),
-        description: view.synopsis,
-        backdrop: view.backdrops?.[0],
-      });
+      if (options.length > 0) recordTaste({ id: token, genres: view.genres }, true);
+      setPlayer((prev) => (prev ? { ...prev, options } : prev));
     } catch {
-      setPlayError('Lecture momentanément indisponible. Réessaie dans un moment.');
+      // Le player reste ouvert : sa carte d'échec est le message honnête.
     } finally {
       setMoviePending(false);
     }
@@ -347,6 +349,21 @@ export default function TitleDetail() {
     if (!details || season === null || playingEpisode !== null) return;
     setPlayError(null);
     setPlayingEpisode(episode);
+    const label = String(episode).padStart(2, '0');
+    const ep = episodes.find((e) => e.episode === episode) as EpisodeView | undefined;
+    // PHASE A (fiche série) : ouverture IMMÉDIATE du player, l'extraction
+    // continue en arrière-plan (miroir de SeriesDetail.handlePlayEpisode).
+    // Black Clover 16/12 : quand l'amont ne résout RIEN, l'ancien code ne
+    // rendait jamais le player (options vides → setPlayError seul) — le clic
+    // « Regarder » semblait mort. Corrigé : le player s'ouvre et affiche
+    // l'état réel (recherche, puis lecture ou échec honnête).
+    setPlayer({
+      title: details.title,
+      options: [],
+      sub: `Saison ${season} · Épisode ${label}${ep?.title ? ` · ${ep.title}` : ''}`,
+      description: ep?.synopsis || details.synopsis,
+      backdrop: ep?.still || details.backdrops?.[0],
+    });
     try {
       const [fsList, direct] = await Promise.all([
         getEpisodeSources(token, season, episode, {
@@ -366,23 +383,11 @@ export default function TitleDetail() {
       const hosted = await resolveOptions(fsList);
       // BUG 5 : pipeline partagé avec « Continuer à regarder » (lib/play-options).
       const options = await buildPlayOptions(direct, hosted);
-      if (options.length === 0) {
-        setPlayableEpisodes((current) => current.filter((n) => n !== episode));
-        setPlayError(`L’épisode ${episode} n’a pas encore de source qui répond. Il repasse en « Bientôt sur Netfly ».`);
-        return;
-      }
-      const label = String(episode).padStart(2, '0');
-      const ep = episodes.find((e) => e.episode === episode) as EpisodeView | undefined;
-      recordTaste({ id: token, genres: details.genres }, true);
-      setPlayer({
-        title: details.title,
-        options,
-        sub: `Saison ${season} · Épisode ${label}${ep?.title ? ` · ${ep.title}` : ''}`,
-        description: ep?.synopsis || details.synopsis,
-        backdrop: ep?.still || details.backdrops?.[0],
-      });
+      if (options.length > 0) recordTaste({ id: token, genres: details.genres }, true);
+      else setPlayableEpisodes((current) => current.filter((n) => n !== episode));
+      setPlayer((prev) => (prev ? { ...prev, options } : prev));
     } catch {
-      setPlayError('Lecture de cet épisode momentanément indisponible.');
+      // Le player reste ouvert : sa carte d'échec est le message honnête.
     } finally {
       setPlayingEpisode(null);
     }
@@ -811,6 +816,7 @@ export default function TitleDetail() {
           poster={posterFor(view.poster, 'card')}
           backdrop={player.backdrop}
           streamingOptions={player.options}
+          loading={(moviePending || playingEpisode !== null) && player.options.length === 0}
           onWatchParty={() => {
             setPlayer(null);
             navigate('/watch-party');

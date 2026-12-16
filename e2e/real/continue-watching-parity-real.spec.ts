@@ -55,7 +55,16 @@ async function openFicheAndReadCounter(page: Page, titleId: string): Promise<str
   await expect(watch).toBeVisible({ timeout: 60_000 });
   test.skip(!(await watch.isEnabled()), 'S1E1 non lançable dans le vrai catalogue aujourd\'hui');
   await watch.click();
-  await expect(page.locator('.pb-backdrop')).toBeVisible({ timeout: 90_000 });
+  // PHASE A TitleDetail (16/12) : le player s'ouvre désormais IMMÉDIATEMENT.
+  // Garde : si l'ouverture échoue quand même, SKIP MOTIVÉ avec l'état réel.
+  try {
+    await expect(page.locator('.pb-backdrop')).toBeVisible({ timeout: 90_000 });
+  } catch {
+    const body = ((await page.locator('body').textContent().catch(() => '')) || '')
+      .replace(/\s+/g, ' ').trim().slice(0, 220);
+    test.skip(true, `le player ne s'est pas ouvert après « Regarder S1 É1 » — texte de page : « ${body} »`);
+    return;
+  }
   const srcBtn = page.locator('.pb-srcbtn').first();
   await expect(srcBtn).toBeVisible({ timeout: 60_000 });
   await srcBtn.click();

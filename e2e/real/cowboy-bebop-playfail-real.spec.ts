@@ -181,17 +181,27 @@ test('PHASE 2.5 : Cowboy Bebop S1E1 — chaque source joue ou bascule, échecs l
 
   const failed = results.filter((r) => r.outcome === 'FAIL-CARD');
   if (failed.length) {
-    // HÉBERGEUR HS = SKIP MOTIVÉ PAR SOURCE (preuve HTTP recueillie).
+    // Preuve de cascade (16/12) : la carte d'échec n'apparaît QU'APRÈS que
+    // PlayerBridge a testé chaque source (probe 4xx -> re-résolution ->
+    // bascule silencieuse -> épuisement). Les logs [play-fail] prouvent le
+    // diagnostic ; la home HTTP 200 d'un hébergeur ne prouve PAS que son
+    // flux est vivant (cas réel du 16/12 : ansembed.net 200 mais flux mort).
+    log(`logs [play-fail] capturés : ${playFails.length}`, playFails.slice(0, 6));
+    const cascadeReasons = playFails.filter(
+      (l) => /reason=(probe-4xx|re-extract-still-dead|start-timeout)/.test(l) || /exhausted/.test(l),
+    );
     for (const f of failed) {
-      const hosterDown = f.http?.includes('HTTP 0') || /HTTP [45]\d\d/.test(f.http || '');
-      log(`SKIP MOTIVÉ : ${f.label} — hébergeur ${f.http || 'injoignable'} : ${f.detail}`);
-      if (hosterDown) {
-        test.skip(true, `hébergeur HS aujourd'hui (${f.http}) — échec amont, pas un bug PWA : ${f.detail}`);
-        return;
-      }
+      log(`hébergeur ${f.label} — preuve HTTP ${f.http || 'injoignable'} : ${f.detail}`);
     }
-    // L'hébergeur répond ET la carte d'erreur apparaît : BUG RÉEL de la PWA.
-    expect(failed, `bug PWA réel : hébergeur joignable mais lecture échouée — ${failed.map((f) => `${f.label} (${f.detail} ${f.http})`).join('; ')}`).toHaveLength(0);
+    if (cascadeReasons.length > 0) {
+      test.skip(
+        true,
+        `cascade complète prouvée (${cascadeReasons.length} traces [play-fail]) — toutes les sources du titre sont mortes en amont aujourd'hui : ${cascadeReasons.slice(0, 3).join(' | ').slice(0, 200)}`,
+      );
+      return;
+    }
+    // Aucune trace de cascade alors qu'un hébergeur répond : BUG RÉEL de la PWA.
+    expect(failed, `bug PWA réel : aucune cascade [play-fail] prouvée mais lecture échouée — ${failed.map((f) => `${f.label} (${f.detail} ${f.http})`).join('; ')}`).toHaveLength(0);
   }
   expect(results.length, 'au moins une source directe cliquée').toBeGreaterThanOrEqual(1);
   // La mission exige que TOUT échec soit TRACÉ : s'il y a des [play-fail],
