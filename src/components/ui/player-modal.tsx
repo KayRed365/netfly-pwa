@@ -35,6 +35,8 @@ interface PlayerModalProps {
   backdrop?: string;
   sub?: string;
   live?: boolean;
+  /** Vrai catalogue : les liens sont encore en cours de résolution. */
+  loading?: boolean;
   /** Jeton nf_ de la fiche, utilisé uniquement par le BFF Skip. */
   titleToken?: string;
   season?: number;
@@ -64,7 +66,7 @@ function episodeLabel(...texts: Array<string | undefined>): string | undefined {
   return undefined;
 }
 
-export default function PlayerModal({ isOpen, onClose, title, streamingOptions, initialPlayer = 0, trailerUrl, trackingKey, initialTimeSeconds, onWatchParty, description, poster, backdrop, sub, live, titleToken, season, episode, hasNext, onNextEpisode }: PlayerModalProps) {
+export default function PlayerModal({ isOpen, onClose, title, streamingOptions, initialPlayer = 0, trailerUrl, trackingKey, initialTimeSeconds, onWatchParty, description, poster, backdrop, sub, live, loading, titleToken, season, episode, hasNext, onNextEpisode }: PlayerModalProps) {
   const sources = useMemo(() => {
     const list = streamingOptions
       .map((o) => ({ url: normalize(o.url), label: [o.player, o.version].filter(Boolean).join(' · '), lang: o.version }))
@@ -113,6 +115,7 @@ export default function PlayerModal({ isOpen, onClose, title, streamingOptions, 
   return (
     <PlayerBridge
       sources={sources}
+      loading={loading}
       title={title}
       sub={sub}
       description={description}

@@ -176,15 +176,38 @@ export default function SeriesDetail() {
     }
   };
 
-  const handlePlayEpisode = async (episode: Ep) => {
+  // PHASE 2.1 (QA réelle 2026-12) — PRÉCHARGEMENT DES LIENS. Sur le vrai
+  // catalogue, `/series/episode` met jusqu'à 16 s à répondre : c'était la
+  // première cause des « 25 s avant lecture » sur Vikings. Les liens du
+  // premier épisode de la saison affichée sont résolus dès l'affichage (et au
+  // survol pour les autres), le clic « Regarder » devient alors immédiat.
+  useEffect(() => {
+    if (!series) return;
+    const season = series.seasons[selectedSeason];
+    const first = season?.episodes?.[0];
+    if (!first) return;
+    void loadStreams(first).catch(() => { /* best-effort */ });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [series?.series_name, selectedSeason]);
+
+  // PHASE 2.1 (QA réelle 2026-12) — OUVERTURE IMMÉDIATE DU LECTEUR. L'ancien
+  // code ATTENDAIT la résolution des liens (jusqu'à 16 s sur le vrai catalogue)
+  // avant d'ouvrir la fenêtre : l'utilisateur cliquait et rien ne se passait.
+  // La fenêtre s'ouvre maintenant tout de suite avec « Recherche des sources… »,
+  // et les sources arrivent dedans dès qu'elles sont résolues.
+  const handlePlayEpisode = (episode: Ep) => {
     setLoadingEpisode(episode.episode_number);
-    const streams = await loadStreams(episode);
-    setLoadingEpisode(null);
-    setSelectedEpisode({
-      title: `${series?.series_name} - S${series?.seasons[selectedSeason].season_number}E${episode.episode_number}`,
-      streaming: filterPremiumPlayers(toOptions(streams)),
-    });
+    const title = `${series?.series_name} - S${series?.seasons[selectedSeason].season_number}E${episode.episode_number}`;
+    setSelectedEpisode({ title, streaming: [] });
     setIsPlayerOpen(true);
+    void loadStreams(episode)
+      .then((streams) => {
+        setSelectedEpisode((prev) =>
+          prev ? { ...prev, streaming: filterPremiumPlayers(toOptions(streams)) } : { title, streaming: filterPremiumPlayers(toOptions(streams)) },
+        );
+      })
+      .catch(() => { /* la fenêtre reste ouverte : l'utilisateur voit l'état vide */ })
+      .finally(() => setLoadingEpisode(null));
   };
 
   const handleWatchPartyEpisode = async (episode: Ep) => {
@@ -467,6 +490,7 @@ export default function SeriesDetail() {
                     <div className="flex gap-2">
                       <button
                         onClick={() => handlePlayEpisode(episode)}
+                        onMouseEnter={() => void loadStreams(episode).catch(() => { /* best-effort */ })}
                         className="glass-button !py-2 !px-4 text-sm"
                       >
                         <Play className="h-4 w-4" />
@@ -563,6 +587,7 @@ export default function SeriesDetail() {
         onClose={() => setIsPlayerOpen(false)}
         title={selectedEpisode?.title || series.series_name}
         streamingOptions={selectedEpisode?.streaming || []}
+        loading={loadingEpisode !== null && (selectedEpisode?.streaming?.length || 0) === 0}
         trailerUrl={selectedEpisode?.trailerUrl}
         trackingKey={selectedEpisode ? `${seriesName}_s${series.seasons[selectedSeason].season_number}_e${selectedEpisode.title.match(/E(\d+)/)?.[1] || '0'}` : undefined}
         durationSeconds={2700}
