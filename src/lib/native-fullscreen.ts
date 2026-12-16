@@ -16,6 +16,10 @@ interface TauriWindowApi {
   getCurrentWindow?: () => {
     setFullscreen?: (on: boolean) => Promise<void>;
     isFullscreen?: () => Promise<boolean>;
+    setAlwaysOnTop?: (on: boolean) => Promise<void>;
+    setSize?: (size: { type: 'Logical'; width: number; height: number }) => Promise<void>;
+    center?: () => Promise<void>;
+    setDecorations?: (on: boolean) => Promise<void>;
   };
 }
 
@@ -52,6 +56,46 @@ export async function toggleFullscreen(): Promise<boolean> {
     return true;
   } catch (err) {
     console.warn('[native-fullscreen] F11 refusé par le shell (permission ?)', err);
+    return false;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* PHASE 4.2 — PiP natif (EXE Windows) : fenêtre compacte always-on-top */
+/* ------------------------------------------------------------------ */
+
+let pipRestore: { w: number; h: number } | null = null;
+
+/**
+ * Bascule le mode « PiP » de l'EXE : la fenêtre Netfly devient une vignette
+ * compacte (480x270) toujours au-dessus des autres — lecture en continu pendant
+ * qu'on utilise autre chose. Second appel pour revenir au format précédent.
+ * Le web a déjà le PiP natif du navigateur (lecteur distant, iframe
+ * `allow="picture-in-picture"`) ; ici on pilote la fenêtre OS elle-même.
+ * Le manifeste Tauri doit autoriser setAlwaysOnTop/setSize (capabilities).
+ */
+export async function toggleNativePip(): Promise<boolean> {
+  const w = window as TauriGlobal;
+  const cur = w.__TAURI__?.window?.getCurrentWindow?.();
+  if (!cur?.setAlwaysOnTop || !cur.setSize) return false;
+  try {
+    if (pipRestore) {
+      // Sortie de PiP : taille d'origine, ancrage normal.
+      const { w: width, h: height } = pipRestore;
+      pipRestore = null;
+      await cur.setAlwaysOnTop(false);
+      await cur.setSize({ type: 'Logical', width, height });
+      await cur.center?.();
+      return true;
+    }
+    // Entrée en PiP : taille actuelle mémorisée pour la sortie.
+    const size = await (w.__TAURI__?.window as unknown as { getCurrentWindow?: () => { innerSize?: () => Promise<{ width: number; height: number }> } }?.getCurrentWindow?.()?.innerSize?.());
+    pipRestore = size ? { w: Math.round(size.width), h: Math.round(size.height) } : { w: 1280, h: 800 };
+    await cur.setAlwaysOnTop(true);
+    await cur.setSize({ type: 'Logical', width: 480, height: 270 });
+    return true;
+  } catch (err) {
+    console.warn('[native-pip] bascule refusée par le shell (permission ?)', err);
     return false;
   }
 }
