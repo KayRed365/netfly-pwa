@@ -130,5 +130,41 @@ test.describe('PHASE 2.1 / 2.2 — Vikings : démarrage rapide et qualité réel
       realHeight,
       'PHASE 2.2 : aucune mesure `source-resolution` reçue — la qualité affichée ne peut pas être la qualité réelle',
     ).toBeGreaterThan(0);
+
+    // 2.2-bis (complément PHASE C, QA 16/12) — CORRECTION EN TEMPS RÉEL. Le
+    // lecteur re-mesure videoHeight sur loadedmetadata/resize/playing et
+    // renvoie `source-resolution` à CHAQUE changement de qualité. Le badge
+    // hôte ([data-testid="real-quality"]) doit afficher la DERNIÈRE mesure
+    // reçue — jamais une valeur figée du démarrage.
+    const lastHeight = resolutions.length
+      ? Number(resolutions[resolutions.length - 1].height || 0)
+      : 0;
+    const correctionMsgs = resolutions.filter((m, i) => i > 0 && Number(m.height) !== Number(resolutions[i - 1].height)).length;
+    console.log(`[faststart] mesures source-resolution : ${resolutions.map((m) => m.height).join(' -> ')} (${correctionMsgs} correction(s) observée(s))`);
+    const badge = page.locator('[data-testid="real-quality"]');
+    await expect(badge).toBeVisible({ timeout: 15_000 });
+    if (correctionMsgs > 0) {
+      // Un changement de qualité a RÉELLEMENT eu lieu pendant la mesure : le
+      // badge doit refléter la DERNIÈRE mesure connue à chaque instant (la
+      // lecture continue, on relit les messages à chaque itération du poll).
+      await expect
+        .poll(async () => {
+          const fresh = (await readMessages(page)).filter(
+            (m) => m.netfly === 'source-resolution' && typeof m.height === 'number',
+          );
+          const last = fresh.length ? Number(fresh[fresh.length - 1].height || 0) : 0;
+          const badgeNum = Number((((await badge.textContent().catch(() => '')) || '').match(/(\d+)\s*p/) || [])[1] || 0);
+          return last > 0 && badgeNum === last;
+        }, { timeout: 20_000, message: 'le badge qualité doit suivre la DERNIÈRE mesure source-resolution (correction temps réel)' })
+        .toBe(true);
+    } else {
+      // Pas de changement observé : le badge doit au moins refléter une des
+      // mesures réelles reçues (la première = la dernière aujourd'hui).
+      const badgeText = ((await badge.textContent().catch(() => '')) || '').replace(/\s+/g, ' ');
+      expect(
+        badgeText,
+        `le badge qualité doit afficher la mesure réelle (${realHeight}p), reçu : « ${badgeText} »`,
+      ).toContain(`${realHeight}p`);
+    }
   });
 });
