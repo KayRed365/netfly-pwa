@@ -31,3 +31,4 @@ test-results/
 # Rapports E2E réels
 playwright-report-real/
 report-real.json
+.env
