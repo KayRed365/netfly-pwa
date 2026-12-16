@@ -8,7 +8,7 @@ import CreateRoomModal from '@/components/watch-party/CreateRoomModal';
 import WatchPartyPlayer from '@/components/watch-party/WatchPartyPlayer';
 import { type Channel, type LiveChannels } from '@/lib/api';
 import { loadChannels, flattenChannels, countryOf } from '@/lib/channels';
-import { isAgeRestricted } from '@/lib/kids-filter';
+import { kidMaxAge } from '@/lib/kids-filter';
 import { WatchRoom } from '@/lib/watch-party';
 import '@/styles/live.css';
 
@@ -70,15 +70,30 @@ export default function LiveTV() {
     return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
   }, [channels, category]);
 
+  // PHASE 1.4 (QA réelle 2026-12) : la TV live DOIT avoir une catégorie enfant.
+  // Avant, tout profil restreint (12/14/16 ans) se heurtait à un blocage global
+  // « Les chaînes en direct ne sont pas filtrables par âge ». Le catalogue live
+  // porte pourtant une vraie catégorie « Enfants » (category_id = kids, 184
+  // chaînes) et une catégorie Animation. Désormais :
+  //   - profil ≤ 12 ans  → uniquement la catégorie Enfants ;
+  //   - profil 13-16 ans → Enfants + Animation (équivalent « famille » du live) ;
+  //   - profil adulte     → tout, sans filtre.
+  const maxAge = kidMaxAge();
+  const liveCategories = useMemo(() => {
+    if (maxAge === null) return null; // profil adulte : aucune restriction
+    return maxAge <= 12 ? new Set(['kids']) : new Set(['kids', 'anime']);
+  }, [maxAge]);
+
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase();
     return channels.filter((c) => {
+      if (liveCategories && !liveCategories.has(c.category_id || '')) return false;
       if (category !== 'all' && (c.category || 'Autres').trim() !== category) return false;
       if (country !== 'all' && countryOf(c) !== country) return false;
       if (term && !(c.name || '').toLowerCase().includes(term)) return false;
       return true;
     });
-  }, [channels, category, country, query]);
+  }, [channels, category, country, query, liveCategories]);
 
   useEffect(() => {
     setVisibleCount(PAGE);
@@ -101,23 +116,9 @@ export default function LiveTV() {
 
   const displayed = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount]);
 
-  // QA 2026-12 : la TV live n'est pas filtrable par âge — interdite à tout
-  // profil restreint (« 16 ans » compris). APRÈS les hooks (Rules of Hooks).
-  if (isAgeRestricted()) {
-    return (
-      <div className="min-h-screen bg-background">
-        <Navbar />
-        <div className="page-x pad-safe-top pb-24 pt-16 text-center">
-          <Radio className="mx-auto mb-4 h-10 w-10 text-white/30" strokeWidth={1.5} />
-          <h1 className="text-xl font-semibold text-white">TV live indisponible</h1>
-          <p className="mx-auto mt-2 max-w-md text-sm text-white/55">
-            Les chaînes en direct ne sont pas filtrables par âge. Ce profil est limité
-            aux contenus adaptés à son âge maximum.
-          </p>
-        </div>
-      </div>
-    );
-  }
+  // PHASE 1.4 : plus de blocage global — le filtre par catégorie (ci-dessus)
+  // remplace l'interdiction. Les profils restreints voient les chaînes Enfants
+  // (et Animation pour les 13-16 ans), les adultes voient tout.
 
   const handleWatchPartyCreated = (room: WatchRoom) => {
     setShowWatchPartyModal(false);
@@ -141,6 +142,11 @@ export default function LiveTV() {
               {country !== 'all' ? ' dans ce pays' : ''}
               {category !== 'all' ? ` · ${category}` : ''}
             </p>
+            {maxAge !== null && (
+              <p className="mt-1 text-[12px] text-white/45" data-testid="live-kids-note">
+                Profil {maxAge} ans : chaînes {maxAge <= 12 ? 'Enfants' : 'Enfants et Animation'} uniquement.
+              </p>
+            )}
           </div>
 
           <div className="relative w-full max-w-xs">
