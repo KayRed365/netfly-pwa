@@ -260,3 +260,10 @@
   .pf-row { flex-wrap: wrap; }
   .set-range { width: 118px; }
 }
+
+/* PHASE 4.1 — réglages des sous-titres : couleur, position segmentée, aperçu */
+.set-color { width: 44px; height: 32px; padding: 0; border: 1px solid rgba(255,255,255,.18); border-radius: 8px; background: none; cursor: pointer; }
+.set-seg { display: inline-flex; gap: 4px; padding: 3px; border-radius: 10px; background: rgba(255,255,255,.06); }
+.set-seg-btn { padding: 6px 12px; border-radius: 8px; font-size: 13px; color: rgba(255,255,255,.6); background: none; border: 0; cursor: pointer; }
+.set-seg-btn.on { color: #0b0b0d; background: #c9993f; font-weight: 600; }
+.set-preview { margin-top: 12px; border: 1px solid rgba(255,255,255,.08); }

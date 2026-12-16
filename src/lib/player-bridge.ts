@@ -10,7 +10,10 @@ export function buildPlayerUrl(p:{src:string;title?:string;sub?:string;t?:number
   if(p.title)q.set('title',p.title);if(p.sub)q.set('sub',p.sub);if(p.t&&p.t>5)q.set('t',String(Math.floor(p.t)));if(p.titleToken){q.set('skip','1');q.set('subs','1')}if(p.imdb)q.set('imdb',p.imdb);if(p.mal){q.set('mal',String(p.mal));if(p.anime!==false)q.set('anime','1')}if(p.season)q.set('season',String(p.season));if(p.episode)q.set('episode',String(p.episode));if(p.hasNext)q.set('next','1');
   // Réglages du profil actif : uniquement des préférences non sensibles dans l'URL.
   const s=settingsOf(readActive());
-  if(s.autoSkipIntro)q.set('autoskip','1');
+  // PHASE 4.1 : trois modes. Seul « auto » déclenche la commande autoskip ;
+  // « manuel » laisse le bouton au lecteur, « jamais » masque tout.
+  if(s.autoSkipIntro||s.skipIntroMode==='auto')q.set('autoskip','1');
+  if(s.skipIntroMode==='never')q.set('noskip','1');
   if(s.autoplayNext&&p.hasNext)q.set('autonext','1');
   if(s.defaultQuality!=='auto')q.set('q',s.defaultQuality);
   if(s.dataSaver)q.set('saver','1');

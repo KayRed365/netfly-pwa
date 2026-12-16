@@ -37,6 +37,10 @@ export interface ProfileSettings {
   subOffset?: number;
   subPosX?: number;
   subPosY?: number;
+  /** Vitesse de lecture par défaut (1 = normale). */
+  playbackRate?: number;
+  /** « Passer l'intro » : auto / manuel / jamais. */
+  skipIntroMode?: 'auto' | 'manual' | 'never';
   // Telechargements
   downloadQuality?: 'standard' | 'high';
   wifiOnly?: boolean;
@@ -61,6 +65,8 @@ export const DEFAULT_SETTINGS: Required<ProfileSettings> = {
   subOffset: 1.5,
   subPosX: 50,
   subPosY: 0,
+  playbackRate: 1,
+  skipIntroMode: 'manual',
   downloadQuality: 'standard',
   wifiOnly: true,
   saveHistory: true,
