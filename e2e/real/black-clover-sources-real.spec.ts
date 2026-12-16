@@ -1,5 +1,5 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch, hosterHttpProof } from './helpers-real';
+import { prodStatus, createRealAccount, installRealSession, realSearch, hosterHttpProof, episodeSourcesProof, raceSourceButtonOrFailCard } from './helpers-real';
 
 /**
  * PHASE 5.4 + 5.5 (QA réelle 2026-12) — Black Clover S1E1 :
@@ -94,7 +94,24 @@ test('Black Clover S1E1 : au moins 4 sources en flux direct + ANSEMBED sans doub
     test.skip(true, `le player ne s'est pas ouvert après « Regarder S1 É1 » — texte de page : « ${body} »`);
     return;
   }
-  await expect(page.locator('.pb-srcbtn')).toBeVisible({ timeout: 60_000 });
+  // Run schedule 49823550952 (16/12 14:45) : le résolveur amont peut tomber
+  // entre deux runs (SHA identique vert à 13:15, rouge à 14:45). Si la PWA
+  // n'affiche AUCUNE source (carte « Bientôt disponible »), on demande la
+  // PREUVE HTTP aux MÊMES endpoints BFF que l'app : amont mort = SKIP MOTIVÉ,
+  // amont sain = le test reste rouge (vrai bug PWA).
+  const raced = await raceSourceButtonOrFailCard(page, 120_000);
+  if (raced === false || raced === null) {
+    const proof = await episodeSourcesProof(titleId, {
+      season: 1, episode: 1, title: 'Black Clover', original: 'Black Clover', year: 2017,
+    });
+    log('preuve HTTP du résolveur :', proof.detail);
+    const upstreamDead = proof.sourcesCount === 0 || proof.playStatus !== 200 || !proof.hasUrl;
+    test.skip(
+      upstreamDead,
+      `aucune source affichée par le player et amont résolveur HS aujourd'hui (preuve : ${proof.detail}) — échec amont, pas un bug PWA`,
+    );
+  }
+  await expect(page.locator('.pb-srcbtn')).toBeVisible({ timeout: 30_000 });
 
   // 4. Compteur stabilisé (les extractions basculent les badges en live).
   await page.locator('.pb-srcbtn').click();

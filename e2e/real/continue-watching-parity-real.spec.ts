@@ -1,5 +1,5 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch } from './helpers-real';
+import { prodStatus, createRealAccount, installRealSession, realSearch, episodeSourcesProof, raceSourceButtonOrFailCard } from './helpers-real';
 
 /**
  * BUG 5 (QA réelle 2026-12) — « CONTINUER À REGARDER » ≠ FICHE DÉTAIL.
@@ -65,8 +65,24 @@ async function openFicheAndReadCounter(page: Page, titleId: string): Promise<str
     test.skip(true, `le player ne s'est pas ouvert après « Regarder S1 É1 » — texte de page : « ${body} »`);
     return;
   }
+  // Run schedule 49823550952 (16/12 14:45) : le résolveur amont peut tomber
+  // entre deux runs (MÊME SHA vert 13:15, rouge 14:45). Si le player n'affiche
+  // AUCUNE source (carte d'échec), preuve HTTP réelle d'abord : amont HS ->
+  // SKIP MOTIVÉ (échec amont) ; amont sain -> le test reste rouge (bug PWA).
+  const raced = await raceSourceButtonOrFailCard(page, 120_000);
+  if (raced === false || raced === null) {
+    const proof = await episodeSourcesProof(titleId, {
+      season: 1, episode: 1, title: 'Black Clover', original: 'Black Clover', year: 2017,
+    });
+    log('preuve HTTP du résolveur :', proof.detail);
+    const upstreamDead = proof.sourcesCount === 0 || proof.playStatus !== 200 || !proof.hasUrl;
+    test.skip(
+      upstreamDead,
+      `aucune source affichée par le player et amont résolveur HS aujourd'hui (preuve : ${proof.detail}) — échec amont, pas un bug PWA`,
+    );
+  }
   const srcBtn = page.locator('.pb-srcbtn').first();
-  await expect(srcBtn).toBeVisible({ timeout: 60_000 });
+  await expect(srcBtn).toBeVisible({ timeout: 30_000 });
   await srcBtn.click();
   const counter = page.locator('[data-testid="sources-counter"]').first();
   await expect(counter).toBeVisible({ timeout: 15_000 });

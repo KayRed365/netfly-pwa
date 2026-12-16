@@ -269,3 +269,75 @@ export async function hosterHttpProof(hoster: string): Promise<{ status: number;
   }
   return { status: 0, url: urls[0] };
 }
+
+/* --------- Preuve HTTP du résolveur d'épisode (run schedule 16/12) --------- */
+
+/**
+ * Preuve HTTP RÉELLE de l'état du résolveur pour un épisode précis, via les
+ * MÊMES endpoints BFF que la PWA (zéro mock) :
+ *  1. GET /api/v2/title/:token/episode/:s/:e/sources — combien de jetons le
+ *     catalogue expose aujourd'hui ;
+ *  2. GET /api/v2/play/:premierJeton — le résolveur renvoie-t-il un lien ?
+ *
+ * Interprétation (règle mission « SKIP MOTIVÉ avec preuve curl/HTTP ») :
+ *  - sources 0 OU play != 200  -> l'AMONT est indisponible aujourd'hui :
+ *    le test peut SKIPPER avec cette preuve (échec amont, pas un bug PWA) ;
+ *  - sources > 0 ET play == 200 -> l'amont est SAIN : si la PWA n'affiche
+ *    aucune source, c'est un VRAI bug PWA -> le test doit rester rouge.
+ */
+export async function episodeSourcesProof(
+  token: string,
+  opts: { season: number; episode: number; title: string; original?: string | null; year?: number | null },
+): Promise<{ sourcesCount: number; playStatus: number; provider: string; hasUrl: boolean; detail: string }> {
+  const q = new URLSearchParams({ title: opts.title, lang: 'fr' });
+  if (opts.original) q.set('original', opts.original);
+  if (opts.year) q.set('year', String(opts.year));
+  const out = { sourcesCount: 0, playStatus: 0, provider: '', hasUrl: false, detail: '' };
+  try {
+    const r = await fetch(
+      `${PWA_URL}/api/v2/title/${encodeURIComponent(token)}/episode/${opts.season}/${opts.episode}/sources?${q}`,
+      { signal: AbortSignal.timeout(60_000) },
+    );
+    if (!r.ok) {
+      out.detail = `endpoint sources HTTP ${r.status}`;
+      return out;
+    }
+    const j = (await r.json()) as { sources?: Array<{ id?: string; hoster?: string }> };
+    const srcs = j.sources || [];
+    out.sourcesCount = srcs.length;
+    const first = srcs.find((s) => !!s.id);
+    if (!first?.id) {
+      out.detail = '0 jeton de source exposé par le catalogue';
+      return out;
+    }
+    try {
+      const p = await fetch(`${PWA_URL}/api/v2/play/${encodeURIComponent(first.id)}`, {
+        signal: AbortSignal.timeout(60_000),
+      });
+      out.playStatus = p.status;
+      const pj = (await p.json().catch(() => ({}))) as { url?: string; provider?: string };
+      out.provider = pj.provider || '';
+      out.hasUrl = Boolean(pj.url);
+      out.detail = `sources=${out.sourcesCount}, /v2/play -> HTTP ${p.status} (${out.provider || 'sans provider'}), url=${out.hasUrl ? 'oui' : 'non'}`;
+    } catch (e) {
+      out.playStatus = -1;
+      out.detail = `sources=${out.sourcesCount}, /v2/play injoignable : ${String(e).slice(0, 120)}`;
+    }
+  } catch (e) {
+    out.detail = `endpoint sources injoignable : ${String(e).slice(0, 120)}`;
+  }
+  return out;
+}
+
+/** Attaque le plus tôt des deux : bouton source visible (true) ou carte d'échec (false). */
+export async function raceSourceButtonOrFailCard(
+  page: Page,
+  timeoutMs = 90_000,
+): Promise<boolean | null> {
+  const srcBtn = page.locator('.pb-srcbtn').first();
+  const failCard = page.locator('.pb-fail');
+  return Promise.race([
+    srcBtn.waitFor({ state: 'visible', timeout: timeoutMs }).then(() => true),
+    failCard.waitFor({ state: 'visible', timeout: timeoutMs }).then(() => false),
+  ]).catch(() => null);
+}

@@ -122,6 +122,38 @@ test('Vikings S1E1 : cliquer sur un sous-titre l\'active réellement', async ({ 
   if (off !== 0) {
     // Rendu overlay (offset actif) : la piste choisie est chargée (cues) et
     // le calque .nf-subs la rend avec la fenêtre décalée.
+    // Robustesse interaction (CI 49823550952, MÊME SHA vert à 13:15) : le
+    // premier clic peut tomber dans la fenêtre où la feuille vient de se
+    // re-rendre — UNE relance complète (rouvrir + recliquer + re-vérifier)
+    // avant tout verdict. L'assertion finale reste stricte.
+    const overlayRendered = async (): Promise<boolean> => {
+      try {
+        const cc2 = pf.locator('#bCC');
+        await cc2.click({ timeout: 10_000 });
+        const sheet2 = pf.locator('.nfs-sheet.on');
+        await expect(sheet2).toBeVisible({ timeout: 10_000 });
+        const item2 = sheet2.locator('[data-testid^="subtitle-item-"]:not([data-testid="subtitle-item-off"])').first();
+        if (!(await item2.count())) return false;
+        await item2.click({ timeout: 10_000 });
+        await expect
+          .poll(
+            async () =>
+              pf.locator('#v').evaluate((v) => {
+                const tracks = Array.from((v as HTMLVideoElement).textTracks);
+                return (
+                  !!document.querySelector('#st .nf-subs') &&
+                  tracks.some((t) => t.cues && t.cues.length > 0 && t.mode !== 'disabled')
+                );
+              }).catch(() => false),
+            { timeout: 20_000, message: 'rendu overlay attendu (piste chargée + calque)' },
+          )
+          .toBe(true);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    let rendered = false;
     try {
       await expect
         .poll(
@@ -136,7 +168,11 @@ test('Vikings S1E1 : cliquer sur un sous-titre l\'active réellement', async ({ 
           { timeout: 20_000, message: 'rendu overlay attendu (piste chargée + calque)' },
         )
         .toBe(true);
+      rendered = true;
     } catch {
+      rendered = await overlayRendered();
+    }
+    if (!rendered) {
       // Distinction interaction vs contenu amont : la piste a-t-elle été
       // ACTIVÉE (mode non disabled) OU le menu a-t-il au moins marqué la
       // piste choisie (.sel) ? Si oui, la PWA et le lecteur font leur travail
