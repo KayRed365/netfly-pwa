@@ -81,6 +81,9 @@ test('PHASES E+F : bouton PiP (vignette 320px top-right) et bouton Agrandir (ple
   expect(adjacency, 'le bouton PiP doit être à côté du bouton plein écran').toBe(true);
 
   // ── PHASE F : « Agrandir » -> plein écran RÉEL (documentElement) ─────────
+  // NB : une fois le mode cinéma actif, le bouton devient « Réduire »
+  // (aria-label change) — deux localisateurs distincts, sinon le second clic
+  // attend indéfiniment un « Mode cinéma » qui n'existe plus (run 49904273651).
   const fsEnabled = await page.evaluate(() => document.fullscreenEnabled);
   test.skip(!fsEnabled, 'requestFullscreen indisponible dans cet environnement de test');
   await cinemaBtn.click();
@@ -92,7 +95,9 @@ test('PHASES E+F : bouton PiP (vignette 320px top-right) et bouton Agrandir (ple
   expect(entered, 'le bouton Agrandir doit passer la page en plein écran réel (document.fullscreenElement)').toBe(true);
   // Le mode cinéma est aussi actif (la fenêtre du lecteur occupe l'écran).
   await expect(page.locator('.pb-backdrop.pb-cinema')).toBeVisible({ timeout: 10_000 });
-  await cinemaBtn.click();
+  const reduceBtn = page.locator('.pb-winbar .glass-button[aria-label="Réduire"]').first();
+  await expect(reduceBtn).toBeVisible({ timeout: 10_000 });
+  await reduceBtn.click();
   await page
     .waitForFunction(() => document.fullscreenElement === null, null, { timeout: 10_000 })
     .catch(() => undefined);

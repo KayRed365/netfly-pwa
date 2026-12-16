@@ -13,7 +13,7 @@
  */
 
 import crypto from 'node:crypto';
-import type { Page } from '@playwright/test';
+import { test, type Page } from '@playwright/test';
 
 export const PWA_URL = (process.env.PWA_BASE_URL || 'https://netfly-pwa-temp-production.up.railway.app').replace(/\/+$/, '');
 

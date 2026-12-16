@@ -96,7 +96,12 @@ export default function PlayerModal({ isOpen, onClose, title, streamingOptions, 
   const ep = episodeLabel(sub, title);
 
   function track(t: number, d: number | null) {
-    if (!key || live || isTrailer || !d || d <= 0 || t < 5) return;
+    // BUG 5 (run 49904273651) : certains flux VOD n'exposent PAS de durée
+    // (HLS sansDurée côté manifeste). L'ancien garde `!d` empêchait TOUTE
+    // sauvegarde : l'épisode regardé n'apparaissait jamais dans « Continuer
+    // à regarder ». Désormais t >= 5 s suffit — la progression reste à 0 %
+    // tant que la durée est inconnue, la reprise démarre à currentTime.
+    if (!key || live || isTrailer || t < 5) return;
     const prev = getContinueWatching().find((i) => i.url === key);
     saveProgress({
       type: ep ? 'series' : 'movie',
