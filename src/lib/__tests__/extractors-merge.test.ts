@@ -50,6 +50,16 @@ describe('normalisation des liens du pont', () => {
     expect(isDirectStream('https://fsprotect.io/e/abc', 'embed')).toBe(false);
   });
 
+  it('PHASE 8.2 : les conteneurs MKV/WebM/M4V sont des flux directs (codecs natifs)', () => {
+    // Torrent streaming librqbit : http://127.0.0.1:<port>/torrents/<id>/stream/<File.mkv>
+    expect(isDirectStream('http://127.0.0.1:41023/torrents/t1/stream/Film.1080p.H265.DTS.mkv')).toBe(true);
+    expect(isDirectStream('https://cdn.example/film.av1.webm')).toBe(true);
+    expect(isDirectStream('https://cdn.example/film.m4v?token=x')).toBe(true);
+    expect(isDirectStream('https://cdn.example/film.mkv', 'mp4')).toBe(true);
+    // Une page embed reste un lecteur externe, même si le chemin finit bizarrement.
+    expect(isDirectStream('https://hoster.example/e/abc.html')).toBe(false);
+  });
+
   it('conserve tout et marque les directs : .m3u8/.mp4 -> direct, lecteurs -> externes', () => {
     const out = normalizeNativeLinks({
       links: [

@@ -116,6 +116,17 @@ test('PHASE 2.5 : Cowboy Bebop S1E1 — chaque source joue ou bascule, échecs l
   test.skip(!m, `compteur de sources illisible : « ${text} »`);
   const directCount = Number(m![2]);
   log('compteur réel :', text);
+  // Le menu Sources est OUVERT pendant la mesure. S'il n'y a aucune source
+  // directe aujourd'hui (hébergeurs morts), SKIP MOTIVÉ — la mission exige
+  // 8/8 ou un skip justifié, jamais un échec muet.
+  test.skip(directCount === 0, `aucune source directe aujourd'hui (${text}) — amont hébergeurs indisponible`);
+
+  // Le menu est encore OUVERT après la mesure : le refermer avant la boucle
+  // (chaque itération ouvre le menu par un clic sur .pb-srcbtn).
+  if (await page.locator('[data-testid="source-item"]').first().isVisible().catch(() => false)) {
+    await page.locator('.pb-srcbtn').click();
+    await page.waitForTimeout(400);
+  }
 
   // Clic sur chaque source directe : la lecture démarre OU bascule silencieuse.
   interface Result { label: string; outcome: string; detail: string; http?: string }

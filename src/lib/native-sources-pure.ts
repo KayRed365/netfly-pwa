@@ -29,15 +29,25 @@ export interface NormalizedSource {
 }
 
 /**
- * Un flux est « direct » s'il est lisible sans lecteur tiers : HLS ou MP4.
- * Tout le reste (page embed Fsprotect, Vidzy, iframe hébergeur) est un
- * lecteur externe.
+ * Un flux est « direct » s'il est lisible sans lecteur tiers : HLS, MP4,
+ * MKV/WebM/M4V (Phase 8.2 — mpv côté EXE et ExoPlayer côté APK lisent
+ * H.264/H.265/AV1 et AC3/EAC3/DTS ; le navigateur web lit les variantes
+ * compatibles via le lecteur distant). Tout le reste (page embed Fsprotect,
+ * Vidzy, iframe hébergeur) est un lecteur externe.
  */
 export function isDirectStream(url: string, type?: string): boolean {
   const u = String(url || '').toLowerCase().split('?')[0];
   const t = String(type || '').toLowerCase();
   if (t === 'embed' || t === 'iframe') return false;
-  return t === 'hls' || t === 'mp4' || u.endsWith('.m3u8') || u.endsWith('.mp4');
+  return (
+    t === 'hls' ||
+    t === 'mp4' ||
+    u.endsWith('.m3u8') ||
+    u.endsWith('.mp4') ||
+    u.endsWith('.mkv') ||
+    u.endsWith('.webm') ||
+    u.endsWith('.m4v')
+  );
 }
 
 /**

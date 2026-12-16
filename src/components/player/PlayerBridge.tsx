@@ -52,7 +52,10 @@ function stripRelay(url: string): string {
 }
 const REDIRECTORS = /(^|\.)(jmp2\.uk|tinyurl\.com|bit\.ly|is\.gd|rb\.gy|cutt\.ly|shorturl\.at|t\.co)$/i;
 function isRedirector(url: string) { try { return REDIRECTORS.test(new URL(url).hostname); } catch { return false; } }
-export function isDirectStream(url: string) { return /\.m3u8|\.mp4(\?|#|$)|mpegurl|\/player\/stream\?|\.ts(\?|$)/i.test(url) || isRedirector(url); }
+// PHASE 8.2 : les conteneurs MKV/WebM/M4V sont des flux directs (mpv/EXE et
+// ExoPlayer/APK lisent H.264/H.265/AV1 + AC3/EAC3/DTS ; le lecteur web lit les
+// variantes compatibles). Sans eux, un flux .mkv était routé vers une iframe.
+export function isDirectStream(url: string) { return /\.m3u8|\.mp4(\?|#|$)|\.mkv(\?|#|$)|\.webm(\?|#|$)|\.m4v(\?|#|$)|mpegurl|\/player\/stream\?|\.ts(\?|$)/i.test(url) || isRedirector(url); }
 function expand(list: BridgeSource[]): BridgeSource[] { const seen=new Set<string>(),out:BridgeSource[]=[];for(const s of list){const url=stripRelay(s.url);if(seen.has(url))continue;seen.add(url);out.push({...s,url});}return out; }
 
 function heightOf(s: BridgeSource): number | undefined {
