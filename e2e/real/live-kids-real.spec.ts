@@ -38,7 +38,9 @@ test('PHASE 1.4 : un profil 12 ans voit les chaînes live Enfants (au moins 5)',
   await installRealSession(page, account.token, up.profile);
   await page.goto('/live');
   // Le catalogue live est volumineux (3370 chaînes) : on laisse le chargement finir.
-  await expect(page.locator('[data-testid="live-kids-note"]')).toBeVisible({ timeout: 90_000 });
+  // Le catalogue live (3370 chaînes) peut mettre longtemps à arriver : on
+  // attend le rendu complet (bandeau de filtre) jusqu'à 150 s.
+  await expect(page.locator('[data-testid="live-kids-note"]')).toBeVisible({ timeout: 150_000 });
   await expect(page.locator('[data-testid="live-kids-note"]')).toContainText('12 ans');
 
   const cards = page.locator('.channel-card');
