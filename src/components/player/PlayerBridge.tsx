@@ -103,16 +103,29 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // est résolue côté BFF (/extract -> extracteurs Onyx). Quand un flux direct
   // arrive, elle REMPLACE l'iframe dans la liste — le lecteur d'un site
   // hébergeur ne subsiste que si TOUTES les extractions ont échoué.
-  const [extracted,setExtracted]=useState<Record<number,BridgeSource>>({});
-  const extractTried=useRef<Set<number>>(new Set());
+  const [extracted,setExtracted]=useState<Record<string,BridgeSource>>({});
+  const extractTried=useRef<Set<string>>(new Set());
   // QA 2026-12 : pendant la résolution BFF d'une source hébergeur, on affiche
   // un écran « Extraction du flux direct » — PLUS JAMAIS l'iframe hébergeur en
   // attendant. L'iframe ne peut apparaître qu'après échec de TOUTES les
   // tentatives d'extraction de la source courante (dernier recours documenté).
-  const extractPendingRef=useRef<Set<number>>(new Set());
-  const [extractPending,setExtractPending]=useState<Set<number>>(new Set());
-  const markPending=(ids:number[])=>{ids.forEach(i=>extractPendingRef.current.add(i));setExtractPending(new Set(extractPendingRef.current));};
-  const unmarkPending=(i:number)=>{extractPendingRef.current.delete(i);setExtractPending(new Set(extractPendingRef.current));};
+  // Clé = URL d'ORIGINE (expand() garantit l'unicité) : stable quand la liste
+  // est remplacée en plein vol (lot « early » puis liste complète).
+  const extractPendingRef=useRef<Set<string>>(new Set());
+  const [extractPending,setExtractPending]=useState<Set<string>>(new Set());
+  const markPending=(urls:string[])=>{urls.forEach(u=>extractPendingRef.current.add(u));setExtractPending(new Set(extractPendingRef.current));};
+  const unmarkPending=(url:string)=>{extractPendingRef.current.delete(url);setExtractPending(new Set(extractPendingRef.current));};
+  // QA 2026-12-17 (run 49980352707) — les travaux d'extraction SURVIVENT aux
+  // remplacements de liste : TitleDetail pousse le lot « early » puis REMPLACE
+  // la liste par le lot complet (nouvelle identité d'objet). L'ancien effet
+  // tuait ses workers en cours (alive=false) et extractTried empêchait tout
+  // redémarrage : les extractions réussies n'atteignaient jamais le menu
+  // Sources (compteur « 2 directes » au lieu de 3) et le 2e lot d'embeds ne
+  // partait jamais. Désormais file + promesses vivent dans des refs et les
+  // résultats s'appliquent à leur arrivée, liste remplacée ou non.
+  const extractJobsRef=useRef<Map<string,Promise<{url:string;label?:string}|null>>>(new Map());
+  const extractQueueRef=useRef<{s:BridgeSource}[]>([]);
+  const extractRunningRef=useRef(0);
   // QA 2026-12 (crashs APK) : sur Android natif, un flux direct lance
   // ExoPlayer (activité plein écran, décodage matériel) au lieu de l'iframe
   // web dans la WebView — repli automatique sur le pont si le lancement échoue.
@@ -121,7 +134,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   const [nativeBusy,setNativeBusy]=useState(false);
   const [nativeFailed,setNativeFailed]=useState(false);
   const nativeTried=useRef<Set<string>>(new Set());
-  const list=useMemo(()=>base.map((s,i)=>extracted[i]?{...s,url:extracted[i].url,label:extracted[i].label||s.label}:s),[base,extracted]);
+  const list=useMemo(()=>base.map((s)=>extracted[s.url]?{...s,url:extracted[s.url].url,label:extracted[s.url].label||s.label}:s),[base,extracted]);
   // Dernière liste rendue : les relances asynchrones (prévol BUG 4) lisent
   // toujours la liste FRAÎCHE même après un remplacement d'URL re-extraite.
   const listRef=useRef<BridgeSource[]>(list);listRef.current=list;
@@ -200,34 +213,40 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // badge vert possible sur les deux dernières sources d'un épisode à 10.
   useEffect(()=>{
     if(kind==='live')return;
-    let alive=true;
     const targets=base
-      .map((s,i)=>({s,i}))
-      .filter(({s,i})=>!playable(s.url)&&!extractTried.current.has(i));
+      .map((s)=>({s}))
+      .filter(({s})=>!playable(s.url)&&!extractTried.current.has(s.url)&&!extractJobsRef.current.has(s.url));
     if(!targets.length)return;
-    targets.forEach(({i})=>extractTried.current.add(i));
-    markPending(targets.map(({i})=>i));
-    const queue=targets.slice();
-    (async()=>{
-      const runNext=async()=>{
-        const next=queue.shift();
-        if(!next||!alive)return;
-        const {s,i}=next;
-        const got=await extractDirectStream(s.url).catch(()=>null);
-        if(!alive)return;
-        if(got)setExtracted(prev=>({...prev,[i]:{...s,url:got.url,label:got.label||s.label}}));
-        unmarkPending(i);
-        await runNext();
-      };
-      await Promise.all(Array.from({length:Math.min(6,queue.length)},()=>runNext()));
-      if(!alive)return;
-      // Toutes les extractions demandées sont terminées : si la source
-      // courante n'est toujours pas directe, DERNIER recours -> iframe.
-      const i=idxRef.current;
-      const cur=list[i];
-      if(viewRef.current==='extract'&&cur&&!playable(cur.url)&&!extractPendingRef.current.has(i))setViewBoth('embed');
-    })();
-    return()=>{alive=false;};
+    targets.forEach(({s})=>extractTried.current.add(s.url));
+    markPending(targets.map(({s})=>s.url));
+    extractQueueRef.current.push(...targets);
+    const startJob=({s}:{s:BridgeSource})=>{
+      const url=s.url;
+      const job=extractDirectStream(url)
+        .catch(()=>null)
+        .then((got)=>{
+          extractJobsRef.current.delete(url);
+          unmarkPending(url);
+          // Application SANS garde de durée de vie : même si la liste a été
+          // remplacée entre-temps (lot complet arrivé), le résultat atteint le
+          // menu Sources. React 18 : setState après démontage = no-op.
+          if(got)setExtracted(prev=>({...prev,[url]:{...s,url:got.url,label:got.label||s.label}}));
+          // Toutes les extractions demandées sont terminées : si la source
+          // courante n'est toujours pas directe, DERNIER recours -> iframe.
+          if(!extractQueueRef.current.length&&!extractJobsRef.current.size){
+            const cur=listRef.current[idxRef.current];
+            if(viewRef.current==='extract'&&cur&&!playable(cur.url)&&!extractPendingRef.current.has(cur.url))setViewBoth('embed');
+          }
+          return got;
+        });
+      extractJobsRef.current.set(url,job);
+      return job;
+    };
+    const worker=async()=>{for(;;){const next=extractQueueRef.current.shift();if(!next)return;await startJob(next);}};
+    while(extractRunningRef.current<6&&extractQueueRef.current.length){
+      extractRunningRef.current++;
+      void worker().finally(()=>{extractRunningRef.current--;});
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[base,kind]);
 
@@ -239,7 +258,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // joue ; les autres continuent de se résoudre en arrière-plan.
   useEffect(()=>{
     if(viewRef.current!=='extract')return;
-    const i=list.findIndex((s,xi)=>playable(s.url)&&!extractPendingRef.current.has(xi));
+    const i=list.findIndex((s)=>playable(s.url)&&!extractPendingRef.current.has(s.url));
     if(i<0)return;
     playerAlive.current=false;
     idxRef.current=i;setIdx(i);
@@ -312,7 +331,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       skipped.add(i);
       idxRef.current=i;setIdx(i);setFailed(false);setMenu(false);
       clearWatchdog();
-      extractPendingRef.current.add(i);setExtractPending(new Set(extractPendingRef.current));
+      extractPendingRef.current.add(s.url);setExtractPending(new Set(extractPendingRef.current));
       // PHASE 2.1 (QA réelle 2026-12) — LANCEMENT IMMÉDIAT, SANS PRÉVOL BLOQUANT.
       // L'ancien code attendait la sonde fraîche (jusqu'à 6 s) AVANT de créer
       // l'iframe : c'était le « préflight séquentiel » qui poussait Vikings à
@@ -321,8 +340,8 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       setViewBoth('player');
       startDirect(i);
       const verdict=await probeFresh(s.url).catch(()=>({ok:true}) as import('@/lib/source-meta').Probe);
-      if(token!==goToken.current){extractPendingRef.current.delete(i);setExtractPending(new Set(extractPendingRef.current));return;}
-      extractPendingRef.current.delete(i);setExtractPending(new Set(extractPendingRef.current));
+      if(token!==goToken.current){extractPendingRef.current.delete(s.url);setExtractPending(new Set(extractPendingRef.current));return;}
+      extractPendingRef.current.delete(s.url);setExtractPending(new Set(extractPendingRef.current));
       if(verdict.ok!==false)return; // la lecture est déjà partie : rien à corriger
       markDead(s.url);
       const status=(verdict as {status?:number}).status;
@@ -337,7 +356,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
           const v2=await probeFresh(got.url).catch(()=>({ok:true}) as import('@/lib/source-meta').Probe);
           if(token!==goToken.current)return;
           if(v2.ok!==false){
-            setExtracted(prev=>({...prev,[i]:{...s,url:got.url,label:got.label||s.label}}));
+            setExtracted(prev=>({...prev,[orig.url]:{...s,url:got.url,label:got.label||s.label}}));
             console.info(`[play-fail] re-resolution ok source=${got.label||''} url=${got.url}`);
             startDirect(i);
             return;
@@ -360,7 +379,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       return;
     }
   },[base,playable,startDirect]);
-  const go=useCallback((i:number)=>{const s=list[i];if(!s)return;setFailed(false);setMenu(false);if(!playable(s.url)){idxRef.current=i;setIdx(i);clearWatchdog();setViewBoth(extractPendingRef.current.has(i)?'extract':'embed');return;}void launchDirect(i);},[list,playable,launchDirect]);
+  const go=useCallback((i:number)=>{const s=list[i];if(!s)return;setFailed(false);setMenu(false);if(!playable(s.url)){idxRef.current=i;setIdx(i);clearWatchdog();setViewBoth(extractPendingRef.current.has(s.url)?'extract':'embed');return;}void launchDirect(i);},[list,playable,launchDirect]);
   const next=useCallback(()=>{clearWatchdog();const cur=list[idxRef.current];if(cur){markDead(cur.url);console.warn(`[play-fail] source=${cur.label||'Source '+(idxRef.current+1)} url=${cur.url} status=0 reason=start-timeout`);}const i=idxRef.current+1;if(i<list.length){go(i);}else{console.warn(`[play-fail] exhausted après ${list.length} source(s) — carte d'échec affichée`);setFailed(true);}},[go,list]);
   useEffect(()=>{nextRef.current=next;},[next]);
   // BUG 1 (QA réelle 2026-12) : l'initialisation ne rejoue qu'au CHANGEMENT du
