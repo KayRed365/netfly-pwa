@@ -28,14 +28,21 @@ function ping(kind: 'click' | 'transition') {
   osc.start(now); osc.stop(now + (kind === 'click' ? .085 : .21));
 }
 
-/** Ambiance visuelle et sonore du profil Enfant. */
+/** Ambiance visuelle et sonore du profil Enfant.
+ *
+ * CHANTIER 3 (QA 2026-12-17) : l'attribut data-kids (ambiance pastel + fond
+ * cartoon kids-bg.jpg) ne s'applique qu'aux profils ENFANT (is_kid et
+ * max_age <= 12). Un profil ado 13-16 ans garde l'apparence standard, et un
+ * profil adulte jamais — la mission interdit le fond sur les profils
+ * adultes/ados. */
 export default function KidsAmbiance() {
-  const { isKid } = useProfile();
+  const { isKid, active } = useProfile();
+  const kidsProfile = isKid && (active?.max_age ?? 18) <= 12;
   useEffect(() => {
     const root = document.documentElement;
-    if (isKid) root.setAttribute('data-kids', '1');
+    if (kidsProfile) root.setAttribute('data-kids', '1');
     else root.removeAttribute('data-kids');
-    if (!isKid) return () => root.removeAttribute('data-kids');
+    if (!kidsProfile) return () => root.removeAttribute('data-kids');
 
     // Les sons ne démarrent qu'après un geste utilisateur, conformément aux
     // règles des navigateurs. On ignore champs, sliders et clics secondaires.
@@ -54,6 +61,6 @@ export default function KidsAmbiance() {
       document.removeEventListener('pointerdown', onPointer, true);
       window.removeEventListener('popstate', onNav);
     };
-  }, [isKid]);
+  }, [kidsProfile]);
   return null;
 }

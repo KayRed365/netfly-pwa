@@ -43,3 +43,28 @@
 
 [data-kids] .nav-link.active,
 [data-kids] .bottom-nav-item.active { color: #ffd6b8; }
+
+/* ── CHANTIER 3 (QA 2026-12-17) : fond de page Enfant ─────────────────────
+ * Image dessinée pour Netfly (public/kids-bg.jpg, 1920x1080) : ciel étoilé,
+ * nuages, collines et sapins stylisés — AUCUN personnage sous licence.
+ * Deux couches : un voile sombre (liseré rgba .6 -> .7) pour la LISIBILITÉ
+ * du texte par-dessus l'illustration, puis le dessin en cover.
+ * background-attachment: fixed = parallaxe légère : le contenu défile,
+ * le décor reste. Appliqué à TOUTES les pages du profil Enfant (accueil,
+ * Explorateur, recherche, fiche) via <html data-kids> ; les profils ados
+ * (13-16) et adultes ne reçoivent JAMAIS l'attribut (kids-ambiance.tsx).
+ * Les overlays du lecteur (pb-backdrop, pb-inline) peignent leur propre
+ * noir : la lecture n'est pas touchée. */
+[data-kids] body {
+  background-color: transparent;
+  background-image:
+    linear-gradient(rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0.7)),
+    url('/kids-bg.jpg');
+  background-size: cover, cover;
+  background-position: center, center;
+  background-attachment: fixed, fixed;
+  background-repeat: no-repeat;
+}
+/* Les racines de page peignent bg-background (noir #070707) : transparentes
+ * en profil Enfant pour laisser voir le décor. */
+[data-kids] .min-h-screen.bg-background { background: transparent !important; }

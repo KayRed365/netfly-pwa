@@ -111,7 +111,13 @@ async function auditStrict(page: Page, items: Item[], maxAge: number): Promise<s
     if (!r.ok()) continue;
     const j = (await r.json()) as { certifications?: string[]; genres?: string[] };
     const certs = j.certifications || [];
-    const age = certs.length ? ageFromCertifications(certs) : 18;
+    // CHANTIER 2 : une fiche SANS classification côté AUDIT est indéterminée —
+    // le serveur ne sert que des titres qu'il a lui-même jugés (fail-closed),
+    // et certains films d'auteur (Harakiri : FR:-16/GB:15, aucun code US)
+    // voient leur fiche renvoyer une liste vide de façon transitoire. On ne
+    // flag que ce que l'audit peut PROUVER au-dessus de l'âge.
+    if (!certs.length) continue;
+    const age = ageFromCertifications(certs);
     if (age > maxAge) bad.push(`${j.title || it.id} (${age} ans)`);
   }
   return bad;

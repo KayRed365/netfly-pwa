@@ -71,6 +71,7 @@ interface ChartItem {
   title?: string;
   original_title?: string;
   certifications?: string[] | null;
+  genres?: string[] | null;
 }
 
 function titlesOf(it: ChartItem): string[] {
@@ -89,8 +90,34 @@ async function auditKidsChart(request: import('@playwright/test').APIRequestCont
   const deathNote = items.filter((it) => titlesOf(it).some((t) => t.includes('death note')));
   expect(deathNote, `Death Note visible sur ${row} kids=12 : ${deathNote.map((d) => d.title || d.original_title).join(', ')}`).toHaveLength(0);
 
-  // 2. Toute fiche portant ses certifications doit juger ≤ 12 (marché primaire).
-  const overage = items.filter((it) => it.certifications?.length && ageFromCertifications(it.certifications) > 12);
+  // 2. CHANTIER 2 : le verdict est ROW-AWARE. « Les mieux notés » d'un
+  //    profil 12 ans vient du pool Enfant certifié (kid_top_chart) : une
+  //    carte de genre ENFANT (Animation/Famille) est jugée par la règle POOL
+  //    (US G/PG/TV-Y/TV-G/TV-Y7/TV-PG uniquement, PG-13/TV-14/R/TV-MA et
+  //    tout code adulte univoque rejetés, suffixe générique « 18+ » ignoré
+  //    — My Little Pony porte « RU:0+ » ET « RU:18+ » sur la même fiche).
+  //    Les autres genres exigent l'âge strict <= 12 (marché primaire).
+  const overage = items.filter((it) => {
+    const certs = it.certifications || [];
+    if (!certs.length) return false;
+    const age = ageFromCertifications(certs);
+    if (age <= 12) return false;
+    const genres = (it.genres || []).join('|');
+    if (!/(animation|famille|family)/i.test(genres)) return true;
+    const parsed = certs.map((c) => {
+      const x = String(c).toUpperCase().trim();
+      const i = x.indexOf(':');
+      return { country: i >= 0 ? x.slice(0, i).trim() : '', rating: i >= 0 ? x.slice(i + 1).replace(/\s+/g, '') : x };
+    });
+    if (parsed.some((c) => ['TV-MA', 'NC-17', 'X', 'AO', 'R18', 'MA15+'].includes(c.rating))) return true;
+    const us = parsed.filter((c) => c.country === 'US').map((c) => c.rating);
+    if (!us.length) return false; // repli genres déjà appliqué côté serveur
+    const pool = ['G', 'TV-Y', 'TV-G', 'TV-Y7', 'TV-Y7-FV', 'PG', 'TV-PG'];
+    const tooOld = ['PG-13', 'TV-14', 'R', 'NC-17', 'X', 'AO', 'TV-MA', 'MA15+'];
+    if (!us.some((r) => pool.includes(r))) return true;
+    if (us.some((r) => tooOld.includes(r))) return true;
+    return false;
+  });
   expect(
     overage,
     `contenus >12 ans sur ${row} kids=12 : ${overage.map((o) => `${o.title} [${(o.certifications || []).join(',')}]`).join(' ; ')}`,

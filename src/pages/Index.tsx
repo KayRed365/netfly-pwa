@@ -300,7 +300,32 @@ export default function Index() {
   // bas) : rangées Jeunesse -> « Pour toi » -> Films du moment -> Séries du
   // moment -> « Les mieux notés ». Chaque rangée exclut tout ce qui est déjà
   // apparu au-dessus d'elle.
-  const kidsSeen = new Set<string>();
+  // Phase 4.1 : une œuvre n'apparaît qu'UNE fois sur l'accueil. L'ordre de
+  // CONSOMMATION suit l'ordre de rendu (haut vers le bas) :
+  //  - profil RESTREINT (Enfant/ado) : « Les mieux notés » D'ABORD (après
+  //    Continuer à regarder) — CHANTIER 2 (QA 2026-12-17) : les rangées
+  //    Jeunesse (jusqu'à 50 titres chacune) consommaient tout le pool
+  //    certifié et la rangée n'était plus jamais rendue ;
+  //  - profil standard : Jeunesse -> Pour toi -> du moment -> mieux notés.
+  const topSeen = new Set<string>();
+  // CHANTIER 3 (recadrage 17/12) : « Les mieux notés » est une couche
+  // fail-closed avant l'écran. Les cartes viennent de getChart (kidSafe),
+  // mais la rangée re-vérifie en mémoire sur un profil restreint : une
+  // régression amont ne doit plus jamais remettre Death Note devant un
+  // enfant de 12 ans.
+  const topRated = topCharts
+    .filter((i) => typeof i.rating === 'number' && (i.rating || 0) >= 7)
+    .filter((i) => {
+      if (topSeen.has(i.id)) return false;
+      topSeen.add(i.id);
+      return true;
+    })
+    .filter((i) => cardsAllowedForKid([i], kidMaxAge()).length === 1)
+    .sort((a, b) => (b.rating || 0) - (a.rating || 0))
+    .slice(0, 18);
+  const topRatedIds = new Set(topRated.map((i) => i.id));
+
+  const kidsSeen = new Set(topRatedIds);
   const kidsDedup = kidsRows.map((row) => ({
     ...row,
     items: row.items.filter((i) => {
@@ -326,23 +351,6 @@ export default function Index() {
     fySeen.add(i.id);
     return true;
   });
-
-  const topSeen = new Set<string>();
-  // CHANTIER 3 (recadrage 17/12) : « Les mieux notés » est la DERNIÈRE couche
-  // fail-closed avant l'écran. Les cartes viennent de getChart (kidSafe),
-  // mais la rangée re-vérifie en mémoire sur un profil restreint : une
-  // régression amont ne doit plus jamais remettre Death Note devant un
-  // enfant de 12 ans.
-  const topRated = topCharts
-    .filter((i) => typeof i.rating === 'number' && (i.rating || 0) >= 7)
-    .filter((i) => {
-      if (rowSeen.has(i.id) || kidsSeen.has(i.id) || fySeen.has(i.id) || topSeen.has(i.id)) return false;
-      topSeen.add(i.id);
-      return true;
-    })
-    .filter((i) => cardsAllowedForKid([i], kidMaxAge()).length === 1)
-    .sort((a, b) => (b.rating || 0) - (a.rating || 0))
-    .slice(0, 18);
 
   const forYouTitle = personal.genres.length
     ? `Pour toi · ${personal.genres.slice(0, 2).join(' & ')}`
@@ -391,6 +399,18 @@ export default function Index() {
             ))}
           </Carousel>
         ) : null}
+
+        {/* CHANTIER 2 : sur un profil restreint, « Les mieux notés » est rendu
+            juste après « Continuer à regarder » — les rangées Jeunesse
+            consomment ensuite le reste du pool certifié (ordre de
+            consommation plus haut). */}
+        {isKid && (isLoading || topRated.length > 0) && (
+          <Carousel title="Les mieux notés">
+            {isLoading
+              ? Array.from({ length: 8 }).map((_, i) => <MediaCardSkeleton key={i} />)
+              : topRated.map((item) => <TitleCard key={`top-${item.id}`} item={item} />)}
+          </Carousel>
+        )}
 
         {/* Rangées Jeunesse : uniquement sur un profil Enfant, au-dessus du reste. */}
         {isKid &&
@@ -447,7 +467,7 @@ export default function Index() {
           </section>
         )}
 
-        {(isLoading || topRated.length > 0) && (
+        {!isKid && (isLoading || topRated.length > 0) && (
           <Carousel title="Les mieux notés">
             {isLoading
               ? Array.from({ length: 8 }).map((_, i) => <MediaCardSkeleton key={i} />)
