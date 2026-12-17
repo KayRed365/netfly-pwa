@@ -193,11 +193,14 @@ function genreAge(item) {
 // Décision finale = marché PRIMAIRE US->FR (miroir exact de age-rating.ts) :
 // un candidat du repli dont la classification primaire dépasse max_age est
 // retiré ; le repli ne sauve que les titres SANS classification exploitable.
+// QA 2026-12-17 : PG et TV-PG valent 13 comme dans age-rating.ts, kids_gate.py
+// (API) et l'audit E2E — les valeurs 10 d'ici réadmettaient via l'union BFF des
+// titres US:TV-PG (Planète Terre, Cosmos, Batman TAS…) que l'API bloque à 12.
 const CERT_LABELS = {
   G: 0, U: 0, TP: 0, ALL: 0, AL: 0, A: 0, L: 0, T: 0, TE: 0, AA: 0,
   TOUSPUBLICS: 0, TOUTPUBLICS: 0,
-  PG: 10, M: 12, MA: 15, 'M/12': 12,
-  'PG-13': 13, 'TV-Y': 0, 'TV-G': 0, 'TV-Y7': 7, 'TV-Y7-FV': 7, 'TV-PG': 10, 'TV-14': 14,
+  PG: 13, M: 12, MA: 15, 'M/12': 12,
+  'PG-13': 13, 'TV-Y': 0, 'TV-G': 0, 'TV-Y7': 7, 'TV-Y7-FV': 7, 'TV-PG': 13, 'TV-14': 14,
   R: 17, 'TV-MA': 18, 'NC-17': 18, X: 18, XXX: 18,
   '12A': 12, '15A': 15, '16+': 16, '18+': 18,
 };
