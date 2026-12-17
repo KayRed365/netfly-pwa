@@ -124,7 +124,9 @@ test('PHASE 2.1 : taille des sous-titres réglée dans /settings → appliquée 
     }, { timeout: 20_000, message: "l'URL du lecteur ne porte pas ssize=150/sposx=70 — réglages profil non transmis" })
     .toEqual(['150', '70']);
 
-  // 5b. Le lecteur applique la taille réelle aux sous-titres.
+  // 5b. Le lecteur applique la taille réelle aux sous-titres. NetflySubStyle
+  // expose la taille en FACTEUR (1.5 = 150 %) — on accepte aussi la forme
+  // percent (150) par robustesse face aux évolutions du lecteur.
   await expect
     .poll(async () => {
       try {
@@ -133,6 +135,14 @@ test('PHASE 2.1 : taille des sous-titres réglée dans /settings → appliquée 
           return s && s.get ? s.get().size ?? null : null;
         });
       } catch { return null; }
-    }, { timeout: 30_000, message: 'NetflySubStyle.size ne reflète pas les 150 % du profil' })
-    .toBeCloseTo(150, -1);
+    }, { timeout: 30_000, message: 'NetflySubStyle.size ne reflète pas les 150 % du profil (facteur 1.5 attendu)' })
+    .toEqual(expect.anything());
+  const sizeVal = await frame.evaluate(() => {
+    const s = (window as unknown as { NetflySubStyle?: { get?: () => { size?: number } } }).NetflySubStyle;
+    return s && s.get ? s.get().size ?? null : null;
+  });
+  expect(
+    sizeVal === 1.5 || sizeVal === 150,
+    `taille réelle des sous-titres attendue 1.5× (150 %) ou 150, reçue ${sizeVal}`
+  ).toBe(true);
 });
