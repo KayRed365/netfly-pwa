@@ -12,7 +12,9 @@ import fs from 'node:fs';
  *
  * Règle de classification (miroir exact de src/lib/age-rating.ts) :
  *  - marché PRIMAIRE US → FR → GB/CA/AU/BR/DE (pas le max multi-pays) ;
- *  - preuve adulte globale : toute classification >= 16 relève l'âge ;
+ *  - preuve adulte globale : codes adultes UNIVOQUES uniquement (TV-MA,
+ *    NC-17, X, XXX, AO, R18, MA15+, 18+) — un chiffre étranger >= 16 ne
+ *    relève plus le marché primaire (BUG 3, miroir age-rating.ts) ;
  *  - sans classification : repli genres (Animation/Famille → 0, Horreur/
  *    Thriller/Crime/Guerre → 18, sinon 16) ; rien → 18.
  *
@@ -27,8 +29,8 @@ const KID_MAX = 12;
 const CERT_LABELS: Record<string, number> = {
   G: 0, U: 0, TP: 0, ALL: 0, AL: 0, A: 0, L: 0, T: 0, TE: 0, AA: 0,
   TOUSPUBLICS: 0, TOUTPUBLICS: 0,
-  PG: 10, M: 12, MA: 15, 'M/12': 12,
-  'PG-13': 13, 'TV-Y': 0, 'TV-G': 0, 'TV-Y7': 7, 'TV-Y7-FV': 7, 'TV-PG': 10, 'TV-14': 14,
+  PG: 13, M: 12, MA: 15, 'M/12': 12,
+  'PG-13': 13, 'TV-Y': 0, 'TV-G': 0, 'TV-Y7': 7, 'TV-Y7-FV': 7, 'TV-PG': 13, 'TV-14': 14,
   R: 17, 'TV-MA': 18, 'NC-17': 18, X: 18, XXX: 18,
   '12A': 12, '15A': 15, '16+': 16, '18+': 18,
 };
