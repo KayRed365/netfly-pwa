@@ -185,7 +185,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // à droite en mode fenêtre.
   const cinemaRef=useRef(false);
   useEffect(()=>{cinemaRef.current=cinema;postToPlayer(ref.current,{netfly:'host-chrome',top:cinema});},[cinema,ref]);
-  const [, setProbeTick]=useState(0);
+  const [probeTick,setProbeTick]=useState(0);
   const lastT=useRef(startAt),watchdog=useRef<number|null>(null),playerKind=kind==='trailer'?'movie':kind,skipToken=kind==='live'||kind==='trailer'?undefined:titleToken;
   const keepTime=(t:unknown)=>{const n=Number(t);if(kind!=='live'&&Number.isFinite(n)&&n>1)lastT.current=n;};
   const setViewBoth=(v:View)=>{viewRef.current=v;setView(v);};
