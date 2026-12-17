@@ -1,6 +1,7 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import PlayerBridge from '@/components/player/PlayerBridge';
 import { getContinueWatching, saveProgress } from '@/lib/api';
+import { enterPip, exitPip, pipSession } from '@/lib/pip-store';
 
 /**
  * Ancienne modale de lecture : conservée uniquement comme passerelle pour ne
@@ -95,6 +96,41 @@ export default function PlayerModal({ isOpen, onClose, title, streamingOptions, 
 
   const ep = episodeLabel(sub, title);
 
+  // CHANTIER 1 (QA réelle 2026-12-17) — bouton PiP du lecteur de page : la
+  // session passe au PipHost GLOBAL (racine de l'App, hors routeur) qui
+  // affiche la vignette flottante draggable ; ce lecteur se ferme. La
+  // navigation SPA ne détruit plus la vignette.
+  //  - films/séries uniquement (Live TV et bande-annonce restent dans le
+  //    lecteur de page : une vignette qui survit à la navigation n'a de sens
+  //    que pour le catalogue) ;
+  //  - la position de lecture (t) est capturée au moment du basculement.
+  const handleEnterPip = useMemo(() => {
+    if (live || isTrailer) return undefined;
+    return (t: number) => {
+      enterPip({
+        sources: sources.map((s) => ({ url: s.url, label: s.label, lang: s.lang })),
+        title,
+        sub,
+        kind: episode ? 'episode' : 'movie',
+        startAt: Math.max(0, Math.floor(t) || 0),
+        description,
+        poster,
+        backdrop,
+        titleToken: token || undefined,
+        trackingKey: key,
+        season,
+        episode,
+      });
+      return true;
+    };
+  }, [live, isTrailer, sources, title, sub, episode, description, poster, backdrop, token, key, season, episode]);
+
+  // Réouverture d'une lecture pendant que la vignette PiP est active : la
+  // session PiP est remplacée par ce lecteur (une seule lecture à la fois).
+  useEffect(() => {
+    if (isOpen && pipSession()) exitPip();
+  }, [isOpen]);
+
   function track(t: number, d: number | null) {
     // BUG 5 (run 49904273651) : certains flux VOD n'exposent PAS de durée
     // (HLS sansDurée côté manifeste). L'ancien garde `!d` empêchait TOUTE
@@ -135,6 +171,7 @@ export default function PlayerModal({ isOpen, onClose, title, streamingOptions, 
       episode={episode}
       hasNext={hasNext}
       onNextEpisode={onNextEpisode}
+      onEnterPip={handleEnterPip}
     />
   );
 }

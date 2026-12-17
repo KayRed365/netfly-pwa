@@ -143,12 +143,31 @@
    derrière (backdrop transparent + pointer-events none sur le conteneur, les
    seuls clics captés sont ceux de la vignette elle-même). */
 .pb-backdrop.pb-pip-backdrop{background:transparent;-webkit-backdrop-filter:none;backdrop-filter:none;pointer-events:none;overflow:visible}
-.pb-window.pb-pip{position:fixed;top:20px;right:20px;width:320px;margin:0;z-index:10001;pointer-events:auto;gap:0}
+.pb-window.pb-pip{position:fixed;top:84px;right:20px;width:320px;margin:0;z-index:10001;pointer-events:auto;gap:0}
 .pb-window.pb-pip .pb-stage{max-height:none;aspect-ratio:16/9;border-radius:14px;box-shadow:0 18px 50px rgba(0,0,0,.75),0 0 0 1px rgba(210,174,109,.14)}
 .pb-window.pb-pip .pb-winbar{top:-46px;right:0}
 .pb-window.pb-pip .pb-winbar .glass-round{width:32px;height:32px}
 .pb-window.pb-pip .pb-srcbtn{height:32px;padding:0 10px;font-size:12px}
 @media (max-width:520px){.pb-window.pb-pip{width:min(320px,calc(100vw - 24px))}}
+
+/* CHANTIER 1 (QA 2026-12-17) — PiP flottant GLOBAL (PipHost racine) :
+   draggable, ne bloque PAS le scroll, survit à la navigation SPA.
+   .pb-float-host = hôte pointer-transparent (aucun backdrop, aucun verrou) ;
+   .pb-pip-drag = fenêtre saisissable (poignée = toute la vignette hors boutons). */
+.pb-backdrop.pb-float-host{background:transparent;-webkit-backdrop-filter:none;backdrop-filter:none;pointer-events:none;overflow:visible;animation:none}
+.pb-window.pb-pip.pb-pip-drag{cursor:grab;touch-action:none;-webkit-user-select:none;user-select:none;animation:none}
+.pb-window.pb-pip.pb-pip-drag:active{cursor:grabbing}
+/* En vignette flottante, la barre de boutons reste DANS la fenêtre (top:-46px
+   du mode fenêtre la mettrait au-dessus du viewport — boutons hors écran). */
+.pb-window.pb-pip.pb-pip-drag .pb-winbar{top:8px;right:8px}
+.pb-window.pb-pip.pb-pip-drag .pb-meta{cursor:grab;touch-action:none}
+/* CHANTIER 1.2 — description rétractable de la vignette : rangée titre + ▼/▲. */
+.pb-meta-titlerow{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.pb-meta-collapse{width:28px;height:28px;flex:none;display:grid;place-items:center;border-radius:8px;cursor:pointer;
+  color:#e9e9e9;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);transition:background-color .2s ease,color .2s ease}
+.pb-meta-collapse:hover{background:rgba(210,174,109,.2);color:#f0d28f}
+.pb-meta-collapse:focus-visible{outline:2px solid #f0d28f;outline-offset:-2px}
+.pb-meta.pb-meta-collapsed{padding-bottom:10px}
 
 /* PHASE 2.2 (QA 2026-12) — badge « Qualité réelle » PERMANENT : incrustation
    lisible sur la scène en mode cinéma (le badge du pied reste en mode fenêtre). */

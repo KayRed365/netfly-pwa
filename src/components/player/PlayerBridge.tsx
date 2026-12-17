@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { X, Maximize2, Minimize2, CalendarClock, ListVideo, Check, Loader2, PlayCircle, PictureInPicture2 } from 'lucide-react';
+import { X, Maximize2, Minimize2, CalendarClock, ListVideo, Check, Loader2, PlayCircle, PictureInPicture2, ChevronDown, ChevronUp } from 'lucide-react';
 import { buildPlayerUrl, isPlayerMessage, postToPlayer, extractDirectStream, isExtractableHoster, type BridgeKind, type BridgeSource } from '@/lib/player-bridge';
 import { launchNativePlayer, isAndroidShell } from '@/lib/native-player-launch';
-import { toggleNativePip, requestAndroidPip, setShellFullscreen } from '@/lib/native-fullscreen';
+import { toggleNativePip, requestAndroidPip, setShellFullscreen, nativePipDragStart } from '@/lib/native-fullscreen';
 import { getSkipSegments } from '@/lib/skip-segments';
 import { getSubtitleTracks, subtitleContentUrl } from '@/lib/subtitle-tracks';
 import { externalAudioFor } from '@/lib/audio-sources';
@@ -88,6 +88,17 @@ interface Props {
   titleToken?:string; season?:number; episode?:number; hasNext?:boolean; onNextEpisode?:()=>void;
   /** Les sources sont encore en cours de résolution (vrai catalogue lent). */
   loading?:boolean;
+  /** CHANTIER 1 (QA 2026-12-17) — PiP piloté PAR le PipHost racine : le composant
+   * reste le MÊME arbre DOM (classes/style seulement) — l'iframe ne se recharge
+   * pas quand on bascule vignette ↔ lecteur complet. */
+  pipActive?:boolean;
+  pipStyle?:React.CSSProperties;
+  pipDrag?:{onPointerDown?:(e:React.PointerEvent)=>void;onPointerMove?:(e:React.PointerEvent)=>void;onPointerUp?:(e:React.PointerEvent)=>void};
+  /** Bascule vignette ↔ lecteur complet pilotée par l'hôte (PipHost). */
+  onPipToggle?:()=>void;
+  /** Web : demande d'ouverture de la session PiP GLOBALE (PipHost à la racine).
+   * Retourne true si la session est acceptée — l'appelant ferme alors ce lecteur. */
+  onEnterPip?:(t:number)=>boolean;
 }
 type View='player'|'embed'|'extract'|'probe';
 
@@ -98,7 +109,7 @@ type View='player'|'embed'|'extract'|'probe';
  * seuls les boutons restent cliquables.
  */
 
-export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,description,poster,onClose,onProgress,onEnded,onWatchParty,frameRef,onMessage,inline,titleToken,season,episode,hasNext,onNextEpisode,loading}:Props){
+export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,description,poster,onClose,onProgress,onEnded,onWatchParty,frameRef,onMessage,inline,titleToken,season,episode,hasNext,onNextEpisode,loading,pipActive,pipStyle,pipDrag,onPipToggle,onEnterPip}:Props){
   const ownRef=useRef<HTMLIFrameElement|null>(null),ref=frameRef??ownRef;
   const base=useMemo(()=>expand(sources.filter(s=>s&&/^https?:\/\//i.test(s.url))),[sources]);
   // Règle d'or « flux directs par défaut » : chaque source hébergeur (iframe)
@@ -153,13 +164,35 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // (top 20px / right 20px / 320px) flottant au-dessus de l'app.
   const [pip,setPip]=useState(false);
   const nativePipRef=useRef(false);
+  // CHANTIER 1 : ordre des moteurs selon le contexte —
+  //   • PipHost (onPipToggle fourni) : bascule vignette ↔ lecteur complet, sans recharger l'iframe ;
+  //   • lecteur de page : EXE natif (fenêtre OS 480x270 draggable), puis APK natif
+  //     (enterPictureInPictureMode — vignette OS, déplaçable par le système), puis
+  //     session PiP GLOBALE (PipHost racine : survit à la navigation SPA), puis
+  //     repli interne historique (composants sans hôte).
   const togglePip=useCallback(async()=>{
+    if(onPipToggle){onPipToggle();return;}
     const exe=await toggleNativePip().catch(()=>false);
     if(exe){nativePipRef.current=!nativePipRef.current;return;}
     const android=await requestAndroidPip().catch(()=>false);
     if(android)return; // le shell Android affiche la vignette OS lui-même
+    if(onEnterPip){const ok=onEnterPip(lastT.current);if(ok){onClose();return;}}
     setPip((v)=>!v);
+  },[onPipToggle,onEnterPip,onClose]);
+  // CHANTIER 1.3 (EXE) : pendant le PiP natif (fenêtre OS always-on-top), un
+  // pointerdown hors bouton lance startDragging() — la fenêtre OS suit le
+  // pointeur (déplacement géré par l'OS, contrainte incluse).
+  const onNativePipDrag=useCallback((e:React.PointerEvent)=>{
+    if(!nativePipRef.current)return;
+    if((e.target as HTMLElement).closest('button,a,input,.pb-srcmenu,.pb-veil'))return;
+    void nativePipDragStart().catch(()=>{});
   },[]);
+  // CHANTIER 1.2 (QA 2026-12-17) — description rétractable de la vignette PiP :
+  // bouton ▼/▲, choix conservé en localStorage (netfly_pip_desc_v1), déplié par
+  // défaut. Ne concerne que la vignette flottante (pipActive) : le lecteur
+  // complet garde son méta-panneau statique. Hook déclaré AVANT tout early
+  // return (règle des hooks React).
+  const [descOpen,setDescOpen]=useState(()=>{try{return localStorage.getItem('netfly_pip_desc_v1')!=='0';}catch{return true;}});
   // Démontage (fermeture du lecteur) : restaurer la fenêtre EXE si le PiP
   // natif est actif — jamais une app laissée en vignette 480x270.
   useEffect(()=>()=>{if(nativePipRef.current){nativePipRef.current=false;void toggleNativePip().catch(()=>{});}},[]);
@@ -498,7 +531,10 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         pushSources();}break;}case'pick':{const i=Number(m.i);if(Number.isFinite(i)&&i>=0&&i<list.length)go(i);break;}case'skip-need':answerSkip(Number(m.d)||0);break;case'subtitle-need':answerSubtitles();break;case'audio-need':answerAudio();break;case'sub-prefs':persistSubPrefs(m as {offset?:unknown;posX?:unknown;posY?:unknown});break;case'next-episode':onNextEpisode?.();break;case'watchparty':onWatchParty?.();break;case'progress':keepTime(m.t);onProgress?.(Number(m.t)||0,(m.d as number|null)??null);break;case'seeked':case'pause':keepTime(m.t);break;case'ended':onEnded?.();break;case'error':keepTime(m.t);if(viewRef.current==='player')next();break;case'close':onClose();break;}};window.addEventListener('message',onMsg);return()=>window.removeEventListener('message',onMsg);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[]);
-  useEffect(()=>{if(inline)return;const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!document.fullscreenElement){if(menu)setMenu(false);else onClose();}};window.addEventListener('keydown',onKey);const prev=document.body.style.overflow;document.body.style.overflow='hidden';return()=>{window.removeEventListener('keydown',onKey);document.body.style.overflow=prev;};},[inline,onClose,menu]);
+  // CHANTIER 1 : en mode PiP flottant (pipActive), PAS de verrou de scroll ni
+  // d'Escape — la page derrière reste scrollable, la vignette ne se ferme que
+  // par son bouton « Fermer » ou la fin de la vidéo.
+  useEffect(()=>{if(inline||pipActive)return;const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!document.fullscreenElement){if(menu)setMenu(false);else onClose();}};window.addEventListener('keydown',onKey);const prev=document.body.style.overflow;document.body.style.overflow='hidden';return()=>{window.removeEventListener('keydown',onKey);document.body.style.overflow=prev;};},[inline,pipActive,onClose,menu]);
   const cur=list[idx],windowed=!inline&&!cinema,hosterMode=view==='embed'&&!!cur&&!failed;
   useEffect(()=>{if(failed||!cur)setMenu(false);},[failed,cur]);
   const retry=()=>{clearWatchdog();setFailed(false);playerAlive.current=false;extractTried.current.clear();extractPendingRef.current.clear();setExtractPending(new Set());setNativeLaunched(false);setNativeFailed(false);const firstPlayable=list.findIndex(s=>playable(s.url));const i0=firstPlayable>=0?firstPlayable:0;idxRef.current=i0;setIdx(i0);const first=list[i0];if(first&&playable(first.url))void launchDirect(i0);else if(first)setViewBoth('embed');else setFailed(true);};
@@ -528,5 +564,9 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // Il se met à jour à chaque `source-resolution` du player (changement de
   // niveau HLS compris) — pas juste à un instant T.
   const qualityBadge=<p className={(cinema?'pb-qbadge ':'')+'pb-meta-src'} data-testid="real-quality">Qualité réelle : {realHeight}p</p>;
-  return <div className={(cinema?'pb-backdrop pb-cinema':'pb-backdrop pb-windowed')+(pip?' pb-pip-backdrop':'')} data-no-immersive onClick={e=>{if(windowed&&e.target===e.currentTarget)onClose();}}><div className={pip?'pb-window pb-pip':'pb-window'}><div className="pb-stage">{frame}{cinema&&realHeight>0&&qualityBadge}{sourceMenu}<div className="pb-winbar">{list.length>1&&<button type="button" className="glass-button pb-srcbtn" aria-label="Changer de source" aria-haspopup="menu" aria-expanded={menuOpen} onMouseDown={e=>e.preventDefault()} onClick={e=>{e.stopPropagation();setMenu(v=>!v);}}><ListVideo className="h-4 w-4" strokeWidth={1.75}/><span>Sources</span></button>}<button type="button" className="glass-button glass-round" aria-label={cinema?'Réduire':'Mode cinéma'} onClick={()=>{void toggleCinema();}}>{cinema?<Minimize2 className="h-4 w-4" strokeWidth={1.75}/>:<Maximize2 className="h-4 w-4" strokeWidth={1.75}/>}</button><button type="button" className="glass-button glass-round" aria-label="Mode PiP" aria-pressed={pip} onClick={()=>{void togglePip();}}><PictureInPicture2 className="h-4 w-4" strokeWidth={1.75}/></button><button type="button" className="glass-button glass-round" aria-label="Fermer" onClick={()=>{if(pip)void togglePip();if(document.fullscreenElement){const fs=document as Document&{exitFullscreen?:()=>Promise<void>};void fs.exitFullscreen?.().catch(()=>{});}void setShellFullscreen(false).catch(()=>{});onClose();}}><X className="h-4 w-4" strokeWidth={1.75}/></button></div></div>{windowed&&<div className="pb-meta">{poster&&<img className="pb-meta-poster" src={poster} alt="" loading="lazy"/>}<div className="pb-meta-txt"><h3>{title}</h3>{sub&&<p className="pb-meta-sub">{sub}</p>}{description&&<p className="pb-meta-desc">{description}</p>}{list.length>0&&<p className="pb-meta-src" data-testid="sources-counter-meta">{counterText} · {cur?.label||'Source'}{hosterMode?` · lecteur externe`:' · flux direct'}</p>}{realHeight>0&&qualityBadge}{nativeDropped>0&&<p className="pb-meta-src pb-native-note" data-testid="native-required" style={{color:'var(--gold-bright,#e8b64c)'}}>App native requise : {nativeDropped} source(s) torrent — <a href={APK_URL} target="_blank" rel="noreferrer" style={{textDecoration:'underline'}}>Obtenir l'application</a></p>}</div></div>}</div></div>;
+  const floatMode=pipActive===true;
+  const toggleDesc=()=>{setDescOpen(v=>{try{localStorage.setItem('netfly_pip_desc_v1',v?'0':'1');}catch{/* ignore */}return !v;});};
+  const legacyPip=!floatMode&&pip;
+  const metaBody=<>{(descOpen||!floatMode)&&sub&&<p className="pb-meta-sub">{sub}</p>}{(descOpen||!floatMode)&&description&&<p className="pb-meta-desc">{description}</p>}{(descOpen||!floatMode)&&list.length>0&&<p className="pb-meta-src" data-testid="sources-counter-meta">{counterText} · {cur?.label||'Source'}{hosterMode?` · lecteur externe`:' · flux direct'}</p>}{(descOpen||!floatMode)&&realHeight>0&&qualityBadge}{(descOpen||!floatMode)&&nativeDropped>0&&<p className="pb-meta-src pb-native-note" data-testid="native-required" style={{color:'var(--gold-bright,#e8b64c)'}}>App native requise : {nativeDropped} source(s) torrent — <a href={APK_URL} target="_blank" rel="noreferrer" style={{textDecoration:'underline'}}>Obtenir l'application</a></p>}</>;
+  return <div className={(cinema?'pb-backdrop pb-cinema':floatMode?'pb-backdrop pb-float-host':legacyPip?'pb-backdrop pb-pip-backdrop':'pb-backdrop pb-windowed')} data-no-immersive onPointerDownCapture={onNativePipDrag} onClick={e=>{if(windowed&&e.target===e.currentTarget)onClose();}}><div className={floatMode?'pb-window pb-pip pb-pip-drag':legacyPip?'pb-window pb-pip':'pb-window'} data-testid={floatMode?'pip-float':undefined} style={floatMode?pipStyle:undefined} {...(floatMode&&pipDrag?pipDrag:{})}><div className="pb-stage">{frame}{cinema&&realHeight>0&&qualityBadge}{sourceMenu}<div className="pb-winbar">{list.length>1&&<button type="button" className="glass-button pb-srcbtn" aria-label="Changer de source" aria-haspopup="menu" aria-expanded={menuOpen} onMouseDown={e=>e.preventDefault()} onClick={e=>{e.stopPropagation();setMenu(v=>!v);}}><ListVideo className="h-4 w-4" strokeWidth={1.75}/><span>Sources</span></button>}{!floatMode&&<button type="button" className="glass-button glass-round" aria-label={cinema?'Réduire':'Mode cinéma'} onClick={()=>{void toggleCinema();}}>{cinema?<Minimize2 className="h-4 w-4" strokeWidth={1.75}/>:<Maximize2 className="h-4 w-4" strokeWidth={1.75}/>}</button>}<button type="button" className="glass-button glass-round" aria-label={floatMode?'Agrandir le lecteur':'Mode PiP'} aria-pressed={floatMode||pip} onClick={()=>{void togglePip();}}><PictureInPicture2 className="h-4 w-4" strokeWidth={1.75}/></button><button type="button" className="glass-button glass-round" aria-label="Fermer" onClick={()=>{if(pip)void togglePip();if(document.fullscreenElement){const fs=document as Document&{exitFullscreen?:()=>Promise<void>};void fs.exitFullscreen?.().catch(()=>{});}void setShellFullscreen(false).catch(()=>{});onClose();}}><X className="h-4 w-4" strokeWidth={1.75}/></button></div></div>{windowed&&<div className={'pb-meta'+(floatMode&&!descOpen?' pb-meta-collapsed':'')}>{poster&&<img className="pb-meta-poster" src={poster} alt="" loading="lazy"/>}<div className="pb-meta-txt"><div className="pb-meta-titlerow"><h3>{title}</h3>{floatMode&&<button type="button" className="pb-meta-collapse" data-testid="pip-desc-toggle" aria-expanded={descOpen} aria-label={descOpen?'Replier la description':'Déplier la description'} title={descOpen?'Replier la description':'Déplier la description'} onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();toggleDesc();}}>{descOpen?<ChevronUp className="h-4 w-4" strokeWidth={1.75}/>:<ChevronDown className="h-4 w-4" strokeWidth={1.75}/>}</button>}</div>{metaBody}</div></div>}</div></div>;
 }

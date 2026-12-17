@@ -21,6 +21,8 @@ interface TauriWindowApi {
     setDecorations?: (on: boolean) => Promise<void>;
     center?: () => Promise<void>;
     innerSize?: () => Promise<{ width: number; height: number }>;
+    /** CHANTIER 1.3 (QA 2026-12-17) : déplacement OS de la fenêtre (PiP natif draggable). */
+    startDragging?: () => Promise<void>;
   };
 }
 
@@ -144,6 +146,28 @@ export async function requestAndroidPip(): Promise<boolean> {
     return true;
   } catch (err) {
     console.warn('[native-pip] android_pip indisponible dans ce shell', err);
+    return false;
+  }
+}
+
+/**
+ * CHANTIER 1.3 (QA 2026-12-17) — PiP natif EXE DÉPLAÇABLE : pendant que la
+ * fenêtre Netfly est en vignette OS 480x270 always-on-top, un pointerdown hors
+ * bouton appelle Window::startDragging() — l'OS prend le relais et déplace la
+ * fenêtre avec le pointeur (contraintes d'écran incluses). Le manifeste de
+ * permissions Tauri doit autoriser core:window:allow-start-dragging.
+ * Retourne false hors PiP natif actif ou shell sans l'API (repli silencieux).
+ */
+export async function nativePipDragStart(): Promise<boolean> {
+  if (!pipRestore) return false; // PiP natif EXE inactif : rien à déplacer
+  const w = window as TauriGlobal;
+  const cur = w.__TAURI__?.window?.getCurrentWindow?.();
+  if (!cur?.startDragging) return false;
+  try {
+    await cur.startDragging();
+    return true;
+  } catch (err) {
+    console.warn('[native-pip] startDragging refusé par le shell (permission ?)', err);
     return false;
   }
 }
