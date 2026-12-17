@@ -31,6 +31,9 @@ export function buildPlayerUrl(p:{src:string;title?:string;sub?:string;t?:number
   if(Number.isFinite(sx))q.set('sposx',String(Math.max(0,Math.min(100,sx))));
   const sy=Number(s.subPosY);
   if(Number.isFinite(sy))q.set('sposy',String(Math.max(0,Math.min(60,sy))));
+  // PHASE 2.1 : police des sous-titres choisie dans /settings/sous-titres
+  // (le lecteur l'applique s'il la connaît, sinon il l'ignore sans erreur).
+  if(s.subFont)q.set('sfont',String(s.subFont));
   return `${PLAYER_URL}/?${q}`
 }
 export type PlayerMessage={netfly:string;[key:string]:unknown}; export type HostMessage={netfly:string;[key:string]:unknown};

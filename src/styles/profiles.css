@@ -267,3 +267,14 @@
 .set-seg-btn { padding: 6px 12px; border-radius: 8px; font-size: 13px; color: rgba(255,255,255,.6); background: none; border: 0; cursor: pointer; }
 .set-seg-btn.on { color: #0b0b0d; background: #c9993f; font-weight: 600; }
 .set-preview { margin-top: 12px; border: 1px solid rgba(255,255,255,.08); }
+
+/* PHASE 2.1 (QA 2026-12-17) — pages dédiées Lecture / Sous-titres :
+   aperçu live animé (mini-player) + sliders pleine largeur. */
+.preview-scene-drift { animation: previewDrift 9s ease-in-out infinite alternate; }
+@keyframes previewDrift { from { transform: translateX(0) scale(1); } to { transform: translateX(120px) scale(1.25); } }
+.preview-progress { transform-origin: left center; animation: previewBar 8s linear infinite; }
+@keyframes previewBar { from { transform: scaleX(0.05); } to { transform: scaleX(1); } }
+.preview-scene-glow { animation: previewGlow 5s ease-in-out infinite alternate; }
+@keyframes previewGlow { from { opacity: .55; } to { opacity: 1; } }
+@keyframes previewSubIn { from { opacity: 0; transform: translateX(-50%) translateY(6px); } to { opacity: 1; transform: translateX(-50%) translateY(0); } }
+.set-sec .set-card .set-range { width: 100%; accent-color: #c9993f; }
