@@ -10,6 +10,7 @@ import {
   declaredHeight,
   hosterOf,
   knownAlive,
+  isVerifiedDead,
   markAlive,
   markDead,
   measuredHeight,
@@ -206,6 +207,39 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // Sonde aussi sans attendre le Player : le menu Sources du mode hébergeur en profite.
   useEffect(()=>{probeThenPush();},[probeThenPush]);
 
+  // PHASE 2.5 (QA réelle 2026-12-17) — RE-RÉSOLUTION PRÉVOL : quand la sonde
+  // (cap 6 s) prouve qu'une source directe AFFICHÉE est morte (4xx/410), on
+  // tente une URL fraîche via le résolveur sur l'embed d'origine (sources
+  // extraites). Succès = l'URL affichée est remplacée (badge inchangé, la
+  // source fonctionne au clic). Échec source native = tracé [play-fail] ; le
+  // clic la sautera instantanément (preflight-dead-skip).
+  const reResolvedRef=useRef<Set<string>>(new Set());
+  useEffect(()=>{
+    if(kind==='live')return;
+    for(const s of list){
+      if(!playable(s.url))continue;
+      if(!isVerifiedDead(s.url))continue;
+      if(reResolvedRef.current.has(s.url))continue;
+      reResolvedRef.current.add(s.url);
+      const orig=Object.keys(extracted).find((u)=>extracted[u]?.url===s.url);
+      if(!orig){
+        console.warn(`[play-fail] source=${s.label||'Source'} url=${s.url} status=0 reason=preflight-dead`);
+        continue;
+      }
+      console.warn(`[play-fail] source=${s.label||'Source'} url=${s.url} status=0 reason=preflight-dead re-resolution`);
+      void extractDirectStream(orig).then((got)=>{
+        if(got&&got.url&&got.url!==s.url){
+          setExtracted(prev=>({...prev,[orig]:{...s,url:got.url,label:got.label||s.label}}));
+          markAlive(got.url);
+          console.info(`[play-fail] re-resolution ok source=${got.label||''} url=${got.url}`);
+        } else {
+          console.warn(`[play-fail] source=${s.label||'Source'} url=${s.url} status=0 reason=re-extract-still-dead`);
+        }
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[probeTick,list,kind,playable]);
+
   // Extraction proactive : remplace les iframes hébergeurs par des flux directs
   // (pool de 6 en parallèle, TOUS les embeds traités, hors Live TV). Une source
   // déjà directe n'est pas touchée. QA 2026-12 : l'ancien `targets.slice(0,6)`
@@ -335,6 +369,21 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     let i=startI;
     while(i>=0&&i<listRef.current.length&&token===goToken.current){
       const s=listRef.current[i];
+      // PHASE 2.5 (QA réelle 2026-12) — SAUT INSTANTANÉ des sources prouvées
+      // mortes par la prévol (verdict 4xx/410 ≤ 6 s, log [play-fail]). Le
+      // lecteur ne démarre même pas : bascule silencieuse vers la source
+      // directe vivante suivante. Si TOUTES les directes sont mortes, on
+      // tente quand même la source demandée (dernier recours, verdict levé).
+      if(isVerifiedDead(s.url)&&playable(s.url)){
+        console.warn(`[play-fail] source=${s.label||`Source ${i+1}`} url=${s.url} status=0 reason=preflight-dead-skip`);
+        skipped.add(i);
+        let j=i+1;
+        while(j<listRef.current.length&&(skipped.has(j)||!playable(listRef.current[j].url)))j++;
+        if(j<listRef.current.length&&!skipped.has(j)&&j!==i){i=j;continue;}
+        const extIdx=listRef.current.findIndex((x,xi)=>!skipped.has(xi)&&!playable(x.url));
+        if(extIdx>=0){idxRef.current=extIdx;setIdx(extIdx);setViewBoth('embed');return;}
+        markAlive(s.url); // tout est mort : dernier recours, on tente quand même
+      }
       skipped.add(i);
       idxRef.current=i;setIdx(i);setFailed(false);setMenu(false);
       clearWatchdog();

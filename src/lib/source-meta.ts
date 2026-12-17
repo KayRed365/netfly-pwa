@@ -90,6 +90,13 @@ export function knownProbe(url: string): Probe | undefined {
 export function knownAlive(url: string): boolean | undefined {
   return probes.get(url)?.ok;
 }
+/** PHASE 2.5 (QA 2026-12-17) : VRAI uniquement si la sonde a rendu un verdict
+ *  explicite de mort (HTTP 403/404/410 du flux, cap 6 s). Un timeout/réseau
+ *  n'est PAS une preuve de mort : la sonde renvoie ok:true conservateur. */
+export function isVerifiedDead(url: string): boolean {
+  const p = probes.get(url);
+  return !!p && p.ok === false;
+}
 /** Hauteur la plus fiable : mesurée en lecture > lue dans le flux > rien. */
 export function probedHeight(url: string): number | undefined {
   return measured.get(url) ?? probes.get(url)?.height;
