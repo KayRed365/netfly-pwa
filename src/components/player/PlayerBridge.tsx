@@ -13,6 +13,7 @@ import {
   isVerifiedDead,
   markAlive,
   markDead,
+  markDeadVerified,
   measuredHeight,
   probeAll,
   probeFresh,
@@ -436,7 +437,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     }
   },[base,playable,startDirect]);
   const go=useCallback((i:number)=>{const s=list[i];if(!s)return;setFailed(false);setMenu(false);if(!playable(s.url)){idxRef.current=i;setIdx(i);clearWatchdog();setViewBoth(extractPendingRef.current.has(s.url)?'extract':'embed');return;}void launchDirect(i);},[list,playable,launchDirect]);
-  const next=useCallback(()=>{clearWatchdog();const cur=list[idxRef.current];if(cur){markDead(cur.url);console.warn(`[play-fail] source=${cur.label||'Source '+(idxRef.current+1)} url=${cur.url} status=0 reason=start-timeout`);}const i=idxRef.current+1;if(i<list.length){go(i);}else{console.warn(`[play-fail] exhausted après ${list.length} source(s) — carte d'échec affichée`);setFailed(true);}},[go,list]);
+  const next=useCallback(()=>{clearWatchdog();const cur=list[idxRef.current];if(cur){markDeadVerified(cur.url);console.warn(`[play-fail] source=${cur.label||'Source '+(idxRef.current+1)} url=${cur.url} status=0 reason=start-timeout`);}const i=idxRef.current+1;if(i<list.length){go(i);}else{console.warn(`[play-fail] exhausted après ${list.length} source(s) — carte d'échec affichée`);setFailed(true);}},[go,list]);
   useEffect(()=>{nextRef.current=next;},[next]);
   // BUG 1 (QA réelle 2026-12) : l'initialisation ne rejoue qu'au CHANGEMENT du
   // set de sources (baseSig). Quand une extraction BFF remplace une iframe en

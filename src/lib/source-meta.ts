@@ -80,6 +80,11 @@ export interface Probe {
   ok: boolean;
   /** true = hauteur réellement lue dans le flux (pas devinée). */
   real?: boolean;
+  /** PHASE 2.5 : true UNIQUEMENT si un verdict serveur explicite (HTTP 4xx/410
+   *  du flux lui-même) a prouvé la mort. Un 403 CORS navigateur ou un timeout
+   *  réseau ne prouvent rien — l'iframe peut jouer. */
+  dead?: true;
+  status?: number;
 }
 const probes = new Map<string, Probe>();
 const inflight = new Map<string, Promise<Probe>>();
@@ -90,12 +95,12 @@ export function knownProbe(url: string): Probe | undefined {
 export function knownAlive(url: string): boolean | undefined {
   return probes.get(url)?.ok;
 }
-/** PHASE 2.5 (QA 2026-12-17) : VRAI uniquement si la sonde a rendu un verdict
- *  explicite de mort (HTTP 403/404/410 du flux, cap 6 s). Un timeout/réseau
- *  n'est PAS une preuve de mort : la sonde renvoie ok:true conservateur. */
+/** PHASE 2.5 (QA 2026-12-17) : VRAI uniquement si la mort a été PRUUVÉE par
+ *  un verdict serveur explicite (HTTP 4xx/410 du flux, cap 6 s) — champ
+ *  `dead`. Un 403 CORS navigateur (probeHls/probeMp4) ou un timeout réseau
+ *  ne prouvent RIEN : la lecture en iframe réussit souvent malgré eux. */
 export function isVerifiedDead(url: string): boolean {
-  const p = probes.get(url);
-  return !!p && p.ok === false;
+  return probes.get(url)?.dead === true;
 }
 /** Hauteur la plus fiable : mesurée en lecture > lue dans le flux > rien. */
 export function probedHeight(url: string): number | undefined {
@@ -157,7 +162,7 @@ export function parseMp4Height(buf: ArrayBuffer): number | undefined {
 
 async function probeHls(url: string): Promise<Probe> {
   const res = await fetchWithTimeout(url, { method: 'GET', mode: 'cors' });
-  if (!res.ok && res.status !== 206) return { ok: false };
+  if (!res.ok && res.status !== 206) return { ok: false }; // PAS dead:true : un 403 CORS navigateur ne prouve pas la mort (l'iframe joue souvent)
   const text = await res.text();
   const heights = parseHlsHeights(text);
   if (heights.length) return { ok: true, height: heights[0], heights, real: true };
@@ -182,7 +187,7 @@ async function probeServer(url: string, referer?: string): Promise<Probe | null>
     if (j.heights?.length) return { ok: true, height: j.heights[0], heights: j.heights, real: true };
     if (j.height) return { ok: true, height: j.height, heights: [j.height], real: true };
     // 4xx/5xx explicites seulement = source muette ; une erreur réseau n'est pas une preuve.
-    if (j.ok === false && typeof j.status === 'number' && j.status >= 400) return { ok: false };
+    if (j.ok === false && typeof j.status === 'number' && j.status >= 400) return { ok: false, dead: true, status: j.status };
     return { ok: j.ok !== false };
   } catch {
     return null;
@@ -246,7 +251,7 @@ export async function probeFresh(url: string, referer?: string): Promise<Probe> 
     let out: Probe;
     if (j.heights?.length) out = { ok: true, height: j.heights[0], heights: j.heights, real: true };
     else if (j.height) out = { ok: true, height: j.height, heights: [j.height], real: true };
-    else if (j.ok === false && typeof j.status === 'number' && j.status >= 400) out = { ok: false };
+    else if (j.ok === false && typeof j.status === 'number' && j.status >= 400) out = { ok: false, dead: true, status: j.status };
     else out = { ok: j.ok !== false };
     probes.set(url, out);
     return out;
@@ -258,6 +263,12 @@ export async function probeFresh(url: string, referer?: string): Promise<Probe> 
 export function markDead(url: string) {
   const prev = probes.get(url) || { ok: false };
   probes.set(url, { ...prev, ok: false });
+}
+/** PHASE 2.5 : mort OBSERVÉE (échec de démarrage réel, watchdog) — preuve plus
+ *  forte qu'un 403 CORS : élève le verdict au rang de « prouvé ». */
+export function markDeadVerified(url: string) {
+  const prev = probes.get(url) || { ok: false };
+  probes.set(url, { ...prev, ok: false, dead: true });
 }
 export function markAlive(url: string) {
   const prev = probes.get(url);
