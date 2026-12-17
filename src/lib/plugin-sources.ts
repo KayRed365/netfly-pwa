@@ -1,0 +1,154 @@
+/**
+ * Sources plugins .cs3 exécutées côté serveur (QA 2026-12, CHANTIER 4).
+ *
+ * Sur le web un plugin CloudStream ne peut pas tourner dans le navigateur :
+ * la chaîne complète (dépôt -> plugin -> search -> load -> loadLinks) est
+ * exécutée par le résolveur JVM (Railway) via le BFF :
+ *   1. GET /plugin-search?repo=<url>&title=<titre>   — search de chaque plugin
+ *      du dépôt activé (Senpai Stream prioritaire), flux .m3u8/.mp4 déjà
+ *      présents dans les résultats renvoyés comme sources directes (IPTV) ;
+ *   2. GET /plugin-load?plugin=<cs3>&data=<url>      — fiche + épisodes réels ;
+ *   3. GET /plugin-links?plugin=<cs3>&data=<épisode> — flux du plugin.
+ *
+ * Zéro mock : chaque étape est une vraie exécution serveur du plugin.
+ */
+
+export interface PluginSource {
+  url: string;
+  hoster: string;
+  lang?: string;
+  quality?: string;
+  type: 'hls' | 'mp4' | 'embed';
+  direct: boolean;
+  /** Nom du plugin d'origine (Senpai-StreamGF, NebryxGF, IPTVPlayer, …). */
+  provider: string;
+}
+
+interface PluginSearchResult { name?: string; url?: string }
+interface PluginSearchResponse {
+  ok?: boolean;
+  plugins?: Array<{ plugin?: string; pluginUrl?: string; ok?: boolean; results?: PluginSearchResult[] }>;
+  sources?: Array<{ url?: string; hoster?: string; type?: string; direct?: boolean }>;
+}
+interface PluginLoadResponse {
+  ok?: boolean;
+  kind?: string;
+  episodes?: Array<{ season?: string | number; episode?: string | number; data?: string }>;
+  playableData?: string;
+}
+interface PluginLinksResponse {
+  ok?: boolean;
+  sources?: Array<{ url?: string; type?: string; quality?: string; lang?: string }>;
+  sourceCount?: number;
+}
+
+function norm(s: string): string {
+  return (s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function isDirectUrl(u: string): boolean { return /^https?:\/\/[^\s"']+\.(m3u8|mp4)(\?[^\s"']*)?$/i.test(u); }
+
+async function getJson<T>(path: string, ms: number): Promise<T | null> {
+  try {
+    const r = await fetch(path, { signal: AbortSignal.timeout(ms) });
+    if (!r.ok) return null;
+    return (await r.json()) as T;
+  } catch { return null; }
+}
+
+/** Résultat plugin dont le nom correspond au titre (normalisé, sous-chaîne). */
+function matchResult(results: PluginSearchResult[], titleNorm: string): PluginSearchResult | null {
+  for (const r of results || []) {
+    const n = norm(String(r?.name || ''));
+    if (n && titleNorm && (n.includes(titleNorm) || titleNorm.includes(n))) return r;
+  }
+  return null;
+}
+
+/** Épisode demandé (saison/épisode) dans la liste renvoyée par /plugin-load. */
+function pickEpisode(episodes: Array<{ season?: string | number; episode?: string | number; data?: string }>, season?: number, episode?: number): string | null {
+  const list = episodes || [];
+  if (season && episode) {
+    const hit = list.find((e) => Number(e.season) === Number(season) && Number(e.episode) === Number(episode));
+    if (hit?.data) return hit.data;
+  }
+  if (!season && episode) {
+    const hit = list.find((e) => Number(e.episode) === Number(episode));
+    if (hit?.data) return hit.data;
+  }
+  return list.length ? (list[0].data || null) : null;
+}
+
+/**
+ * Chaîne plugin complète pour un titre. `repos` = URLs des dépôts activés du
+ * profil (profile_repos). Budget ~2 min ; tout échec est silencieux (les
+ * sources du catalogue restent seules), comme pour les hébergeurs morts.
+ */
+export async function pluginSourcesForTitle(opts: {
+  title: string;
+  season?: number;
+  episode?: number;
+  repos: string[];
+}): Promise<PluginSource[]> {
+  const titleNorm = norm(opts.title);
+  if (!titleNorm || !opts.repos?.length) return [];
+  const out: PluginSource[] = [];
+  const seen = new Set<string>();
+  const add = (s: PluginSource) => {
+    if (!s.url || seen.has(s.url) || out.length >= 6) return;
+    seen.add(s.url);
+    out.push(s);
+  };
+
+  const qs = (o: Record<string, string | number | undefined>) =>
+    Object.entries(o).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join('&');
+
+  for (const repo of opts.repos.slice(0, 2)) {
+    const search = await getJson<PluginSearchResponse>(
+      `/plugin-search?${qs({ repo, title: opts.title, max: 4 })}`, 150_000);
+    if (!search?.ok) continue;
+    // 1. Flux directs déjà présents dans les résultats (plugins IPTV/M3U8).
+    for (const s of search.sources || []) {
+      if (s.url && isDirectUrl(s.url)) {
+        add({ url: s.url, hoster: s.hoster || 'Plugin', provider: s.hoster || 'Plugin',
+              type: /\.m3u8/i.test(s.url) ? 'hls' : 'mp4', direct: true, lang: 'VO' });
+      }
+    }
+    // 2. Résultat correspondant au titre -> load -> loadLinks.
+    for (const p of search.plugins || []) {
+      const pluginUrl = p.pluginUrl || '';
+      if (!pluginUrl) continue;
+      const hit = matchResult(p.results || [], titleNorm);
+      if (!hit?.url) continue;
+      const load = await getJson<PluginLoadResponse>(
+        `/plugin-load?${qs({ plugin: pluginUrl, data: hit.url, title: opts.title })}`, 100_000);
+      if (!load?.ok) continue;
+      const data = load.playableData || pickEpisode(load.episodes || [], opts.season, opts.episode);
+      if (!data) continue;
+      const links = await getJson<PluginLinksResponse>(
+        `/plugin-links?${qs({ plugin: pluginUrl, data, title: opts.title })}`, 130_000);
+      const name = p.plugin || 'Plugin';
+      let emitted = false;
+      for (const s of links?.sources || []) {
+        if (!s.url) continue;
+        if (isDirectUrl(s.url)) {
+          add({ url: s.url, hoster: name, provider: name, type: /\.m3u8/i.test(s.url) ? 'hls' : 'mp4',
+                direct: true, quality: s.quality || undefined, lang: s.lang || undefined });
+          emitted = true;
+        }
+      }
+      // Repli documenté : le plugin a répondu (search + load réels) mais
+      // n'émet pas de flux — le panneau de l'épisode reste proposé, marqué
+      // « plugin », comme un lecteur hébergeur en dernier recours.
+      if (!emitted) {
+        try {
+          const u = JSON.parse(data)?.url || data;
+          if (/^https?:\/\//i.test(String(u))) {
+            add({ url: String(u), hoster: name, provider: name, type: 'embed', direct: false });
+          }
+        } catch { /* data non JSON : ignoré */ }
+      }
+    }
+  }
+  return out;
+}

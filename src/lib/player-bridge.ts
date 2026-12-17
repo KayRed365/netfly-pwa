@@ -56,10 +56,12 @@ const EXTRACTABLE_HOSTER=/(uqload|voe\.|voe-|dood|dsvplay|d0o0d|ds2play|vidzy|vi
 export function isExtractableHoster(url:string){try{return EXTRACTABLE_HOSTER.test(new URL(url).hostname+'/' +new URL(url).pathname);}catch{return false}}
 
 /** Résolution serveur d'un lien hébergeur -> flux direct (BFF /extract). */
-export async function extractDirectStream(url:string):Promise<{url:string;label?:string}|null>{
+export async function extractDirectStream(url:string,title?:string):Promise<{url:string;label?:string}|null>{
   if(!isExtractableHoster(url))return null;
   try{
-    const r=await fetch(`/extract?url=${encodeURIComponent(url)}`,{signal:AbortSignal.timeout(90000)});
+    // CHANTIER 4 : le titre accompagne chaque appel pour les logs d'audit
+    // serveur [extract-attempt] source=… title=….
+    const r=await fetch(`/extract?url=${encodeURIComponent(url)}${title?`&title=${encodeURIComponent(title)}`:''}`,{signal:AbortSignal.timeout(90000)});
     if(!r.ok)return null;
     const j=await r.json() as {ok?:boolean;direct?:boolean;url?:string;hoster?:string;type?:string;extractor?:string};
     if(j&&j.ok&&j.direct&&j.url&&/^https?:\/\//i.test(j.url))return{url:j.url,label:j.hoster?`${j.hoster} · flux extrait${j.extractor?` (${j.extractor})`:''}`:undefined};

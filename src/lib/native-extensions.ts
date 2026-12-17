@@ -37,8 +37,9 @@ export interface ExtRepo {
   builtin: boolean;
 }
 
-/** Mêmes 7 dépôts que le shell natif (`repos.ts`), mêmes URL vérifiées. */
+/** Dépôts intégrés (8) — GramFlix ajouté pour Senpai Stream côté serveur. */
 export const BUILTIN_REPOS: Array<Omit<ExtRepo, 'enabled' | 'builtin'> & { defaultEnabled: boolean }> = [
+  { url: 'https://raw.githubusercontent.com/tOntOnbOuLii/GramFlix/main/repo.json', name: 'GramFlix', note: 'Senpai Stream + providers FR (exécution serveur)', defaultEnabled: true },
   { url: 'https://raw.githubusercontent.com/HatsuneMikuUwU/AnimeX/master/repo.json', name: 'AnimeX', note: 'Anime (remplace CuxPlug, dépôt supprimé en amont)', defaultEnabled: true },
   { url: 'https://raw.githubusercontent.com/zzikozz/frenchCS/main/repo.json', name: 'frenchCS (zzikozz)', note: 'Contenu FR', defaultEnabled: true },
   { url: 'https://raw.githubusercontent.com/self-similarity/MegaRepo/builds/repo.json', name: 'MegaRepo', note: 'Le plus gros', defaultEnabled: false },

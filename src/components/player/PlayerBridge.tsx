@@ -111,7 +111,34 @@ type View='player'|'embed'|'extract'|'probe';
 
 export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,description,poster,onClose,onProgress,onEnded,onWatchParty,frameRef,onMessage,inline,titleToken,season,episode,hasNext,onNextEpisode,loading,pipActive,pipStyle,pipDrag,onPipToggle,onEnterPip}:Props){
   const ownRef=useRef<HTMLIFrameElement|null>(null),ref=frameRef??ownRef;
-  const base=useMemo(()=>expand(sources.filter(s=>s&&/^https?:\/\//i.test(s.url))),[sources]);
+  // CHANTIER 4 (QA 2026-12) : sources issues des plugins .cs3 du profil
+  // (profile_repos), exécutées RÉELLEMENT côté serveur (BFF -> résolveur JVM
+  // dex2jvm). Append à la FIN de la liste : elles apparaissent dans le menu
+  // Sources sans hijacker la lecture en cours. Échec = silencieux.
+  const [pluginList,setPluginList]=useState<BridgeSource[]>([]);
+  const pluginDoneRef=useRef<string>('');
+  useEffect(()=>{
+    const key=`${title}|${kind}|${season||0}x${episode||0}`;
+    if(!title||kind==='trailer'||isAndroidShell())return;
+    if(pluginDoneRef.current===key)return;
+    pluginDoneRef.current=key;
+    let alive=true;
+    (async()=>{
+      try{
+        const {loadProfileRepos}=await import('@/lib/native-extensions');
+        const enabled=(await loadProfileRepos()).filter(r=>r.enabled).map(r=>r.url);
+        if(!enabled.length)return;
+        const {pluginSourcesForTitle}=await import('@/lib/plugin-sources');
+        const ps=await pluginSourcesForTitle({title,season,episode,repos:enabled.slice(0,2)});
+        if(alive&&ps.length){
+          setPluginList(ps.map(p=>({url:p.url,label:`${p.hoster} · plugin${p.direct?'':' · lecteur'}`,lang:p.lang||undefined,quality:p.quality||undefined})));
+          console.log(`[plugin-sources] ${ps.length} source(s) plugin pour « ${title} »`);
+        }
+      }catch{/* échec plugin silencieux */}
+    })();
+    return()=>{alive=false};
+  },[title,kind,season,episode]);
+  const base=useMemo(()=>[...expand(sources.filter(s=>s&&/^https?:\/\//i.test(s.url))),...pluginList],[sources,pluginList]);
   // Règle d'or « flux directs par défaut » : chaque source hébergeur (iframe)
   // est résolue côté BFF (/extract -> extracteurs Onyx). Quand un flux direct
   // arrive, elle REMPLACE l'iframe dans la liste — le lecteur d'un site
@@ -261,7 +288,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         continue;
       }
       console.warn(`[play-fail] source=${s.label||'Source'} url=${s.url} status=0 reason=preflight-dead re-resolution`);
-      void extractDirectStream(orig).then((got)=>{
+      void extractDirectStream(orig,title).then((got)=>{
         if(got&&got.url&&got.url!==s.url){
           setExtracted(prev=>({...prev,[orig]:{...s,url:got.url,label:got.label||s.label}}));
           markAlive(got.url);
@@ -290,7 +317,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     extractQueueRef.current.push(...targets);
     const startJob=({s}:{s:BridgeSource})=>{
       const url=s.url;
-      const job=extractDirectStream(url)
+      const job=extractDirectStream(url,title)
         .catch(()=>null)
         .then((got)=>{
           extractJobsRef.current.delete(url);
@@ -440,7 +467,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       // l'embed d'origine (fixe les jetons temporaires expirés).
       const orig=base[i];
       if(orig&&orig.url!==s.url&&isExtractableHoster(orig.url)){
-        const got=await extractDirectStream(orig.url).catch(()=>null);
+        const got=await extractDirectStream(orig.url,title).catch(()=>null);
         if(token!==goToken.current)return;
         if(got&&got.url&&got.url!==s.url){
           const v2=await probeFresh(got.url).catch(()=>({ok:true}) as import('@/lib/source-meta').Probe);

@@ -548,6 +548,9 @@ async function handleExtract(req, res) {
   }
   const q = new URL(req.url, 'http://x').searchParams;
   const u = q.get('url') || '', label = (q.get('label') || '').slice(0, 60), referer = q.get('referer') || '';
+  // CHANTIER 4 : contexte de titre (Vikings, Black Clover, …) pour corréler
+  // les logs d'audit [extract-attempt] côté serveur.
+  const titleCtx = (q.get('title') || '').slice(0, 80);
   if (!u || u.length > 2000) return send(res, 400, JSON.stringify({ ok: false, error: 'url requise' }), cors);
   const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || '?';
   const now = Date.now();
@@ -573,6 +576,11 @@ async function handleExtract(req, res) {
       const attempts = Array.isArray(jvm.attempts) ? jvm.attempts : [];
       if (jvm.ok && jvm.direct && jvm.url && /^https?:\/\//i.test(jvm.url)) {
         console.log(`[extract] ${tag} → tenté résolveur JVM (${attempts.length} tentative(s)) → status: success extractor=${jvm.extractor || '?'} type=${jvm.type || '?'}`);
+        // CHANTIER 4 : log structuré d'audit par source + par tentative.
+        console.log(`[extract-attempt] source=${tag} extractor=resolver-jvm status=success title=${titleCtx || '?'} type=${jvm.type || '?'}`);
+        for (const a of attempts) {
+          console.log(`[extract-attempt] source=${tag} extractor=${a.extractor || '?'} pass=${a.pass || '-'} status=${a.result || 'fail'} title=${titleCtx || '?'}`);
+        }
         out = {
           ok: true, direct: true, url: jvm.url, type: jvm.type === 'hls' || /\.m3u8/i.test(jvm.url) ? 'hls' : 'mp4',
           hoster: jvm.hoster || label || tag, extractor: jvm.extractor || undefined,
@@ -584,6 +592,7 @@ async function handleExtract(req, res) {
       }
       for (const a of attempts) {
         console.log(`[extract] ${tag} → tenté extracteur '${a.extractor || '?'}' (${a.pass || '-'}) → status: ${a.result || 'fail'}${a.reason ? ` (${String(a.reason).slice(0, 80)})` : ''}`);
+        console.log(`[extract-attempt] source=${tag} extractor=${a.extractor || '?'} pass=${a.pass || '-'} status=${a.result || 'fail'} title=${titleCtx || '?'}`);
       }
       if (jvm.error) console.log(`[extract] ${tag} → résolveur JVM → status: fail (${String(jvm.error).slice(0, 100)})`);
     }
@@ -596,16 +605,234 @@ async function handleExtract(req, res) {
     }
     if (onyx.ok && onyx.direct && onyx.url && /^https?:\/\//i.test(onyx.url)) {
       console.log(`[extract] ${tag} → tenté Onyx /resolve/one → status: success type=${onyx.type}`);
+      console.log(`[extract-attempt] source=${tag} extractor=onyx status=success title=${titleCtx || '?'} type=${onyx.type}`);
       out = onyx;
     } else {
       if (onyx.error) console.log(`[extract] ${tag} → tenté Onyx /resolve/one → status: fail (${String(onyx.error).slice(0, 100)})`);
       console.log(`[extract] ${tag} → toutes chaînes en échec → repli iframe (règle : dernier recours)`);
+      console.log(`[extract-attempt] source=${tag} extractor=chain-final status=fail title=${titleCtx || '?'}`);
       out = { ok: false, error: 'toutes les chaînes d\'extraction ont échoué', attempts: (jvm && jvm.attempts) || [], onyx: onyx.error || undefined };
     }
     extractCache.set(key, { t: now, v: out, ttlMs: 60e3 });
     if (extractCache.size > 400) extractCache.delete(extractCache.keys().next().value);
   }
   send(res, 200, JSON.stringify(out), cors);
+}
+
+// === Plugins .cs3 exécutés côté serveur (CHANTIER 4) ====================
+// Le profil active des dépôts de plugins (table profile_repos). Sur le web,
+// un plugin ne peut pas tourner dans le navigateur : le BFF relaie vers le
+// résolveur JVM (Railway) qui télécharge le .cs3, le convertit dex2jvm et
+// exécute search/load/loadLinks RÉELLEMENT. Senpai Stream (GramFlix) est la
+// source prioritaire (mission QA 2026-12). Chaque tentative est loggée :
+// [plugin-attempt] plugin=<nom> status=<...>.
+const PLUGIN_CACHE_TTL = 60 * 60e3;
+const repoPluginsCache = new Map();     // repoUrl -> { t, plugins: [{name,url}] }
+const pluginRate = new Map();           // ip -> { n, window }
+
+function pluginNameOf(url) {
+  try { return String((url || '').split('/').pop() || '').replace(/\.cs3.*$/i, '') || 'plugin'; }
+  catch { return 'plugin'; }
+}
+
+async function repoPlugins(repoUrl) {
+  const hit = repoPluginsCache.get(repoUrl);
+  if (hit && Date.now() - hit.t < PLUGIN_CACHE_TTL) return hit.plugins;
+  const rj = await fetch(repoUrl, { signal: AbortSignal.timeout(15_000) });
+  if (!rj.ok) throw new Error(`repo.json HTTP ${rj.status}`);
+  const meta = await rj.json();
+  const lists = Array.isArray(meta.pluginLists) ? meta.pluginLists : [];
+  const out = [];
+  for (const listUrl of lists.slice(0, 5)) {
+    const lj = await fetch(listUrl, { signal: AbortSignal.timeout(20_000) });
+    if (!lj.ok) continue;
+    const body = await lj.json().catch(() => null);
+    if (Array.isArray(body)) {
+      for (const p of body) {
+        if (p && typeof p.url === 'string' && p.url.endsWith('.cs3') && p.status !== 0) {
+          out.push({ name: String(p.name || pluginNameOf(p.url)), url: p.url });
+        }
+      }
+    }
+  }
+  repoPluginsCache.set(repoUrl, { t: Date.now(), plugins: out });
+  if (repoPluginsCache.size > 40) repoPluginsCache.delete(repoPluginsCache.keys().next().value);
+  return out;
+}
+
+/** Priorité mission : Senpai Stream en tête, ensuite les autres (ordre stable). */
+function orderPlugins(plugins, queryLower) {
+  const score = (p) => {
+    const n = p.name.toLowerCase();
+    let s = 0;
+    if (n.includes('senpai')) s += 100;
+    if (queryLower && (queryLower.includes('black clover') || queryLower.includes('one piece') || queryLower.includes('naruto')) && (n.includes('anime') || n.includes('nebryx') || n.includes('papadu'))) s += 20;
+    return s;
+  };
+  return [...plugins].sort((a, b) => score(b) - score(a));
+}
+
+async function resolverPost(pathname, body, timeoutMs = 90_000) {
+  if (!RESOLVER_JVM_URL) return { ok: false, error: 'résolveur non configuré' };
+  const r = await fetch(`${RESOLVER_JVM_URL}${pathname}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(RESOLVER_JVM_KEY ? { 'x-api-key': RESOLVER_JVM_KEY } : {}) },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const j = await r.json().catch(() => ({ ok: false, error: `réponse invalide (${r.status})` }));
+  return j;
+}
+
+async function handlePluginSearch(req, res) {
+  const cors = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'private, max-age=120' };
+  const q = new URL(req.url, 'http://x').searchParams;
+  const title = (q.get('title') || '').slice(0, 120);
+  const singlePlugin = (q.get('plugin') || '').slice(0, 500);
+  const repoUrl = (q.get('repo') || '').slice(0, 500);
+  const maxPlugins = Math.min(Number(q.get('max') || 4) || 4, 8);
+  const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || '?';
+  const now = Date.now();
+  const rl = pluginRate.get(ip);
+  if (!rl || now - rl.window > 60e3) pluginRate.set(ip, { n: 1, window: now });
+  else if (++rl.n > 12) return send(res, 429, JSON.stringify({ ok: false, error: 'trop de requêtes plugin' }), cors);
+  if (!title && !singlePlugin) return send(res, 400, JSON.stringify({ ok: false, error: 'title requis' }), cors);
+  if (!RESOLVER_JVM_URL) return send(res, 503, JSON.stringify({ ok: false, error: 'résolveur non configuré' }), cors);
+  try {
+    let targets = [];
+    if (singlePlugin) targets = [{ name: pluginNameOf(singlePlugin), url: singlePlugin }];
+    else if (repoUrl) {
+      const all = await repoPlugins(repoUrl);
+      const needle = title.toLowerCase();
+      targets = orderPlugins(all, needle).slice(0, maxPlugins);
+    }
+    if (!targets.length) return send(res, 200, JSON.stringify({ ok: true, plugins: [], sources: [] }), cors);
+    const jobs = targets.map(async (p) => {
+      try {
+        const r = await resolverPost('/plugin/search', { plugin: p.url, query: title });
+        const results = Array.isArray(r.results) ? r.results : [];
+        console.log(`[plugin-attempt] plugin=${p.name} action=search status=${r.ok ? 'success' : 'fail'} results=${results.length}${r.error ? ` (${String(r.error).slice(0, 90)})` : ''}`);
+        return { plugin: p.name, pluginUrl: p.url, ok: !!r.ok, error: r.error || undefined,
+                 results: results.map((x) => ({ name: x.name, url: x.url, type: x.type || null })) };
+      } catch (e) {
+        console.log(`[plugin-attempt] plugin=${p.name} action=search status=fail (${String(e && e.message).slice(0, 90)})`);
+        return { plugin: p.name, pluginUrl: p.url, ok: false, error: String(e && e.message) };
+      }
+    });
+    const plugins = await Promise.all(jobs);
+    const sources = [];
+    for (const p of plugins) {
+      for (const r of p.results || []) {
+        // data contient déjà un flux direct (.m3u8/.mp4) ? (plugins IPTV/M3U8)
+        let direct = null;
+        try {
+          const d = typeof r.url === 'string' ? r.url : '';
+          const m = d.match(/https?:\/\/[^\s"']+\.(?:m3u8|mp4)(?:\?[^\s"']*)?/i);
+          if (m) direct = m[0];
+        } catch { /* pas un JSON-URL */ }
+        if (direct) sources.push({ url: direct, hoster: p.plugin, provider: p.plugin, lang: 'VO', quality: null, type: /\.m3u8/i.test(direct) ? 'hls' : 'mp4', direct: true, via: 'plugin' });
+      }
+    }
+    return send(res, 200, JSON.stringify({ ok: true, title, plugins, sources }), cors);
+  } catch (e) {
+    return send(res, 502, JSON.stringify({ ok: false, error: String(e && e.message).slice(0, 200) }), cors);
+  }
+}
+
+async function handlePluginCall(req, res, action) {
+  const cors = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' };
+  const q = new URL(req.url, 'http://x').searchParams;
+  const plugin = (q.get('plugin') || '').slice(0, 500);
+  const data = (q.get('data') || '').slice(0, 1000);
+  const title = (q.get('title') || '').slice(0, 120);
+  if (!plugin || !data) return send(res, 400, JSON.stringify({ ok: false, error: 'plugin + data requis' }), cors);
+  if (!RESOLVER_JVM_URL) return send(res, 503, JSON.stringify({ ok: false, error: 'résolveur non configuré' }), cors);
+  try {
+    const r = await resolverPost(`/plugin/${action}`, { plugin, data }, action === 'links' ? 120_000 : 90_000);
+    console.log(`[plugin-attempt] plugin=${pluginNameOf(plugin)} action=${action} status=${r.ok ? 'success' : 'fail'} sources=${r.sourceCount ?? '-'}${r.error ? ` (${String(r.error).slice(0, 90)})` : ''} title=${title || '?'}`);
+    return send(res, 200, JSON.stringify(r), cors);
+  } catch (e) {
+    console.log(`[plugin-attempt] plugin=${pluginNameOf(plugin)} action=${action} status=fail (${String(e && e.message).slice(0, 90)})`);
+    return send(res, 502, JSON.stringify({ ok: false, error: String(e && e.message).slice(0, 200) }), cors);
+  }
+}
+
+// === Extraction audio serveur (CHANTIER 5 — mixage VO/VF) ================
+// GET /audio-extract?url=<flux direct>  -> { ok, audioId, audioUrl:'/audio-stream/<id>', status }
+// GET /audio-status?id=<id>             -> { ok, status: running|done|error, bytes }
+// GET /audio-stream/<id>                -> flux AAC de la piste extraite (FFmpeg -map 0:a:0 -vn -c:a copy)
+async function resolverGet(pathname, timeoutMs = 30_000) {
+  const r = await fetch(`${RESOLVER_JVM_URL}${pathname}`, {
+    headers: RESOLVER_JVM_KEY ? { 'x-api-key': RESOLVER_JVM_KEY } : {},
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  return r;
+}
+
+async function handleAudioExtract(req, res) {
+  const cors = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' };
+  if (!RESOLVER_JVM_URL) return send(res, 503, JSON.stringify({ ok: false, error: 'résolveur non configuré' }), cors);
+  const q = new URL(req.url, 'http://x').searchParams;
+  const url = (q.get('url') || '').slice(0, 2000);
+  const referer = (q.get('referer') || '').slice(0, 500);
+  if (!url) return send(res, 400, JSON.stringify({ ok: false, error: 'url requise' }), cors);
+  const target = await safeUrl(url);
+  if (!target) return send(res, 400, JSON.stringify({ ok: false, error: 'url refusée' }), cors);
+  try {
+    const r = await resolverPost('/audio/extract', { url, referer: referer || undefined }, 30_000);
+    const j = r;
+    if (j.audioUrl) j.audioUrl = j.audioUrl.replace(/^\/audio\/file\//, '/audio-stream/');
+    console.log(`[audio] extract ${url.slice(0, 80)} → status=${j.status || '?'} id=${j.audioId || '?'}`);
+    return send(res, 200, JSON.stringify(j), cors);
+  } catch (e) {
+    return send(res, 502, JSON.stringify({ ok: false, error: String(e && e.message).slice(0, 200) }), cors);
+  }
+}
+
+async function handleAudioStatus(req, res) {
+  const cors = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' };
+  if (!RESOLVER_JVM_URL) return send(res, 503, JSON.stringify({ ok: false, error: 'résolveur non configuré' }), cors);
+  const q = new URL(req.url, 'http://x').searchParams;
+  const id = (q.get('id') || '').slice(0, 80);
+  if (!id || !/^a[a-z0-9]+-[a-z0-9]+$/.test(id)) return send(res, 400, JSON.stringify({ ok: false, error: 'id requis' }), cors);
+  try {
+    const r = await resolverGet(`/audio/status?id=${encodeURIComponent(id)}`, 20_000);
+    const j = await r.json().catch(() => ({ ok: false, error: 'réponse invalide' }));
+    return send(res, 200, JSON.stringify(j), cors);
+  } catch (e) {
+    return send(res, 502, JSON.stringify({ ok: false, error: String(e && e.message).slice(0, 200) }), cors);
+  }
+}
+
+async function handleAudioStream(req, res, id) {
+  const cors = { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=300' };
+  if (!RESOLVER_JVM_URL) return send(res, 503, 'résolveur non configuré', { 'Content-Type': 'text/plain', ...cors });
+  if (!id || !/^a[a-z0-9]+-[a-z0-9]+$/.test(id)) return send(res, 400, 'id invalide', { 'Content-Type': 'text/plain', ...cors });
+  try {
+    const upstream = await fetch(`${RESOLVER_JVM_URL}/audio/file/${encodeURIComponent(id)}`, {
+      headers: RESOLVER_JVM_KEY ? { 'x-api-key': RESOLVER_JVM_KEY } : {},
+      signal: AbortSignal.timeout(120_000),
+    });
+    if (!upstream.ok) {
+      return send(res, upstream.status, `audio upstream ${upstream.status}`, { 'Content-Type': 'text/plain', ...cors });
+    }
+    const headers = { ...cors, 'Content-Type': 'audio/aac' };
+    if (upstream.headers.get('content-length')) headers['Content-Length'] = upstream.headers.get('content-length');
+    res.writeHead(200, headers);
+    if (req.method === 'HEAD') return res.end();
+    const reader = upstream.body.getReader();
+    const out = res;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!out.write(value)) {
+        await new Promise((ok) => out.once('drain', ok));
+      }
+    }
+    out.end();
+  } catch (e) {
+    try { res.end(); } catch { /* déjà fermé */ }
+  }
 }
 // =======================================================================
 
@@ -627,11 +854,19 @@ http.createServer((req, res) => {
       probe: true,
       extract: Boolean(ONYX_UPSTREAM && ONYX_RESOLVE_KEY),
       resolverJvm: Boolean(RESOLVER_JVM_URL),
+      plugins: Boolean(RESOLVER_JVM_URL),
+      audioMix: Boolean(RESOLVER_JVM_URL),
     }), { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   }
 
   if (pathname === '/probe') return void handleProbe(req, res);
   if (pathname === '/extract') return void handleExtract(req, res);
+  if (pathname === '/plugin-search') return void handlePluginSearch(req, res);
+  if (pathname === '/plugin-load') return void handlePluginCall(req, res, 'load');
+  if (pathname === '/plugin-links') return void handlePluginCall(req, res, 'links');
+  if (pathname === '/audio-extract') return void handleAudioExtract(req, res);
+  if (pathname === '/audio-status') return void handleAudioStatus(req, res);
+  if (pathname.startsWith('/audio-stream/')) return void handleAudioStream(req, res, pathname.slice('/audio-stream/'.length));
   if (pathname === '/api' || pathname.startsWith('/api/')) {
     // Phase 3.3 : barrière Jeunesse v2 sur les endpoints de liste v2.
     const iq = req.url.indexOf('?');
