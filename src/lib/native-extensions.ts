@@ -50,6 +50,54 @@ export const BUILTIN_REPOS: Array<Omit<ExtRepo, 'enabled' | 'builtin'> & { defau
 
 const BUILTIN_URLS = new Set(BUILTIN_REPOS.map((r) => r.url));
 
+/**
+ * CHANTIER 2 (recadrage 17/12 — « Synchronisation en échec : CuxPlug / CNC
+ * Verse : error parsing repo.json ») : les dépôts intégrés AMONT ont bougé ou
+ * disparu (preuves HTTP du 17/12) :
+ *  - ycngmn/CuxPlug       : dépôt SUPPRIMÉ (API GitHub 404, même authentifié) ;
+ *  - NivinCNC/CNCVerse…   : le manifeste CNC.json n'existe ni sur `main`
+ *                           (404) ni à la racine de `master` — il vit sur la
+ *                           branche `builds` (HTTP 200, 47 plugins).
+ * Un profil créé avant ce déménagement garde ces URLs mortes EN BASE
+ * (Supabase, par profil) : elles ressortaient comme dépôts « perso » et la
+ * synchronisation échouait à chaque ouverture de l'écran Extensions.
+ * MIGRATION : à chaque chargement, une URL morte stockée est remplacée par
+ * l'URL vivante (état activé conservé), puis effacée. Best-effort : un
+ * échec réseau retente au prochain chargement.
+ */
+const DEAD_BUILTIN_MIGRATIONS: ReadonlyArray<{ from: string; to: string; name: string }> = [
+  {
+    from: 'https://raw.githubusercontent.com/ycngmn/CuxPlug/main/repo.json',
+    to: 'https://raw.githubusercontent.com/HatsuneMikuUwU/AnimeX/master/repo.json',
+    name: 'AnimeX',
+  },
+  {
+    from: 'https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/main/CNC.json',
+    to: 'https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/refs/heads/builds/CNC.json',
+    name: 'CNC Verse',
+  },
+];
+
+async function migrateDeadBuiltins(stored: StoredRepo[]): Promise<StoredRepo[]> {
+  let list = stored;
+  for (const m of DEAD_BUILTIN_MIGRATIONS) {
+    const dead = list.find((s) => s.url === m.from);
+    if (!dead) continue;
+    if (list.some((s) => s.url === m.to)) {
+      // La nouvelle URL est déjà là : on ne fait qu'effacer la morte.
+      if (await unstoreRepo(m.from)) list = list.filter((s) => s.url !== m.from);
+      console.info(`[extensions] dépôt intégré mort effacé : ${m.from}`);
+      continue;
+    }
+    // L'état activé du dépôt mort suit vers l'URL vivante.
+    if (await storeRepo(m.to, m.name, dead.enabled)) {
+      list = list.map((s) => (s.url === m.from ? { url: m.to, name: m.name, enabled: dead.enabled } : s));
+      console.info(`[extensions] dépôt intégré migré : ${m.from} -> ${m.to}`);
+    }
+  }
+  return list;
+}
+
 /* ------------------------------------------------------------------ */
 /* Accès au shell natif                                                */
 /* ------------------------------------------------------------------ */
@@ -176,7 +224,10 @@ async function unstoreRepo(url: string): Promise<boolean> {
  * écrites une fois en base pour que ses autres appareils les retrouvent.
  */
 export async function loadProfileRepos(): Promise<ExtRepo[]> {
-  const stored = await fetchStored();
+  let stored = await fetchStored();
+  // CHANTIER 2 : un profil créé avant le déménagement des dépôts intégrés
+  // garde des URLs mortes en base — migration vers les URLs vivantes ici.
+  if (stored && stored.length > 0) stored = await migrateDeadBuiltins(stored);
   const byUrl = new Map<string, StoredRepo>((stored || []).map((s) => [s.url, s]));
 
   if (stored && stored.length === 0) {
