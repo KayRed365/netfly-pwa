@@ -255,10 +255,24 @@ export async function getChart(name: ChartName | KidsChartName, limit = 40) {
 
 /** Rangée Jeunesse : toujours filtrée côté API, même pour un profil adulte. */
 export async function getKidsRow(name: KidsChartName, limit = 24) {
-  return get<{ name: string; count: number; items: TitleCard[] }>(
+  const r = await get<{ name: string; count: number; items: TitleCard[] }>(
     `/v2/charts?name=${name}&limit=${limit}`,
     TTL.charts
   );
+  // CHANTIER 3/5 (QA 2026-12-17) — couche client OBLIGATOIRE sur les rangées
+  // Jeunesse : le pool API admet volontairement les US:PG/TV-PG (directive
+  // « certificates=US:G,US:PG », antérieure au Chantier 5) alors que la loi
+  // app = PG/TV-PG → 13. Preuve : l'audit home 12 ans échouait dès que le
+  // pool remontait Toy Story 5, Encanto, Kung Fu Panda, Batman TAS… (US:PG
+  // → 13 > 12). Filtre 100 % statique (certifications portées par la carte
+  // → marché primaire US→FR ; sinon repli genres) : aucun appel réseau, le
+  // verdict ne dépend plus d'une fiche qui répondrait lentement.
+  const max = kidMaxAge();
+  if (max === null) return r;
+  const strict = cardsAllowedForKid(r.items || [], max);
+  return strict.length === (r.items || []).length
+    ? r
+    : { ...r, items: strict, count: strict.length };
 }
 
 export async function searchTitles(query: string, kind?: 'movie' | 'series') {
