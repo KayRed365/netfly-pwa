@@ -5,6 +5,7 @@ import { ArrowLeft, Play, Film, Loader2, Plus, Check, X, CalendarClock, SearchX 
 import Navbar from '@/components/layout/Navbar';
 import ImdbIcon from '@/components/ui/imdb-icon';
 import PlayerModal from '@/components/ui/player-modal';
+import PlayerWarmup from '@/components/player/PlayerWarmup';
 import Lightbox, { type LightboxSource } from '@/components/ui/lightbox';
 import EpisodeRow from '@/components/ui/episode-row';
 import type { EpisodeView } from '@/components/ui/episode-sheet';
@@ -155,6 +156,64 @@ export default function TitleDetail() {
 
   const view: TitleDetails | null = details || (state.preview as TitleDetails) || null;
 
+  /* PHASE A FINALE (recadrage 17/12 — « Vikings S1E1 met 20 s à démarrer »).
+   * Mesure réelle (screenshot + frames décodées, 17/12) : la fenêtre s'ouvre en
+   * 0,1 s mais la première image n'arrive qu'à 8-20 s : le clic enchaînait en
+   * SÉRIE getEpisodeSources (catalogue, 3,4-6,9 s, souvent 0 source sur
+   * Vikings) PUIS l'extraction /extract (0,3-14 s de variance amont).
+   * Correctif : le pipeline complet d'un épisode est PRÉCHARGÉ dès
+   * l'ouverture de la saison (épisode 1) sous forme de promesse PARTAGÉE —
+   * le clic « Regarder » ne fait que consommer le résultat : zéro travail
+   * redoublé, zéro attente sérielle au clic. Le lecteur s'ouvre sur des flux
+   * directs déjà résolus. */
+  const epPipeline = useRef(new Map<string, { early: Promise<PlayOption[]>; full: Promise<PlayOption[]> }>());
+  const moviePipeline = useRef<Promise<PlayOption[]> | null>(null);
+  function prepareEpisode(sn: number, epNum: number): { early: Promise<PlayOption[]>; full: Promise<PlayOption[]> } {
+    const key = `${sn}-${epNum}`;
+    const cached = epPipeline.current.get(key);
+    if (cached) return cached;
+    const meta = {
+      title: details?.title || '',
+      original_title: details?.original_title,
+      year: details?.year,
+    };
+    // Bras RAPIDE (extracteurs du Player : Frembed, AnimeSama, Uqload…) —
+    // c'est lui qui fournit les flux directs de la plupart des titres, dont
+    // Vikings. Il produit des options jouables sans attendre le catalogue.
+    const directP = extractedSources({
+      title: meta.title,
+      originalTitle: meta.original_title,
+      year: meta.year,
+      kind: 'series',
+      season: sn,
+      episode: epNum,
+    }).catch(() => []);
+    // Bras COMPLET : sources catalogue (lent côté serveur, 3,4-6,9 s mesuré,
+    // souvent 0 source) + fusion + extraction des hébergeurs + dédup.
+    const fsP = getEpisodeSources(token, sn, epNum, meta).catch(() => []);
+    const early = directP.then((list) => buildPlayOptions(list, []));
+    const full = Promise.all([directP, fsP]).then(async ([direct, fsList]) =>
+      buildPlayOptions(direct, await resolveOptions(fsList))
+    );
+    const prep = { early, full };
+    epPipeline.current.set(key, prep);
+    // PHASE A FINALE : signal observable « flux de l'épisode prêt » — utilisé
+    // par les tests E2E réels pour cliquer « Regarder » exactement quand
+    // l'utilisateur voit un bouton lançable (et par la QA pour chronométrer).
+    early
+      .then((options) => {
+        try {
+          window.dispatchEvent(new CustomEvent('netfly:episode-early', {
+            detail: { season: sn, episode: epNum, count: options.length },
+          }));
+        } catch { /* environnement sans événements (tests SSR) */ }
+      })
+      .catch(() => undefined);
+    // Un échec (réseau momentané) doit pouvoir être retenté : on efface.
+    full.catch(() => epPipeline.current.delete(key));
+    return prep;
+  }
+
   useEffect(() => {
     let cancelled = false;
     setDetails(null);
@@ -173,6 +232,9 @@ export default function TitleDetail() {
     setSynopsisOpen(false);
     setPlayError(null);
     setIsFav(isFavorite(`/t/${token}`));
+    // Nouvelle fiche : les préchargements de l'ancienne ne sont plus valides.
+    epPipeline.current.clear();
+    moviePipeline.current = null;
     window.scrollTo({ top: 0 });
     getTitle(token)
       .then((data) => {
@@ -279,19 +341,21 @@ export default function TitleDetail() {
         .catch(() => undefined)
         .finally(() => !cancelled && setEpisodesProbed(true));
 
-      // Sonde des extracteurs sur l'épisode 1 de la saison : si le Player
-      // trouve la série (ex. AnimeSama pour un anime), tous les épisodes déjà
-      // diffusés deviennent lançables ; un échec au clic les remet en « Bientôt ».
-      extractedSources({
-        title: details.title,
-        originalTitle: details.original_title,
-        year: details.year,
-        kind: 'series',
-        season,
-        episode: 1,
-      })
-        .then((list) => !cancelled && setSeasonExtractOk(list.length > 0))
-        .finally(() => !cancelled && setSeasonExtractProbed(true));
+      // PHASE A FINALE : le bouton devient lançable dès que le bras RAPIDE
+      // (extracteurs) a produit des options — le clic « Regarder » n'attend
+      // plus le bras catalogue, plus lent et souvent vide sur Vikings. La
+      // liste complète continue de se préparer en arrière-plan.
+      prepareEpisode(season, 1).early
+        .then((options) => {
+          if (cancelled) return;
+          setSeasonExtractOk(options.length > 0);
+          setSeasonExtractProbed(true);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setSeasonExtractOk(false);
+          setSeasonExtractProbed(true);
+        });
     }
     return () => {
       cancelled = true;
@@ -333,9 +397,19 @@ export default function TitleDetail() {
       backdrop: view.backdrops?.[0],
     });
     try {
-      const hosted = await resolveOptions(playableSources);
-      // BUG 5 : pipeline partagé avec « Continuer à regarder » (lib/play-options).
-      const options = await buildPlayOptions(extracted, hosted);
+      // PHASE A FINALE : consomme la promesse préchargée dès que sources et
+      // extracteurs ont répondu (effet ci-dessous) ; un clic très rapide la
+      // construit à la volée — le travail ne se fait jamais deux fois.
+      let pipeline = moviePipeline.current;
+      if (!pipeline) {
+        pipeline = resolveOptions(playableSources).then((hosted) =>
+          // BUG 5 : pipeline partagé avec « Continuer à regarder » (lib/play-options).
+          buildPlayOptions(extracted, hosted)
+        );
+        pipeline.catch(() => { if (moviePipeline.current === pipeline) moviePipeline.current = null; });
+        moviePipeline.current = pipeline;
+      }
+      const options = await pipeline;
       if (options.length > 0) recordTaste({ id: token, genres: view.genres }, true);
       setPlayer((prev) => (prev ? { ...prev, options } : prev));
     } catch {
@@ -365,33 +439,46 @@ export default function TitleDetail() {
       backdrop: ep?.still || details.backdrops?.[0],
     });
     try {
-      const [fsList, direct] = await Promise.all([
-        getEpisodeSources(token, season, episode, {
-          title: details.title,
-          original_title: details.original_title,
-          year: details.year,
-        }).catch(() => []),
-        extractedSources({
-          title: details.title,
-          originalTitle: details.original_title,
-          year: details.year,
-          kind: 'series',
-          season,
-          episode,
-        }),
-      ]);
-      const hosted = await resolveOptions(fsList);
-      // BUG 5 : pipeline partagé avec « Continuer à regarder » (lib/play-options).
-      const options = await buildPlayOptions(direct, hosted);
+      // PHASE A FINALE : le player reçoit les options AU PLUS VITÉ. Le bras
+      // extracteurs (rapide, préchargé pendant la lecture de la fiche) démarre
+      // la lecture dès qu'il a un flux direct ; la liste complète (bras
+      // catalogue, plus lent) la remplace ensuite SANS interrompre la lecture
+      // (PlayerBridge rafraîchit son menu sans re-init).
+      const prep = prepareEpisode(season, episode);
+      const earlyOrNever = prep.early.then((o) => (o.length ? o : new Promise<PlayOption[]>(() => {})));
+      const options = await Promise.race([earlyOrNever, prep.full]);
       if (options.length > 0) recordTaste({ id: token, genres: details.genres }, true);
-      else setPlayableEpisodes((current) => current.filter((n) => n !== episode));
       setPlayer((prev) => (prev ? { ...prev, options } : prev));
+      // Liste complète : rafraîchit le menu Sources quand elle arrive (jamais
+      // au-dessous de ce qui joue déjà) ; un épisode réellement sans source
+      // redevient « Bientôt disponible ».
+      void prep.full.then((fullOpts) => {
+        if (fullOpts.length > 0) setPlayer((prev) => (prev ? { ...prev, options: fullOpts } : prev));
+        if (options.length === 0 && fullOpts.length === 0) {
+          setPlayableEpisodes((current) => current.filter((n) => n !== episode));
+        }
+      });
     } catch {
       // Le player reste ouvert : sa carte d'échec est le message honnête.
     } finally {
       setPlayingEpisode(null);
     }
   }
+
+  // PHASE A FINALE (fiche film) : le pipeline complet (résolution des jetons
+  // de sources + extraction des hébergeurs) est préchargé dès que sources et
+  // extracteurs ont répondu ; le clic « Regarder » consomme la promesse.
+  useEffect(() => {
+    if (!details || details.kind !== 'movie' || sourcesState !== 'done' || extractState !== 'done') return;
+    if (moviePipeline.current) return;
+    const p = resolveOptions(sources.filter((s) => !!s.id)).then((hosted) =>
+      // BUG 5 : pipeline partagé avec « Continuer à regarder » (lib/play-options).
+      buildPlayOptions(extracted, hosted)
+    );
+    p.catch(() => { moviePipeline.current = null; });
+    moviePipeline.current = p;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [details?.kind, sourcesState, extractState]);
 
   const autoplayDone = useRef(false);
   useEffect(() => {
@@ -489,6 +576,9 @@ export default function TitleDetail() {
   return (
     <div className="min-h-screen bg-background">
       <Navbar />
+      {/* PHASE A FINALE : les fichiers du lecteur se chargent pendant la lecture
+          de la fiche — le clic « Regarder » ne les télécharge plus. */}
+      <PlayerWarmup />
       {backButton}
 
       <section className="hero" style={{ height: 'auto', minHeight: 'min(78vh, 760px)' }}>

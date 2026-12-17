@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import {
   Play,
@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import PlayerModal, { filterPremiumPlayers } from '@/components/ui/player-modal';
+import PlayerWarmup from '@/components/player/PlayerWarmup';
 import CreateRoomModal from '@/components/watch-party/CreateRoomModal';
 import WatchPartyPlayer from '@/components/watch-party/WatchPartyPlayer';
 import { Skeleton } from '@/components/ui/custom-skeleton';
@@ -155,6 +156,13 @@ export default function SeriesDetail() {
   };
 
   // Récupère les liens d'un épisode (déjà présents, en cache, ou via /series/episode)
+  // PHASE A FINALE (recadrage 17/12) : le préchargement est mémorisé sous forme
+  // de PROMESSE partagée, pas seulement de résultat. Avant, si le clic
+  // « Regarder » arrivait pendant le préchargement (fiche à peine ouverte),
+  // streamCache était encore vide (écrit uniquement À LA RÉSOLUTION) : une
+  // DEUXIÈME requête /series/episode partait en parallèle — du travail doublé
+  // et un clic qui attendait le plus lent des deux.
+  const streamPromises = useRef(new Map<string, Promise<EpisodeStreams>>());
   const loadStreams = async (episode: Ep): Promise<EpisodeStreams> => {
     const hasLinks =
       (episode.streaming_vf?.length || 0) +
@@ -167,13 +175,18 @@ export default function SeriesDetail() {
     const key = `${season.season_number}-${episode.episode_number}`;
     if (streamCache[key]) return streamCache[key];
 
-    try {
-      const data = await getEpisodeStreams(series.tmdb, season.season_number, episode.episode_number);
-      setStreamCache((c) => ({ ...c, [key]: data }));
-      return data;
-    } catch {
-      return episode;
-    }
+    let pending = streamPromises.current.get(key);
+    if (pending) return pending;
+    pending = getEpisodeStreams(series.tmdb, season.season_number, episode.episode_number)
+      .then((data) => {
+        setStreamCache((c) => ({ ...c, [key]: data }));
+        return data;
+      })
+      .catch(() => episode);
+    streamPromises.current.set(key, pending);
+    // Un échec (réseau momentané) doit pouvoir être retenté : on efface.
+    pending.catch(() => streamPromises.current.delete(key));
+    return pending;
   };
 
   // PHASE 2.1 (QA réelle 2026-12) — PRÉCHARGEMENT DES LIENS. Sur le vrai
@@ -297,6 +310,9 @@ export default function SeriesDetail() {
   return (
     <div className="min-h-screen bg-background">
       <Navbar />
+      {/* PHASE A FINALE : les fichiers du lecteur se chargent pendant la lecture
+          de la fiche — le clic « Regarder » ne les télécharge plus. */}
+      <PlayerWarmup />
 
       <div className="relative min-h-[60vh]">
         <div className="absolute inset-0">
