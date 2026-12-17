@@ -1,5 +1,5 @@
-import { test, expect, type Page } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch, episodeSourcesProof } from './helpers-real';
+import { test, expect } from '@playwright/test';
+import { prodStatus, createRealAccount, installRealSession, realSearch, episodeSourcesProof, waitForRealPlayerFrame } from './helpers-real';
 
 /**
  * PHASE 2.1 RÉÉVALUÉE (recadrage 17/12 — « Vikings S1E1 met 20+ s à démarrer »).
@@ -44,23 +44,11 @@ interface NfMsg { netfly: string; height?: number; at?: number; src?: string }
 const FAST_3G = { latency: 150, downloadThroughput: 200 * 1024, uploadThroughput: 96 * 1024 };
 
 /** L'iframe du player est cross-origin (netfly-player en prod) : Playwright y
- * accède quand même via page.frames(). On attend son apparition en pollant —
- * prédicat compatible prod (URL netfly-player) ET rig local (?embed=player). */
-function isPlayerFrame(f: { url(): string }): boolean {
-  const url = f.url();
-  if (url.includes('netfly-player')) return true;
-  try { return new URL(url).searchParams.get('embed') === 'player'; } catch { return false; }
-}
-
-async function waitForPlayerFrame(page: Page, timeoutMs = 60_000) {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const frame = page.frames().find(isPlayerFrame);
-    if (frame) return frame;
-    if (Date.now() > deadline) throw new Error('iframe du player jamais créée');
-    await page.waitForTimeout(100);
-  }
-}
+ * accède quand même via page.frames(). L'attente utilise le prédicat partagé
+ * helpers-real.waitForRealPlayerFrame qui ÉCARTE l'iframe de préchauffage
+ * (?embed=warm, sans <video>) montée par PlayerWarmup sur la fiche — voir le
+ * commentaire de isRealPlayerFrame (cause racine des 4 échecs du run
+ * 49949561259). */
 
 test.describe('PHASE 2.1 réelle — Vikings : première image décodée < 8 s sur Fast 3G', () => {
   test('S1E1 : clic Regarder -> première frame RÉELLEMENT décodée (screenshot) en < 8 s', async ({ page }) => {
@@ -200,7 +188,7 @@ test.describe('PHASE 2.1 réelle — Vikings : première image décodée < 8 s s
     stages.push(['fenêtre_player_ouverte', Date.now() - t0]);
 
     // 2. L'iframe du player (cross-origin) est créée.
-    const playerFrame = await waitForPlayerFrame(page, 60_000);
+    const playerFrame = await waitForRealPlayerFrame(page, 60_000);
     stages.push(['iframe_player_créée', Date.now() - t0]);
 
     // 3. L'élément <video> existe dans l'iframe du player.

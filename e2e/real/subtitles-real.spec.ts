@@ -1,5 +1,5 @@
 import { test, expect, type Frame } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch, skipIfUpstreamDead } from './helpers-real';
+import { prodStatus, createRealAccount, installRealSession, realSearch, skipIfUpstreamDead, isRealPlayerFrame } from './helpers-real';
 
 /**
  * BUG 2 (QA réelle 2026-12) — « cliquer sur un sous-titre ne l'active pas ».
@@ -31,7 +31,9 @@ async function playerFrame(page: import('@playwright/test').Page): Promise<Frame
   await page.locator('iframe.pb-frame').first().waitFor({ state: 'attached', timeout: 90_000 });
   let f: Frame | undefined;
   for (let i = 0; i < 20 && !f; i++) {
-    f = page.frames().find((x) => /netfly-player/.test(x.url()));
+    // isRealPlayerFrame ÉCARTE l'iframe de préchauffage (?embed=warm, PlayerWarmup)
+    // qui matche /netfly-player/ comme la vraie frame — géométrie/vidéo fantôme.
+    f = page.frames().find((x) => isRealPlayerFrame(x));
     if (!f) await page.waitForTimeout(500);
   }
   expect(f, 'iframe du lecteur netfly-player introuvable').toBeTruthy();

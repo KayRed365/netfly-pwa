@@ -1,5 +1,5 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch, episodeSourcesProof, raceSourceButtonOrFailCard } from './helpers-real';
+import { prodStatus, createRealAccount, installRealSession, realSearch, episodeSourcesProof, raceSourceButtonOrFailCard, isRealPlayerFrame } from './helpers-real';
 
 /**
  * BUG 5 (QA réelle 2026-12) — « CONTINUER À REGARDER » ≠ FICHE DÉTAIL.
@@ -94,7 +94,7 @@ async function openFicheAndReadCounter(page: Page, titleId: string): Promise<str
     await expect
       .poll(
         async () => {
-          const pf2 = page.frames().find((f) => /netfly-player/i.test(f.url()));
+          const pf2 = page.frames().find((f) => isRealPlayerFrame(f));
           if (!pf2) return 0;
           return pf2.locator('#v').evaluate((v) => (v as HTMLVideoElement).currentTime).catch(() => 0);
         },

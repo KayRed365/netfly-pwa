@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch } from './helpers-real';
+import { prodStatus, createRealAccount, installRealSession, realSearch, isRealPlayerFrame } from './helpers-real';
 import fs from 'node:fs';
 
 /**
@@ -47,7 +47,7 @@ async function measureQuality(page: Page): Promise<{ bq: Box; bc: Box; frame: Bo
       await page.waitForTimeout(1000);
       continue;
     }
-    const playerFrame = page.frames().find((f) => /netfly-player/i.test(f.url()));
+    const playerFrame = page.frames().find((f) => isRealPlayerFrame(f));
     if (!playerFrame) {
       why = 'frame netfly-player introuvable dans page.frames()';
       await page.waitForTimeout(1000);
@@ -127,7 +127,7 @@ test('BUG 7 : bouton Qualité aligné à droite en mode fenêtre, sous la barre 
   const normal = await measureQuality(page);
   test.skip(!normal, 'boutons du lecteur distant non mesurables aujourd\'hui');
   // Diagnostic complet de la barre (visibilité de chaque bouton).
-  const pf = page.frames().find((f) => /netfly-player/i.test(f.url()));
+  const pf = page.frames().find((f) => isRealPlayerFrame(f));
   const btns = await pf!.evaluate(() =>
     Array.from(document.querySelectorAll('.tb button, .tb .chip')).map((b) => {
       const e = b as HTMLElement;

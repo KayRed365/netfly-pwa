@@ -13,7 +13,7 @@
  */
 
 import crypto from 'node:crypto';
-import { test, type Page } from '@playwright/test';
+import { test, type Frame, type Page } from '@playwright/test';
 
 export const PWA_URL = (process.env.PWA_BASE_URL || 'https://netfly-pwa-temp-production.up.railway.app').replace(/\/+$/, '');
 
@@ -237,6 +237,42 @@ export async function installRealSession(page: Page, token: string, profile?: Re
     },
     [token, profile ? JSON.parse(JSON.stringify(profile)) : null] as [string, RealProfile | null],
   );
+}
+
+/* --------------- Sélection de l'iframe RÉELLE du lecteur (PlayerWarmup) --------------- */
+
+/**
+ * PHASE A FINALE (recadrage 17/12) : la fiche (TitleDetail/SeriesDetail) monte
+ * une iframe de PRÉCHAUFFAGE invisible (PlayerWarmup, src `?embed=warm`) dont
+ * l'URL matche /netfly-player/ AUSSI bien que l'iframe réelle.
+ * `page.frames().find(/netfly-player/)` renvoyait donc le préchauffage —
+ * 1 px, sans <video>, top-bar compressée — et tous les specs joueur lisaient
+ * une géométrie/vidéo fantôme : cause racine unique des 4 échecs du run
+ * 49949561259 (et 49948560459), verts avant PlayerWarmup (run 49918174316) :
+ * faststart « readyState < 2 », subtitles ×2, BUG 7 « Qualité à 940px ».
+ * Le prédicat EXCLUT `?embed=warm` ; `waitForRealPlayerFrame` attend la frame
+ * réelle. Prédicat compatible prod (URL netfly-player) ET rig local
+ * (`?embed=player`).
+ */
+export function isRealPlayerFrame(f: { url(): string }): boolean {
+  const url = f.url();
+  if (/[?&]embed=warm(&|$)/.test(url)) return false;
+  if (url.includes('netfly-player')) return true;
+  try {
+    return new URL(url).searchParams.get('embed') === 'player';
+  } catch {
+    return false;
+  }
+}
+
+export async function waitForRealPlayerFrame(page: Page, timeoutMs = 90_000): Promise<Frame> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const frame = page.frames().find(isRealPlayerFrame);
+    if (frame) return frame;
+    if (Date.now() > deadline) throw new Error('iframe réelle du player jamais créée (préchauffage écarté)');
+    await page.waitForTimeout(100);
+  }
 }
 
 /* ------------------- Preuve HTTP d'un hébergeur (PHASE 2.5/2.4) ------------------- */
