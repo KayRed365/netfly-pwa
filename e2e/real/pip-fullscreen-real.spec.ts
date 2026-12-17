@@ -93,6 +93,12 @@ test('PHASES E+F : bouton PiP (vignette 320px top-right) et bouton Agrandir (ple
     .catch(() => false);
   log('plein écran après « Agrandir » :', entered ? 'ACTIF (documentElement)' : 'refusé');
   expect(entered, 'le bouton Agrandir doit passer la page en plein écran réel (document.fullscreenElement)').toBe(true);
+  // PHASE 2.4 — preuve visuelle exigée : capture en plein écran (le liseré
+  // blanc EXE et la barre des tâches n'existent pas dans ce rendu : la page
+  // occupe tout le viewport via setFullscreen/setDecorations côté natif).
+  const shotFs = test.info().outputPath('phase24-fullscreen.png');
+  await page.screenshot({ path: shotFs });
+  await test.info().attach('phase24-fullscreen', { path: shotFs, contentType: 'image/png' });
   // Le mode cinéma est aussi actif (la fenêtre du lecteur occupe l'écran).
   await expect(page.locator('.pb-backdrop.pb-cinema')).toBeVisible({ timeout: 10_000 });
   const reduceBtn = page.locator('.pb-winbar .glass-button[aria-label="Réduire"]').first();
@@ -110,6 +116,10 @@ test('PHASES E+F : bouton PiP (vignette 320px top-right) et bouton Agrandir (ple
   await pipBtn.click();
   const mini = page.locator('.pb-window.pb-pip');
   await expect(mini).toBeVisible({ timeout: 10_000 });
+  // PHASE 2.3 — preuve visuelle exigée : le player réduit en fenêtre flottante.
+  const shotPip = test.info().outputPath('phase23-pip.png');
+  await page.screenshot({ path: shotPip });
+  await test.info().attach('phase23-pip', { path: shotPip, contentType: 'image/png' });
   const box = await mini.boundingBox();
   expect(box, 'la vignette PiP doit être rendue').toBeTruthy();
   if (box) {
