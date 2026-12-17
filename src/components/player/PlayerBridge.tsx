@@ -276,8 +276,14 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // (décalage −0,5 s/+0,5 s, position X/Y) -> persistés dans les réglages du
   // profil actif (RPC Supabase) pour que PWA/EXE/APK partagent les mêmes
   // réglages. Best-effort : un échec réseau ne casse jamais la lecture.
+  // QA 2026-12-17 (run 49983620074) : les écritures sont SÉRIALISÉES. Le
+  // lecteur pousse ses prefs d'initialisation (offset +1.5 s) puis chaque
+  // réglage utilisateur (+0,5 s → 2.0) ; deux awaits concurrents (imports
+  // dynamiques + RPC) peuvent aboutir dans le désordre et l'init 1.5 écrase
+  // le 2.0 persisté. La chaîne garantit : le DERNIER prefs reçu gagne.
+  const persistChainRef=useRef<Promise<void>>(Promise.resolve());
   const persistSubPrefs=useCallback((p:{offset?:unknown;posX?:unknown;posY?:unknown})=>{
-    void (async()=>{
+    const run=async()=>{
       try{
         const [{readActive,saveSettings,settingsOf},{setActiveProfile}]=await Promise.all([
           import('@/lib/profiles'),
@@ -293,7 +299,8 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         await saveSettings(active.id,merged as never);
         setActiveProfile({...active,settings:merged as never});
       }catch{/* persistance best-effort */}
-    })();
+    };
+    persistChainRef.current=persistChainRef.current.then(run,run);
   },[]);
   const nextRef=useRef<()=>void>(()=>{});
   // BUG 4 (QA réelle 2026-12) : jeton de commutation — une prévol lancée pour
