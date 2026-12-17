@@ -76,25 +76,32 @@ test('PHASE 2.2 : le badge « Qualité réelle » affiche la hauteur réellement
     .toBeGreaterThan(0);
 
   // La lecture a démarré sur la source par défaut : on choisit la source
-  // directe annoncée la plus haute (idéalement 1080p) pour éprouver le
-  // scénario « label vs réel ».
+  // directe la plus haute annoncée (idéalement 1080p) pour éprouver le
+  // scénario « label vs réel ». La hauteur du MENU peut venir de la sonde
+  // (probed) et non du label : on lit le TEXTE DU LABEL seul pour savoir si
+  // l'amont DECLARE une résolution (c'est lui que [quality-mismatch] juge).
   await page.locator('.pb-srcbtn').click();
   const itemsMenu = page.locator('[data-testid="source-item"][data-source-kind="direct"]');
   await expect(itemsMenu.first()).toBeVisible({ timeout: 10_000 });
   const n = await itemsMenu.count();
   let pick = 0;
   let best = -1;
+  let labelDeclared = 0;
   for (let i = 0; i < n; i++) {
-    const txt = (await itemsMenu.nth(i).textContent().catch(() => '')) || '';
-    const m = txt.match(/(\d{3,4})p/);
-    const h = m ? parseInt(m[1], 10) : 0;
-    if (h > best) { best = h; pick = i; }
+    const el = itemsMenu.nth(i);
+    const info = await el.evaluate((node) => {
+      const span = node.querySelector('span');
+      const small = span?.querySelector('small');
+      const label = (span?.childNodes[0]?.textContent || '').trim();
+      return { label, menu: (node.textContent || '').replace(/\s+/g, ' ') };
+    }).catch(() => ({ label: '', menu: '' }));
+    const menuH = (info.menu.match(/(\d{3,4})p/) || [])[1];
+    const labelH = (info.label.match(/(2160|1440|1080|720|576|480|360|240)\s*p/i) || [])[1];
+    const h = menuH ? parseInt(menuH, 10) : 0;
+    if (h > best) { best = h; pick = i; labelDeclared = labelH ? parseInt(labelH, 10) : 0; }
   }
   const pickedText = ((await itemsMenu.nth(pick).textContent().catch(() => '')) || '').replace(/\s+/g, ' ');
-  const declared = (() => {
-    const m = pickedText.match(/(\d{3,4})p/);
-    return m ? parseInt(m[1], 10) : 0;
-  })();
+  const declared = labelDeclared;
   await itemsMenu.nth(pick).click();
 
   // ≥ 3 s de lecture sur la source choisie, puis mesure réelle.
@@ -116,7 +123,9 @@ test('PHASE 2.2 : le badge « Qualité réelle » affiche la hauteur réellement
     `le badge doit afficher la hauteur réelle (${realHeight}p), reçu : « ${badgeText} »`,
   ).toContain(`${realHeight}p`);
   if (declared >= 720 && Math.abs(declared - realHeight) > 100) {
-    // Scénario exact du recadrage : label 1080p mais flux réellement bas.
+    // Scénario exact du recadrage : le LABEL annonce ≥ 720p mais le flux réel
+    // est plus bas — le badge ne doit pas répéter le mensonge et
+    // [quality-mismatch] doit avoir été tracé par le pont.
     expect(
       badgeText.includes(`${declared}p`),
       `le badge ne doit PAS répéter le label annoncé (${declared}p) quand le flux réel est ${realHeight}p`
@@ -126,4 +135,13 @@ test('PHASE 2.2 : le badge « Qualité réelle » affiche la hauteur réellement
       'un écart > 100 px doit tracer [quality-mismatch]',
     ).toBeGreaterThan(0);
   }
+  // Quelle que soit la source, le badge permanent reste visible en mode
+  // cinéma (il ne disparaît plus avec le pied de fenêtre).
+  await page.locator('button[aria-label="Mode cinéma"]').click();
+  const badgeCinema = page.locator('[data-testid="real-quality"]').first();
+  await expect(badgeCinema).toBeVisible({ timeout: 10_000 });
+  expect(
+    ((await badgeCinema.textContent().catch(() => '')) || '').replace(/\s+/g, ' '),
+    'le badge cinéma affiche la même hauteur réelle',
+  ).toContain(`${realHeight}p`);
 });
