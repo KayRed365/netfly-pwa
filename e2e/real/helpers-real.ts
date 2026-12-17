@@ -36,22 +36,28 @@ export async function prodStatus(): Promise<{ ok: boolean; justification: string
   }
 }
 
-/** Extrait { supabaseUrl, anonKey } du bundle servi par Railway (valeurs de prod). */
+/** Extrait { supabaseUrl, anonKey } du bundle servi par Railway (valeurs de prod).
+ * PWA_CONFIG_URL permet de lire la config dans un AUTRE bundle que PWA_BASE_URL
+ * (rig local : la PWA est servie en local mais la config Supabase reste celle
+ * de prod — mêmes vrais comptes). */
 export async function extractSupabaseConfig(): Promise<{ supabaseUrl: string; anonKey: string }> {
-  const html = await (await fetch(PWA_URL, { redirect: 'follow' })).text();
+  const src = process.env.PWA_CONFIG_URL || PWA_URL;
+  const html = await (await fetch(src, { redirect: 'follow' })).text();
   const scripts = [...html.matchAll(/src="([^"]+\.js)"/g)].map((m) => m[1]);
   if (!scripts.length) throw new Error(`aucun script trouvé dans ${PWA_URL}`);
   let supabaseUrl: string | null = null;
   let anonKey: string | null = null;
   for (const s of scripts) {
-    const url = s.startsWith('http') ? s : new URL(s, PWA_URL).toString();
+    const url = s.startsWith('http') ? s : new URL(s, src).toString();
     let js = '';
     try {
       js = await (await fetch(url)).text();
     } catch {
       continue;
     }
-    supabaseUrl ||= js.match(/https:\/\/[a-z0-9-]+\.supabase\.co/)?.[0] || null;
+    // « invalid.supabase.co » = fallback du client quand la config manque :
+    // jamais accepté.
+    supabaseUrl ||= js.match(/https:\/\/(?!invalid)[a-z0-9-]+\.supabase\.co/)?.[0] || null;
     const key = js.match(/["'](sb_publishable_[A-Za-z0-9_-]{20,}|eyJhbGciOi[A-Za-z0-9_-]{80,}?\.[A-Za-z0-9_-]{20,}?\.[A-Za-z0-9_-]{20,}?)["']/);
     if (key && !anonKey) anonKey = key[1];
     if (supabaseUrl && anonKey) break;

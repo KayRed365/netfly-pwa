@@ -28,7 +28,7 @@ import {
   type TitleDetails,
 } from '@/lib/catalog';
 import { readActive } from '@/lib/profiles';
-import { isAgeRestricted } from '@/lib/kids-filter';
+import { cardsAllowedForKid, isAgeRestricted, kidMaxAge } from '@/lib/kids-filter';
 import {
   getLiveChannels,
   getContinueWatching,
@@ -328,6 +328,11 @@ export default function Index() {
   });
 
   const topSeen = new Set<string>();
+  // CHANTIER 3 (recadrage 17/12) : « Les mieux notés » est la DERNIÈRE couche
+  // fail-closed avant l'écran. Les cartes viennent de getChart (kidSafe),
+  // mais la rangée re-vérifie en mémoire sur un profil restreint : une
+  // régression amont ne doit plus jamais remettre Death Note devant un
+  // enfant de 12 ans.
   const topRated = topCharts
     .filter((i) => typeof i.rating === 'number' && (i.rating || 0) >= 7)
     .filter((i) => {
@@ -335,6 +340,7 @@ export default function Index() {
       topSeen.add(i.id);
       return true;
     })
+    .filter((i) => cardsAllowedForKid([i], kidMaxAge()).length === 1)
     .sort((a, b) => (b.rating || 0) - (a.rating || 0))
     .slice(0, 18);
 

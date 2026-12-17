@@ -78,6 +78,37 @@ export async function filterForKids<T extends { id: string }>(
   return filterByMaxAge(items, kidMaxAge(), loadCerts);
 }
 
+/**
+ * CHANTIER 3 (recadrage 17/12 — « Death Note dans Les mieux notés d'un profil
+ * 12 ans ») : COUCHE OBLIGATOIRE fail-closed côté client, sans aucun appel
+ * réseau. La preuve HTTP du 17/12 : `/v2/charts?name=top_series&kids=1
+ * &max_age=12` renvoyait `kids: true` (echo serveur) ET « Death Note » —
+ * le fail-open genre-Animation de l'API admettait le titre quand la lecture
+ * de sa fiche échouait, et le client croyait l'echo sur parole.
+ *
+ * Cette couche ne CROIT PLUS l'echo `kids: true` : chaque carte est jugée sur
+ * ses données propres, disponibles sans réseau :
+ *  - certifications portées par la carte -> verdict du marché primaire
+ *    (ageFromCertifications, miroir du serveur) ;
+ *  - sinon repli genres (ageFallbackFromGenres : Animation/Famille -> 0,
+ *    Horreur/Thriller/Crime/Guerre -> 18, sinon 16 — miroir du repli BFF).
+ * Une carte sans aucune donnée exploitable (pas de certifications, pas de
+ * genres) est retirée (fail-closed). Le contrôle strict par certifications
+ * reste sur la fiche (title-parental-guard) avant toute lecture.
+ */
+export function cardsAllowedForKid<T extends { certifications?: string[]; genres?: string[] }>(
+  items: T[],
+  max: number | null,
+): T[] {
+  if (max === null) return items;
+  return items.filter((c) => {
+    if (c.certifications && c.certifications.length) {
+      return ageFromCertifications(c.certifications) <= max;
+    }
+    return ageFallbackFromGenres(c.genres) <= max;
+  });
+}
+
 /** Réservé aux tests : vide la mémoire de session. */
 export function __resetKidsFilterCache() {
   ages.clear();

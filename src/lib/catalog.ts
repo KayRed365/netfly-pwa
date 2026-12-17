@@ -28,7 +28,7 @@
  */
 
 import { fixObjectEncoding } from './encoding';
-import { filterForKids, kidMaxAge } from './kids-filter';
+import { cardsAllowedForKid, filterForKids, kidMaxAge } from './kids-filter';
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '');
 
@@ -208,16 +208,25 @@ const TTL = {
 const certsOf = async (id: string) => (await getTitle(id)).certifications;
 
 async function kidSafe<R extends { items: TitleCard[]; count: number; kids?: boolean }>(r: R): Promise<R> {
-  // Phase 3.3 (QA 2026-12) : le client ne re-filtre JAMAIS une réponse que le
-  // serveur a déjà filtrée. Quand la requête porte kids=1&max_age=N, l'API
-  // (et la passerelle BFF) appliquent la barrière et répondent avec l'echo
-  // `kids: true` : refiltrer ici provoquait des rafales d'appels fiche-par-
-  // fiche et, au moindre échec, une liste vide (« Aucun résultat ») sur les
-  // profils 12/14/16. L'echo absent (API ancienne) garde la seconde barrière
-  // client, désormais avec repli sur les genres au lieu du fail-closed
-  // aveugle. Le contrôle strict par certifications reste sur la fiche
-  // (title-parental-guard).
-  if (r.kids === true) return r;
+  // Phase 3.3 (QA 2026-12) : le client ne re-filtre PAS à coups d'appels
+  // fiche-par-fiche quand le serveur a déjà appliqué sa barrière (echo
+  // `kids: true`) : des rafales de requêtes et, au moindre échec, une liste
+  // vide (« Aucun résultat ») sur les profils 12/14/16.
+  //
+  // CHANTIER 3 (recadrage 17/12 — « Death Note dans Les mieux notés ») :
+  // l'echo N'EST PLUS CRU AVEUGLÉMENT. Preuve HTTP du 17/12 :
+  // `/v2/charts?name=top_series&kids=1&max_age=12` répondait `kids: true` ET
+  // contenait « Death Note » (fail-open genre-Animation côté API quand la
+  // lecture de la fiche échoue). COUCHE OBLIGATOIRE fail-closed, sans aucun
+  // appel réseau : chaque carte est jugée sur ses données propres
+  // (certifications portées par la carte -> marché primaire ; sinon repli
+  // genres). `cardsAllowedForKid` (kids-filter.ts) détaille la politique.
+  if (r.kids === true) {
+    const strict = cardsAllowedForKid(r.items || [], kidMaxAge());
+    return strict.length === (r.items || []).length
+      ? r
+      : { ...r, items: strict, count: strict.length };
+  }
   const items = await filterForKids(r.items || [], certsOf);
   return items === r.items ? r : { ...r, items, count: items.length };
 }
