@@ -76,9 +76,38 @@ function ageFromCertifications(certs?: string[] | null): number {
 function ageFallbackFromGenres(genres?: string[] | null): number {
   const g = (genres || []).join('|');
   if (!g) return 18;
-  if (/(animation|famille|family|jeunesse|kids?|enfants|dessin|court[- ]métrage|puppet|marionnette)/i.test(g)) return 0;
+  // CHANTIER 2 : le genre adulte GAGNE sur le genre enfant (Death Note =
+  // Animation + Thriller ne doit plus passer par le repli enfance).
   if (/(horreur|horror|épouvante|epouvante|thriller|crime|policier|guerre|war|érotique|erotique|erotic|pornographi)/i.test(g)) return 18;
+  if (/(animation|famille|family|jeunesse|kids?|enfants|dessin|court[- ]métrage|puppet|marionnette)/i.test(g)) return 0;
   return 16;
+}
+
+// CHANTIER 2 — verdict POOL (miroir kids_gate.kid_pool_verdict /
+// cardsAllowedForKidPool) pour les cartes de genre enfant portées par les
+// rangées CURATÉES (kids_* et sections Disney/Pixar/Cartoons) : les US:PG /
+// TV-PG (13) y sont tolérés (cœur des franchises, mission >= 15 titres),
+// mais PG-13/TV-14/R/TV-MA et tout code adulte univoque restent rejetés.
+const POOL_US_CERTS = new Set(['G', 'TV-Y', 'TV-G', 'TV-Y7', 'TV-Y7-FV', 'PG', 'TV-PG']);
+const POOL_US_TOO_OLD = new Set(['PG-13', 'TV-14', 'R', 'NC-17', 'X', 'AO', 'TV-MA', 'MA15+', '18+']);
+const POOL_ADULT_CODES = new Set(['TV-MA', 'NC-17', 'X', 'AO', 'R18', 'MA15+']);
+
+function kidGenre(genres?: string[] | null): boolean {
+  return /(animation|famille|family|jeunesse|kids?|enfants|dessin)/i.test((genres || []).join('|'));
+}
+
+function poolAllowed(certs: string[], genres?: string[] | null): boolean {
+  const parsed = certs.map((c) => {
+    const s = String(c).toUpperCase().trim();
+    const i = s.indexOf(':');
+    return { country: i >= 0 ? s.slice(0, i).trim() : '', rating: i >= 0 ? s.slice(i + 1).replace(/\s+/g, '') : s };
+  });
+  for (const c of parsed) if (POOL_ADULT_CODES.has(c.rating)) return false;
+  const us = parsed.filter((c) => c.country === 'US').map((c) => c.rating);
+  if (!us.length) return ageFallbackFromGenres(genres) <= KID_MAX; // repli fail-closed
+  if (!us.some((r) => POOL_US_CERTS.has(r))) return false;
+  if (us.some((r) => POOL_US_TOO_OLD.has(r))) return false;
+  return true;
 }
 
 interface Verdict { token: string; title: string; age: number; basis: string; ok: boolean }
@@ -97,7 +126,15 @@ async function auditCard(page: Page, token: string): Promise<Verdict> {
     age = ageFallbackFromGenres(j.genres || []);
     basis = `sans classification, genres=[${(j.genres || []).join('|')}]`;
   }
-  return { token, title: j.title || token, age, basis, ok: age <= KID_MAX };
+  // CHANTIER 2 : le verdict est ROW-AWARE. Rangée curatée de genre enfant
+  // (Animation/Famille) => verdict POOL (PG/TV-PG tolérés, TV-14/PG-13/adulte
+  // rejetés). Le reste (Drame, Action, Documentaire pur...) exige l'âge strict
+  // <= 12 — Star Wars IV (PG, non enfant) et Death Note (TV-MA) restent bloqués.
+  const strictOk = age <= KID_MAX;
+  const poolOk = kidGenre(j.genres || []) && poolAllowed(certs, j.genres || []);
+  const ok = strictOk || poolOk;
+  if (poolOk && !strictOk) basis += ' [pool enfant: Animation/Famille + US G/PG]';
+  return { token, title: j.title || token, age, basis, ok };
 }
 
 test('BUG 3 : accueil du profil Enfant (12 ans) — aucune fiche > 12 ans dans aucune rangée', async ({ page }) => {

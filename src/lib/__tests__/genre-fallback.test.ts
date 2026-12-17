@@ -38,6 +38,16 @@ describe('ageFallbackFromGenres (Phase 3.3)', () => {
     expect(ageFallbackFromGenres(['Horror'])).toBe(18);
   });
 
+  it('CHANTIER 2 : Death Note (Animation + Thriller) → 18 — le genre adulte GAGNE sur le genre enfant', () => {
+    // Fiche réelle Death Note (genres IMDb FR) : l'ancien ordre (enfance
+    // d'abord) le rendait 0 — visible à 12 ans. C'est la racine du leak
+    // « Death Note dans Les mieux notés » rapporté le 2026-12-17.
+    expect(ageFallbackFromGenres(['Animation', 'Policier', 'Drame', 'Fantastique', 'Mystère', 'Thriller'])).toBe(18);
+    expect(ageFallbackFromGenres(['Animation', 'Horror'])).toBe(18);
+    // Un dessin animé sans genre adulte reste tout public.
+    expect(ageFallbackFromGenres(['Animation', 'Comédie'])).toBe(0);
+  });
+
   it('genre neutre → 16 (visible dès 16 ans, bloqué en 12/14)', () => {
     expect(ageFallbackFromGenres(['Documentaire'])).toBe(16);
     expect(ageFallbackFromGenres(['Drame', 'Romance'])).toBe(16);

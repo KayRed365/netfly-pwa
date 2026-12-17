@@ -109,6 +109,68 @@ export function cardsAllowedForKid<T extends { certifications?: string[]; genres
   });
 }
 
+/**
+ * CHANTIER 2 — verdict POOL (miroir de kids_gate.kid_pool_verdict côté API)
+ * pour les ROWS CURATÉES Enfant : rangées kids_* et sections officielles
+ * (Disney / Pixar / Cartoons). La liste/le pool est lui-même la barrière
+ * primaire ; la directive « certificates=US:G,US:PG » (équivalents TV inclus)
+ * s'applique, le plus strict gagne :
+ *  - un code adulte UNIVOQUE (TV-MA, NC-17, X, AO, R18, MA15+) rejette —
+ *    les suffixes génériques « 18+ » (RU:18+, TR:18+) sont du BRUIT IMDb :
+ *    My Little Pony porte « RU:0+ » ET « RU:18+ », Lightyear « TR:18+ » avec
+ *    un US:PG — ils ne comptent PAS (parité serveur CHANTIER 2) ;
+ *  - un code US au-dessus du plafond (PG-13, TV-14, R...) rejette même si un
+ *    code « kid » coexiste (Black Clover : TV-14 + TV-PG) ;
+ *  - au moins un code US du pool requis (G, TV-Y, TV-G, TV-Y7, TV-Y7-FV,
+ *    PG, TV-PG) — sans US, repli genres : adulte -> rejet, enfant -> OK,
+ *    sinon fail-closed ;
+ *  - profil < 7 ans : G/TV-Y/TV-G uniquement.
+ * PAS de verdict strict max_age (les PG=13 restent le cœur des franchises :
+ * Cars, Ratatouille, Coco...) — c'est la règle du POOL, pas celle des
+ * classements généraux.
+ */
+const POOL_US_CERTS = new Set(['G', 'TV-Y', 'TV-G', 'TV-Y7', 'TV-Y7-FV', 'PG', 'TV-PG']);
+const POOL_US_TOO_OLD = new Set(['PG-13', 'TV-14', 'R', 'NC-17', 'X', 'AO', 'TV-MA', 'MA15+', '18+']);
+const POOL_US_ALL_AGES = new Set(['G', 'TV-Y', 'TV-G']);
+const POOL_ADULT_CODES = new Set(['TV-MA', 'NC-17', 'X', 'XXX', 'AO', 'R18', 'MA15+']);
+
+function parseCert(raw: string): { country: string; rating: string } | null {
+  const s = String(raw).toUpperCase().trim();
+  const i = s.indexOf(':');
+  const country = i >= 0 ? s.slice(0, i).trim() : '';
+  const rating = (i >= 0 ? s.slice(i + 1) : s).replace(/\s+/g, '');
+  if (!country || !rating) return null;
+  return { country, rating };
+}
+
+export function cardAllowedForKidPool(card: { certifications?: string[]; genres?: string[] }, maxAge: number | null): boolean {
+  const certs = (card.certifications || [])
+    .map(parseCert)
+    .filter((c): c is { country: string; rating: string } => c !== null);
+  for (const c of certs) {
+    if (POOL_ADULT_CODES.has(c.rating)) return false;
+  }
+  const us = certs.filter((c) => c.country === 'US').map((c) => c.rating);
+  if (!us.length) {
+    // Pas de classification US exploitable : repli genres fail-closed.
+    return ageFallbackFromGenres(card.genres) <= (maxAge ?? 12);
+  }
+  if (!us.some((r) => POOL_US_CERTS.has(r))) return false;
+  if (us.some((r) => POOL_US_TOO_OLD.has(r))) return false;
+  if (maxAge !== null && maxAge < 7) {
+    return us.some((r) => POOL_US_ALL_AGES.has(r));
+  }
+  return true;
+}
+
+export function cardsAllowedForKidPool<T extends { certifications?: string[]; genres?: string[] }>(
+  items: T[],
+  max: number | null,
+): T[] {
+  if (max === null) return items;
+  return items.filter((c) => cardAllowedForKidPool(c, max));
+}
+
 /** Réservé aux tests : vide la mémoire de session. */
 export function __resetKidsFilterCache() {
   ages.clear();

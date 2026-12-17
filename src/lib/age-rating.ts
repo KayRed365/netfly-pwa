@@ -34,8 +34,11 @@ export function ageOf(rating?: string | number | null): number {
 /** Marché primaire : US d'abord, puis FR, puis les autres grands marchés. */
 const MARKET_ORDER = ['US', 'FR', 'GB', 'CA', 'AU', 'BR', 'DE'];
 /** Codes réservés aux adultes dans n'importe quel système — seuls à relever
- *  globalement l'âge (BUG 3 : un chiffre étranger >= 16 ne décide plus). */
-const ADULT_CODES = new Set(['TV-MA', 'NC-17', 'X', 'XXX', 'AO', 'R18', 'MA15+', '18+']);
+ *  globalement l'âge (BUG 3 : un chiffre étranger >= 16 ne décide plus).
+ *  CHANTIER 2 (QA 2026-12-17) : « 18+ » SORT du set — suffixe générique porté
+ *  par des codes exotiques (RU:18+ sur My Little Pony qui porte AUSSI RU:0+,
+ *  TR:18+ sur Lightyear US:PG). Miroir exact du serveur kids_gate.py. */
+const ADULT_CODES = new Set(['TV-MA', 'NC-17', 'X', 'XXX', 'AO', 'R18', 'MA15+']);
 
 function parseCert(raw: string): { country: string; rating: string } | null {
   const s = String(raw).toUpperCase().trim();
@@ -119,17 +122,23 @@ const ADULT_GENRES = /(horreur|horror|épouvante|epouvante|thriller|crime|polici
  * Repli INTELLIGENT quand un titre n'a AUCUNE classification exploitable
  * (Phase 3.3 — la recherche ne devait plus renvoyer « Aucun résultat » sur
  * les profils 12/14/16 faute de classification IMDb précise) :
- *  - genre Animation / Famille / Jeunesse → 0 (visible dès 12 ans) ;
  *  - genre Horreur / Thriller / Crime / Guerre / Érotique → 18 (bloqué) ;
+ *  - genre Animation / Famille / Jeunesse → 0 (visible dès 12 ans) ;
  *  - sinon → 16 (visible dès 16 ans, bloqué en 12/14).
  * Aucune liste de genres → 18 (fail-closed conservé en dernier recours).
  * Même règle que la barrière de la passerelle (server.mjs) et que le repli du
  * filtre client (kids-filter.ts) : une seule logique, testée ici.
+ *
+ * CHANTIER 2 (QA 2026-12-17 — « Death Note dans Les mieux notés ») : l'ordre
+ * EST INVERSÉ. Death Note porte Animation + Thriller : l'ancien ordre
+ * (enfance d'abord) le rendait 0 — visible à 12 ans. Le genre adulte doit
+ * GAGNER : un anime policier sombre n'est pas un contenu Enfant parce qu'il
+ * est animé. Aucun titre à genre adulte ne repasse par le repli enfance.
  */
 export function ageFallbackFromGenres(genres?: string[] | null): number {
   const g = (genres || []).join('|');
   if (!g) return 18;
-  if (KID_GENRES.test(g)) return 0;
   if (ADULT_GENRES.test(g)) return 18;
+  if (KID_GENRES.test(g)) return 0;
   return 16;
 }

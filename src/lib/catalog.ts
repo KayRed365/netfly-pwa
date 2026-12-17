@@ -28,7 +28,7 @@
  */
 
 import { fixObjectEncoding } from './encoding';
-import { cardsAllowedForKid, filterForKids, kidMaxAge } from './kids-filter';
+import { cardsAllowedForKid, cardsAllowedForKidPool, filterForKids, kidMaxAge } from './kids-filter';
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '');
 
@@ -207,7 +207,7 @@ const TTL = {
 
 const certsOf = async (id: string) => (await getTitle(id)).certifications;
 
-async function kidSafe<R extends { items: TitleCard[]; count: number; kids?: boolean }>(r: R): Promise<R> {
+async function kidSafe<R extends { items: TitleCard[]; count: number; kids?: boolean; name?: string }>(r: R): Promise<R> {
   // Phase 3.3 (QA 2026-12) : le client ne re-filtre PAS à coups d'appels
   // fiche-par-fiche quand le serveur a déjà appliqué sa barrière (echo
   // `kids: true`) : des rafales de requêtes et, au moindre échec, une liste
@@ -218,11 +218,19 @@ async function kidSafe<R extends { items: TitleCard[]; count: number; kids?: boo
   // `/v2/charts?name=top_series&kids=1&max_age=12` répondait `kids: true` ET
   // contenait « Death Note » (fail-open genre-Animation côté API quand la
   // lecture de la fiche échoue). COUCHE OBLIGATOIRE fail-closed, sans aucun
-  // appel réseau : chaque carte est jugée sur ses données propres
-  // (certifications portées par la carte -> marché primaire ; sinon repli
-  // genres). `cardsAllowedForKid` (kids-filter.ts) détaille la politique.
+  // appel réseau : chaque carte est jugée sur ses données propres.
+  //
+  // CHANTIER 2 (QA 2026-12-17) : le verdict dépend de la RANGÉE. Les rangées
+  // CURATÉES kids_* (pool certifié + sections officielles Disney/Pixar/
+  // Cartoons) suivent la directive du pool (« US:G/US:PG » + TV, PG-13/TV-14
+  // rejetés, `cardsAllowedForKidPool`) : les PG sont le cœur des franchises
+  // et la mission exige >= 15 titres par section. Les rangées GÉNÉRALES
+  // (trending, top_movies/top_series, search) gardent le verdict strict
+  // `cardsAllowedForKid` (marché primaire US→FR <= max_age).
   if (r.kids === true) {
-    const strict = cardsAllowedForKid(r.items || [], kidMaxAge());
+    const max = kidMaxAge();
+    const filter = r.name && r.name.startsWith('kids_') ? cardsAllowedForKidPool : cardsAllowedForKid;
+    const strict = filter(r.items || [], max);
     return strict.length === (r.items || []).length
       ? r
       : { ...r, items: strict, count: strict.length };
@@ -259,17 +267,17 @@ export async function getKidsRow(name: KidsChartName, limit = 24) {
     `/v2/charts?name=${name}&limit=${limit}`,
     TTL.charts
   );
-  // CHANTIER 3/5 (QA 2026-12-17) — couche client OBLIGATOIRE sur les rangées
-  // Jeunesse : le pool API admet volontairement les US:PG/TV-PG (directive
-  // « certificates=US:G,US:PG », antérieure au Chantier 5) alors que la loi
-  // app = PG/TV-PG → 13. Preuve : l'audit home 12 ans échouait dès que le
-  // pool remontait Toy Story 5, Encanto, Kung Fu Panda, Batman TAS… (US:PG
-  // → 13 > 12). Filtre 100 % statique (certifications portées par la carte
-  // → marché primaire US→FR ; sinon repli genres) : aucun appel réseau, le
-  // verdict ne dépend plus d'une fiche qui répondrait lentement.
+  // CHANTIER 3/5 + CHANTIER 2 (QA 2026-12-17) — couche client OBLIGATOIRE
+  // sur les rangées Jeunesse. Verdict POOL (`cardsAllowedForKidPool`) :
+  // les rangées curatées suivent la directive « US:G/US:PG + équivalents TV »
+  // — PG-13/TV-14/R et codes adultes rejetés — sans exclure les PG (13) qui
+  // sont le cœur des franchises Disney/Pixar/Cartoons (Cars, Ratatouille,
+  // Coco, Bob l'éponge...). Filtre 100 % statique (certifications portées
+  // par la carte) : aucun appel réseau, le verdict ne dépend plus d'une
+  // fiche qui répondrait lentement.
   const max = kidMaxAge();
   if (max === null) return r;
-  const strict = cardsAllowedForKid(r.items || [], max);
+  const strict = cardsAllowedForKidPool(r.items || [], max);
   return strict.length === (r.items || []).length
     ? r
     : { ...r, items: strict, count: strict.length };

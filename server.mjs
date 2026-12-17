@@ -205,7 +205,10 @@ const CERT_LABELS = {
   '12A': 12, '15A': 15, '16+': 16, '18+': 18,
 };
 const CERT_MARKET_ORDER = ['US', 'FR', 'GB', 'CA', 'AU', 'BR', 'DE'];
-const CERT_ADULT_CODES = new Set(['TV-MA', 'NC-17', 'X', 'XXX', 'AO', 'R18', 'MA15+', '18+']);
+// CHANTIER 2 : « 18+ » sort des codes adultes — suffixe générique porté par
+// des codes exotiques (RU:18+ sur My Little Pony qui porte AUSSI RU:0+,
+// TR:18+ sur Lightyear US:PG). Miroir kids_gate.py / age-rating.ts.
+const CERT_ADULT_CODES = new Set(['TV-MA', 'NC-17', 'X', 'XXX', 'AO', 'R18', 'MA15+']);
 const certAgeCache = new Map(); // id -> { t, age|null }
 
 function certRatingAge(rating) {
@@ -287,6 +290,17 @@ async function handleKidsGate(req, res, upstreamPath, qs, originalUrl) {
   const withKids = new URLSearchParams(base);
   withKids.set('kids', '1');
   withKids.set('max_age', String(maxAge));
+  // CHANTIER 2 (QA 2026-12-17) : « Les mieux notés » d'un profil restreint
+  // (top_movies / top_series) ne passe PAS par l'union : la réponse de l'API
+  // (kid_top_chart <= 12 : pool Enfant certifié trié par note, documentaires
+  // exclus ; 13-16 : classement général à barrière stricte) fait foi. L'union
+  // y réadmettait les documentaires TV-G (Planet Earth II, Blue Planet II)
+  // via le repli genre « Famille » — exactement le leak mission.
+  const chartName = (params.get('name') || '').toLowerCase();
+  const topRatedRow = upstreamPath.includes('/v2/charts') && (chartName === 'top_movies' || chartName === 'top_series');
+  if (topRatedRow) {
+    return proxyApi(req, res, originalUrl);
+  }
   const cacheKey = `${upstreamPath}|${maxAge}|${base.toString()}`;
   const hit = gateCache.get(cacheKey);
   if (hit && Date.now() - hit.t < 120e3) {
