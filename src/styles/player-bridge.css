@@ -149,3 +149,22 @@
 .pb-window.pb-pip .pb-winbar .glass-round{width:32px;height:32px}
 .pb-window.pb-pip .pb-srcbtn{height:32px;padding:0 10px;font-size:12px}
 @media (max-width:520px){.pb-window.pb-pip{width:min(320px,calc(100vw - 24px))}}
+
+/* PHASE 2.2 (QA 2026-12) — badge « Qualité réelle » PERMANENT : incrustation
+   lisible sur la scène en mode cinéma (le badge du pied reste en mode fenêtre). */
+.pb-cinema .pb-qbadge {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  z-index: 6;
+  margin: 0;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fff;
+  background: rgba(10, 10, 12, .72);
+  border: 1px solid rgba(255, 255, 255, .18);
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+}
