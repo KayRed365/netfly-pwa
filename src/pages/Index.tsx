@@ -156,22 +156,24 @@ export default function Index() {
 
       const first = forYou([...topMovies, ...topSeries]);
       if (!cancelled) setPersonal(first);
-      if (first.genres.length) {
-        Promise.allSettled([
-          getChart('popular_movies', 60),
-          getChart('popular_series', 60),
-          getChart('top_movies', 60),
-          getChart('top_series', 60),
-        ]).then((charts) => {
-          if (cancelled) return;
-          const all = charts.map((c) => (c.status === 'fulfilled' ? c.value.items : []));
-          const extra = all.flat();
-          // Phase 4.1 : vrais classements Top (top_movies/top_series) pour
-          // « Les mieux notés », au lieu de recopier les rangées du moment.
-          setTopCharts([...all[2], ...all[3]]);
-          setPersonal(forYou([...topMovies, ...topSeries, ...extra]));
-        });
-      }
+      // CHANTIER 2 (CI 2026-12-17) : les classements Top se chargent
+      // INCONDITIONNELLEMENT — l'ancien garde `first.genres.length`
+      // (personnalisation à goûter non vide) laissait « Les mieux notés »
+      // vide sur un profil neuf sans historique de goûts.
+      Promise.allSettled([
+        getChart('popular_movies', 60),
+        getChart('popular_series', 60),
+        getChart('top_movies', 60),
+        getChart('top_series', 60),
+      ]).then((charts) => {
+        if (cancelled) return;
+        const all = charts.map((c) => (c.status === 'fulfilled' ? c.value.items : []));
+        const extra = all.flat();
+        // Phase 4.1 : vrais classements Top (top_movies/top_series) pour
+        // « Les mieux notés », au lieu de recopier les rangées du moment.
+        setTopCharts([...all[2], ...all[3]]);
+        setPersonal(forYou([...topMovies, ...topSeries, ...extra]));
+      });
 
       const pool = [...topMovies.slice(0, 5), ...topSeries.slice(0, 3)];
       const pick = pool[Math.floor(Math.random() * pool.length)];

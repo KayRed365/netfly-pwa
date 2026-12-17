@@ -32,7 +32,7 @@ const CERT_LABELS: Record<string, number> = {
   TOUSPUBLICS: 0, TOUTPUBLICS: 0,
   PG: 13, M: 12, MA: 15, 'M/12': 12,
   'PG-13': 13, 'TV-Y': 0, 'TV-G': 0, 'TV-Y7': 7, 'TV-Y7-FV': 7, 'TV-PG': 13, 'TV-14': 14,
-  R: 17, 'TV-MA': 18, 'NC-17': 18, X: 18, XXX: 18,
+  R: 17, 'TV-MA': 18, 'NC-17': 18, // X/XXX ignorés (parité kids_gate.py)
   '12A': 12, '15A': 15, '16+': 16, '18+': 18,
 };
 const MARKET_ORDER = ['US', 'FR', 'GB', 'CA', 'AU', 'BR', 'DE'];
@@ -210,7 +210,8 @@ test('CHANTIER 2 : à 16 ans Star Wars revient, Death Note reste bloqué', async
   let teen;
   try {
     account = await createRealAccount();
-    teen = await createRealProfile(account, { name: 'Ado QA 16', isKid: true, maxAge: TEEN_MAX });
+    // Profil 16 ans : is_kid=false (la RPC borne les profils is_kid à 12).
+    teen = await createRealProfile(account, { name: 'Ado QA 16', isKid: false, maxAge: TEEN_MAX });
   } catch (e) {
     test.skip(true, `création du compte/profil ado réel impossible : ${String(e)}`);
     return;

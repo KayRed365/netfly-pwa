@@ -15,7 +15,10 @@ const CERT_LABELS: Record<string, number> = {
   'TOUSPUBLICS': 0, 'TOUTPUBLICS': 0,
   PG: 13, M: 12, MA: 15, 'M/12': 12,
   'PG-13': 13, 'TV-Y': 0, 'TV-G': 0, 'TV-Y7': 7, 'TV-Y7-FV': 7, 'TV-PG': 13, 'TV-14': 14,
-  R: 17, 'TV-MA': 18, 'NC-17': 18, X: 18, XXX: 18,
+  R: 17, 'TV-MA': 18, 'NC-17': 18,
+  // CHANTIER 2 : X / XXX SORTENT du tableau — parité kids_gate.py qui
+  // n'a pas de code X (GB:X = classification de 1970-82, sans chiffres
+  // elle est ignorée ; le pays d'une classification moderne décide).
   '12A': 12, '15A': 15, '16+': 16, '18+': 18,
 };
 

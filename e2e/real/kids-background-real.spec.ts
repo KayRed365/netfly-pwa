@@ -122,7 +122,11 @@ test('CHANTIER 3 : aucun fond cartoon sur un profil ado 16 ans ni sur un profil 
   let teen, adult;
   try {
     account = await createRealAccount();
-    teen = await createRealProfile(account, { name: 'Ado Fond 16', isKid: true, maxAge: 16 });
+    // CHANTIER 3 : un profil « 16 ans » est is_kid=false, max_age=16 — la RPC
+    // profile_upsert borne les profils is_kid à max_age <= 12 (vérifié en prod
+    // le 2026-12-17). L'ado n'est donc PAS un profil Enfant : pas d'ambiance
+    // pastel, pas de fond cartoon.
+    teen = await createRealProfile(account, { name: 'Ado Fond 16', isKid: false, maxAge: 16 });
     adult = await createRealProfile(account, { name: 'Adulte Fond', isKid: false, maxAge: 18 });
   } catch (e) {
     test.skip(true, `création des profils réels impossible : ${String(e)}`);
