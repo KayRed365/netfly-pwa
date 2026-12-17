@@ -188,8 +188,29 @@ export async function hydrateContinueWatching(): Promise<boolean> {
     const m = await import('@/lib/profile-history');
     const remote = await m.fetchContinueWatching();
     if (!remote || remote.length === 0) return false;
+    // QA 2026-12-17 (run 49991058361) — FUSION, plus REMPLACEMENT. La
+    // répercution Supabase est best-effort : si l'écriture miroir a échoué ou
+    // traîné (charge CI, réseau), le nuage ne contient PAS la progression
+    // tout juste enregistrée. Remplacer le cache local par le nuage détruisait
+    // cette entrée fraîche : « Reprendre <titre> » disparaissait au
+    // rechargement. Fusion par url — l'entrée la plus récemment vue gagne.
+    type CW = { url?: string; lastWatched?: number };
+    const local = readScopedJson<CW[]>(SCOPED.continueWatching, []);
+    const byUrl = new Map<string, CW>();
+    for (const it of [...local, ...remote] as Array<Record<string, unknown>>) {
+      const url = String(it.url || '');
+      if (!url) continue;
+      const prev = byUrl.get(url);
+      const fresh = Number(it.lastWatched || 0);
+      if (!prev || fresh >= Number(prev.lastWatched || 0)) {
+        byUrl.set(url, { ...(prev || {}), ...it } as CW);
+      }
+    }
+    const merged = [...byUrl.values()]
+      .sort((a, b) => Number(b.lastWatched || 0) - Number(a.lastWatched || 0))
+      .slice(0, 20);
     try {
-      localStorage.setItem(scopedKey(SCOPED.continueWatching), JSON.stringify(remote));
+      localStorage.setItem(scopedKey(SCOPED.continueWatching), JSON.stringify(merged));
     } catch {
       return false;
     }
