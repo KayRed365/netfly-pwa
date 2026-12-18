@@ -75,6 +75,10 @@ export interface TitleDetails extends TitleCard {
   end_year?: number;
   release_date?: string;
   certifications?: string[];
+  /** Âge recommandé Common Sense Media (mission P1 : source indépendante,
+   *  porté par le serveur quand le profil est restreint ; absent si fiche
+   *  CSM inconnue ou amont indisponible — ne bloque jamais). */
+  csm_age?: number;
   backdrops?: string[];
   trailer?: Trailer | null;
   cast?: Person[];
@@ -206,6 +210,11 @@ const TTL = {
 };
 
 const certsOf = async (id: string) => (await getTitle(id)).certifications;
+
+/** Certifications d'un titre pour le filtrage Enfant des listes (mission P1 :
+ *  la rangée « Vous aimerez aussi » est jugée sur la règle Enfant réelle,
+ *  plus aucun clic fantôme vers une fiche masquée). */
+export const certificationsOf = certsOf;
 
 async function kidSafe<R extends { items: TitleCard[]; count: number; kids?: boolean; name?: string }>(r: R): Promise<R> {
   // Phase 3.3 (QA 2026-12) : le client ne re-filtre PAS à coups d'appels

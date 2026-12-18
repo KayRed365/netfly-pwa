@@ -145,3 +145,86 @@ export function ageFallbackFromGenres(genres?: string[] | null): number {
   if (KID_GENRES.test(g)) return 0;
   return 16;
 }
+
+/* ── Mission P1 (QA 2026-12-18) : verdict Enfant des fiches et des listes ── */
+
+/**
+ * Un titre est autorisé pour un profil ≤ 12 ans si UNE SEULE de ces conditions
+ * suffit (recadrage mission — avant, la garde client masquait Toy Story 5,
+ * Phineas and Ferb, Hexed… des dessins animés légitimes, pendant que l'accueil
+ * Enfant les affichait via la règle POOL : deux règles divergentes) :
+ *   (a) CSM connu et ≤ max_age — source indépendante ;
+ *   (b) genre Animation/Family ET codes du marché primaire tous ≤ PG
+ *       (aucun code au-dessus du plafond : PG-13, TV-14, R…) ;
+ *   (c) titre marqué kids par CSM — couvert par (a).
+ * Toujours bloquant : un code adulte UNIVOQUE (TV-MA, NC-17…) ; CSM > max_age.
+ * Miroir exact du serveur (modules/kids_gate.py kid_title_age) — les deux
+ * couches doivent décider pareil, sinon l'accueil montre ce que la fiche
+ * masque (le bug exact rapporté par l'utilisateur).
+ *
+ * Cas corrigés (preuve prod 2026-12-18) :
+ *   Toy Story 5 US:PG + Animation : 13 → 7 (visible à 12 ans) ;
+ *   Phineas and Ferb TV-G+TV-Y7+TV-PG : 13 → 7 (la note de base TV-Y7/TV-G
+ *     gagne ; le TV-PG d'un spécial ne relève PAS la série entière) ;
+ *   The Looney Tunes Show TV-PG+TV-Y7 : 13 → 7 ;
+ *   Pride and Prejudice US:PG (non animé) : reste 13 (CHANTIER 5 conservé) ;
+ *   Death Note TV-14, Black Clover TV-14+TV-PG : restent bloqués (≤ plafond).
+ */
+const KID_BASE_US: Record<string, number> = { G: 0, 'TV-Y': 0, 'TV-G': 0, 'TV-Y7': 7, 'TV-Y7-FV': 7 };
+const KID_PG_US = new Set(['PG', 'TV-PG']);
+const KID_TOO_OLD_US = new Set(['PG-13', 'TV-14', 'R', 'NC-17', 'X', 'AO', 'TV-MA', 'MA15+', '18+']);
+
+function kidAdultProof(certs?: string[] | null): number {
+  let top = 0;
+  for (const c of certs || []) {
+    const rating = String(c).split(':').pop()?.toUpperCase().trim() || '';
+    if (ADULT_CODES.has(rating)) {
+      const a = ageOf(rating);
+      if (a > top) top = a;
+    }
+  }
+  return top;
+}
+
+function kidGenre(genres?: string[] | null): boolean {
+  return KID_GENRES.test((genres || []).join('|'));
+}
+
+export function kidTitleAge(certs?: string[] | null, genres?: string[] | null, csmAge?: number | null): number {
+  const list = (certs || []).map(String);
+
+  // 1. Code adulte univoque : aucune clémence.
+  if (kidAdultProof(list) > 0) return 18;
+
+  // 2. CSM connu : il décide seul (règle a — le plus strict gagne dans les
+  //    deux sens : CSM 16 bloque Death Note à 12, CSM 10 sauve un PG sévère).
+  if (typeof csmAge === 'number' && Number.isFinite(csmAge) && csmAge >= 0) return csmAge;
+
+  // 3. Marché primaire US.
+  const us = new Set<string>();
+  for (const c of list) {
+    const s = c.toUpperCase().trim();
+    const i = s.indexOf(':');
+    if (i >= 0 && s.slice(0, i).trim() === 'US' && s.slice(i + 1).trim()) us.add(s.slice(i + 1).trim());
+  }
+  if (us.size) {
+    if ([...us].some((r) => KID_TOO_OLD_US.has(r))) return 18;
+    // Garde numérique US : un chiffre >= 14 (TV-14, 16+, 13+… non) relève.
+    // Les codes sans chiffre (« Not Rated »…) sont IGNORÉS, jamais 18.
+    for (const r of us) {
+      const digits = r.replace(/[^0-9]/g, '');
+      if (digits && parseInt(digits, 10) >= 14) return 18;
+    }
+    const base = Object.entries(KID_BASE_US).filter(([code]) => us.has(code)).map(([, a]) => a);
+    if (base.length) return Math.max(...base); // note de base : PG/TV-PG d'un spécial ne relève pas
+    if ([...us].some((r) => KID_PG_US.has(r))) return kidGenre(genres) ? 7 : 13; // règle b / CHANTIER 5
+    // codes US inconnus (« Not Rated »…) : replis ci-dessous.
+  }
+
+  // 4/5. Marché non-US (FR/GB numériques) puis repli genres.
+  if (list.length) {
+    const strict = ageFromCertifications(list);
+    if (strict !== 18) return strict;
+  }
+  return ageFallbackFromGenres(genres);
+}

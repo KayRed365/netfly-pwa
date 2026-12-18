@@ -67,9 +67,19 @@ describe('CHANTIER 3 — cardsAllowedForKid (profil 12 ans)', () => {
     expect(out).not.toContain('got');
   });
 
-  it('bloque US:PG à 12 ans (CHANTIER 5 : PG = 13) mais le laisse à 13', () => {
-    expect(cardsAllowedForKid(CARDS_12, 12).map((c) => c.id)).not.toContain('pussinboots');
+  it('MISSION P1 : US:PG + Animation est AUTORISE à 12 ans (Toy Story 5, Puss in Boots…)', () => {
+    // Recadrage mission 2026-12-18 : la règle (b) — genre Animation/Family +
+    // codes du marché primaire <= PG — suffit. Avant, Toy Story 5 affichait
+    // « Contenu masqué » à un profil 12 ans. A 13 ans il reste visible.
+    expect(cardsAllowedForKid(CARDS_12, 12).map((c) => c.id)).toContain('pussinboots');
     expect(cardsAllowedForKid(CARDS_12, 13).map((c) => c.id)).toContain('pussinboots');
+  });
+
+  it('MISSION P1 : US:PG SANS genre enfant reste bloqué à 12 (CHANTIER 5 conservé)', () => {
+    // Pride and Prejudice : US:PG mais Drame/Romance — pas de clémence.
+    const strict = [...CARDS_12, { id: 'pride', certifications: ['US:PG'], genres: ['Drama', 'Romance'] }];
+    expect(cardsAllowedForKid(strict, 12).map((c) => c.id)).not.toContain('pride');
+    expect(cardsAllowedForKid(strict, 13).map((c) => c.id)).toContain('pride');
   });
 
   it('repli genre : un dessin animé réel sans classification reste visible (fail-open Phase 3.3)', () => {

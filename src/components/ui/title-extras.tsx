@@ -1,10 +1,12 @@
-import { useState, type CSSProperties, type MouseEvent } from 'react';
+import { useState, useEffect, type CSSProperties, type MouseEvent } from 'react';
 import {
   Award, Quote, Sparkles, Clapperboard, ChevronDown,
   Tv, CalendarClock, Trophy, BarChart3, Radio,
 } from 'lucide-react';
 import TitleCard from '@/components/ui/title-card';
 import type { LightboxSource } from '@/components/ui/lightbox';
+import { certificationsOf, type TitleCard } from '@/lib/catalog';
+import { filterForKids } from '@/lib/kids-filter';
 import { normalizeSimilar, type TitleExtra, type SeriesInfo } from '@/lib/catalog-extra';
 
 const GOLD_TEXT: CSSProperties = {
@@ -212,18 +214,7 @@ export function TitleExtrasSections({ extra, onOpenImage }: { extra: TitleExtra 
         </section>
       )}
 
-      {similar.length > 0 && (
-        <section className="section">
-          <div className="row-head">
-            <h2 className="row-title">Vous aimerez aussi</h2>
-          </div>
-          <div className="row py-3">
-            {similar.map((item) => (
-              <TitleCard key={item.id} item={item} />
-            ))}
-          </div>
-        </section>
-      )}
+      <SimilarRow similar={similar} />
 
       {extra.keywords && extra.keywords.length > 0 && (
         <section className="section">
@@ -235,6 +226,42 @@ export function TitleExtrasSections({ extra, onOpenImage }: { extra: TitleExtra 
         </section>
       )}
     </>
+  );
+}
+
+/**
+ * Rangée « Vous aimerez aussi ». Mission P1 (QA 2026-12-18) : sur un profil
+ * restreint, la rangée est jugée par la MEME règle que la fiche (kidTitleAge,
+ * verdict lu sur les certifications réelles — cache 1 h) : avant, des cartes
+ * comme Toy Story 5 ou Phineas and Ferb s'affichaient puis affichaient
+ * « Contenu masqué » au clic (clics fantômes). Profil non restreint : les
+ * similaires passent inchangés (filterForKids ne filtre qu'un profil restreint).
+ */
+function SimilarRow({ similar }: { similar: TitleCard[] }) {
+  const [shown, setShown] = useState<TitleCard[] | null>(null);
+  const key = similar.map((s) => s.id).join('|');
+  useEffect(() => {
+    let cancelled = false;
+    setShown(null);
+    filterForKids(similar, certificationsOf)
+      .then((v) => !cancelled && setShown(v))
+      .catch(() => !cancelled && setShown(similar)); // verdict indisponible : comportement historique
+    return () => {
+      cancelled = true;
+    };
+  }, [key]);
+  if (shown === null || shown.length === 0) return null;
+  return (
+    <section className="section">
+      <div className="row-head">
+        <h2 className="row-title">Vous aimerez aussi</h2>
+      </div>
+      <div className="row py-3">
+        {shown.map((item) => (
+          <TitleCard key={item.id} item={item} />
+        ))}
+      </div>
+    </section>
   );
 }
 

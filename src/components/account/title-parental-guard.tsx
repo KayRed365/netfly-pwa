@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { Baby, Lock, LockOpen, ShieldAlert, Loader2 } from 'lucide-react';
 import { useParams } from 'react-router-dom';
 import { getTitle, type TitleDetails } from '@/lib/catalog';
-import { allowedFor, ageFromCertifications, setTitleLock, profileError } from '@/lib/profiles';
-import { ageFallbackFromGenres } from '@/lib/age-rating';
+import { allowedFor, setTitleLock, profileError } from '@/lib/profiles';
+import { ageFallbackFromGenres, ageFromCertifications, kidTitleAge } from '@/lib/age-rating';
 import { isAgeRestricted } from '@/lib/kids-filter';
 import { useProfile, refreshLocks } from '@/hooks/use-profile';
 import PinPad from './pin-pad';
@@ -37,12 +37,23 @@ export default function TitleParentalGuard() {
     setErr('');
   }, [token, active?.id]);
 
-  // Le catalogue expose `certifications: ["AR:13","AU:M","AT:12"]`. On en deduit
-  // l'age. Repli sur d'anciens champs eventuels pour ne rien casser.
+  // Classification et verdict Enfant. Mission P1 (QA 2026-12-18) : la garde
+  // client applique la MEME règle que le serveur — verdict ENFANT (kidTitleAge,
+  // miroir kids_gate.py) pour un profil <= 12 ans : Toy Story 5 (US:PG +
+  // Animation) ou Phineas and Ferb (TV-G/TV-Y7/TV-PG) ne sont plus « Contenu
+  // masqué » ; Death Note (TV-14) et Pride and Prejudice (PG non animé) le
+  // restent. Profil 13-16 : barrière stricte du marché primaire (CHANTIER 5).
   const rating = useMemo(() => {
     const x = title as unknown as Record<string, unknown> | null;
-    const certs = x?.certifications;
-    if (Array.isArray(certs) && certs.length) return ageFromCertifications(certs as string[]);
+    const certs = x?.certifications as string[] | undefined;
+    const genres = x?.genres as string[] | undefined;
+    const csm = typeof x?.csm_age === 'number' ? (x.csm_age as number) : null;
+    const hasCerts = Array.isArray(certs) && certs.length > 0;
+    if (hasCerts || csm !== null) {
+      return (active?.max_age ?? 18) <= 12
+        ? kidTitleAge(certs, genres, csm)
+        : ageFromCertifications(certs);
+    }
     const legacy = (x?.age_rating ?? x?.certification ?? x?.rated ?? x?.content_rating) as
       | string
       | number
@@ -53,9 +64,8 @@ export default function TitleParentalGuard() {
     // (Animation/Famille → 0 ; Horreur/Thriller/Crime/Guerre → 18 ; sinon 16)
     // au lieu du fail-closed aveugle : un dessin animé sans classification
     // IMDb ne doit pas être masqué à un profil 12 ans.
-    const genres = x?.genres as string[] | undefined;
     return Array.isArray(genres) && genres.length ? ageFallbackFromGenres(genres) : undefined;
-  }, [title]);
+  }, [title, active?.max_age]);
 
   const ageBlocked = Boolean(active && title && !allowedFor(active, rating));
   const locked = isLocked(token) && !unlocked;

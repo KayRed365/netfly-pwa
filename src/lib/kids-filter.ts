@@ -8,9 +8,16 @@
  * Mode strict : l'âge retenu est le plus élevé des pays (voir age-rating.ts).
  */
 import { readActive } from '@/lib/profiles';
-import { ageFromCertifications, ageFallbackFromGenres } from '@/lib/age-rating';
+import { ageFallbackFromGenres, ageFromCertifications, kidTitleAge } from '@/lib/age-rating';
 
 const ages = new Map<string, number>();
+
+/** Clé de cache : le verdict dépend de la BRANCHE du profil (verdict enfant
+ *  <= 12 ans vs barrière stricte 13-16) — un changement de profil dans la même
+ *  session ne doit pas réutiliser le verdict de l'autre branche. */
+function ageKey(id: string, max: number | null): string {
+  return `${id}|${max !== null && max <= 12 ? 'k' : 's'}`;
+}
 
 /**
  * QA 2026-12 : la limite d'âge s'applique à TOUS les profils restreints
@@ -42,7 +49,15 @@ async function pool<T, R>(items: T[], n: number, fn: (x: T) => Promise<R>): Prom
   return out;
 }
 
-/** Cœur pur du filtre, testable sans profil ni réseau. */
+/** Cœur pur du filtre, testable sans profil ni réseau.
+ *
+ * Mission P1 (QA 2026-12-18) : pour un profil <= 12 ans le verdict d'une carte
+ * est le VERDICT ENFANT (kidTitleAge — miroir serveur) : Toy Story 5
+ * (US:PG + Animation) apparaît dans les listes ET s'ouvre sur la fiche (parité
+ * liste/fiche — avant, l'accueil la montrait et la fiche la masquait). Les
+ * profils 13-16 gardent la barrière stricte du marché primaire (CHANTIER 5 :
+ * PG = 13), exactement comme le serveur (kids_gate.title_allowed).
+ */
 export async function filterByMaxAge<T extends { id: string; genres?: string[] }>(
   items: T[],
   max: number | null,
@@ -50,23 +65,23 @@ export async function filterByMaxAge<T extends { id: string; genres?: string[] }
 ): Promise<T[]> {
   if (max === null || !items.length) return items;
   const verdict = await pool(items, 6, async (it) => {
-    if (!ages.has(it.id)) {
+    const key = ageKey(it.id, max);
+    if (!ages.has(key)) {
       let age = 18;
       try {
         const certs = await loadCerts(it.id);
-        // Classification PRÉSENTE : elle décide (même si elle dit 18).
-        // Phase 3.3 : sans classification exploitable, repli INTELLIGENT sur
-        // les genres (Animation/Famille → 0 ; Horreur/Thriller/Crime/Guerre →
-        // 18 ; sinon 16) — un dessin animé sans classification IMDb ne doit
-        // plus disparaître de la recherche d'un profil 12 ans.
-        if (certs && certs.length) age = ageFromCertifications(certs);
+        if (certs && certs.length) {
+          age = max <= 12
+            ? kidTitleAge(certs, (it as { genres?: string[] }).genres)
+            : ageFromCertifications(certs);
+        }
         else age = ageFallbackFromGenres((it as { genres?: string[] }).genres);
       } catch {
         age = ageFallbackFromGenres((it as { genres?: string[] }).genres);
       }
-      ages.set(it.id, age);
+      ages.set(key, age);
     }
-    return (ages.get(it.id) ?? 18) <= max;
+    return (ages.get(key) ?? 18) <= max;
   });
   return items.filter((_, k) => verdict[k]);
 }
@@ -103,7 +118,12 @@ export function cardsAllowedForKid<T extends { certifications?: string[]; genres
   if (max === null) return items;
   return items.filter((c) => {
     if (c.certifications && c.certifications.length) {
-      return ageFromCertifications(c.certifications) <= max;
+      // Mission P1 : verdict enfant (clémence PG + Animation/Family) pour les
+      // profils <= 12 ; barrière stricte du marché primaire au-dessus.
+      const age = max <= 12
+        ? kidTitleAge(c.certifications, c.genres)
+        : ageFromCertifications(c.certifications);
+      return age <= max;
     }
     return ageFallbackFromGenres(c.genres) <= max;
   });

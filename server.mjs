@@ -246,21 +246,64 @@ function primaryCertAge(certs) {
 }
 
 /** Âge du marché primaire d'un titre (cache 1 h). null = inconnu/échec. */
-async function certAgeOf(id) {
+async function certInfoOf(id) {
   const key = String(id || '');
   if (!key) return null;
   const hit = certAgeCache.get(key);
-  if (hit && Date.now() - hit.t < 3600e3) return hit.age;
-  let age = null;
+  if (hit && Date.now() - hit.t < 3600e3) return hit.info;
+  let info = null;
   try {
     const j = await fetchUpstreamJson(`/v2/title/${encodeURIComponent(key)}`, '');
-    age = primaryCertAge(j && j.certifications);
+    info = { certs: Array.isArray(j && j.certifications) ? j.certifications : [], genres: Array.isArray(j && j.genres) ? j.genres : [] };
   } catch {
-    age = null; // fiche injoignable : la décision genre reste appliquée
+    info = null; // fiche injoignable : la décision genre reste appliquée
   }
-  certAgeCache.set(key, { t: Date.now(), age });
+  certAgeCache.set(key, { t: Date.now(), info });
   if (certAgeCache.size > 4000) certAgeCache.delete(certAgeCache.keys().next().value);
-  return age;
+  return info;
+}
+
+// === MISSION P1 (QA 2026-12-18) : verdict ENFANT, miroir exact de
+// kid_title_age (API modules/kids_gate.py) et kidTitleAge (PWA age-rating.ts).
+// Avant, la re-vérification des candidats du repli genres rejetait ici des
+// dessins animés légitimes : Toy Story 5 (US:PG + Animation, PG=13), Phineas
+// and Ferb (TV-G/TV-Y7/TV-PG mélangés) — visibles côté API (règle POOL) mais
+// retirés de la recherche par l'union BFF. Règle : autorisé si UNE SEULE de
+// ces conditions suffit : (a) genre Animation/Family ET codes du marché
+// primaire tous <= PG (aucun code au-dessus du plafond) ; code adulte univoque
+// et code numérique US >= 14 (TV-14, Black Clover) restent bloqués.
+const KID_BASE_US = { G: 0, 'TV-Y': 0, 'TV-G': 0, 'TV-Y7': 7, 'TV-Y7-FV': 7 };
+const KID_PG_US = new Set(['PG', 'TV-PG']);
+const KID_TOO_OLD_US = new Set(['PG-13', 'TV-14', 'R', 'NC-17', 'X', 'AO', 'TV-MA', 'MA15+', '18+']);
+
+function kidCertAge(certs, kidGenre) {
+  const list = Array.isArray(certs) ? certs.map(String) : [];
+  // 1. code adulte univoque : aucune clémence.
+  for (const raw of list) {
+    const rating = (String(raw).split(':').pop() || '').toUpperCase().trim();
+    if (CERT_ADULT_CODES.has(rating)) return 18;
+  }
+  const us = new Set();
+  for (const raw of list) {
+    const s = String(raw).toUpperCase().trim();
+    const i = s.indexOf(':');
+    if (i >= 0 && s.slice(0, i).trim() === 'US' && s.slice(i + 1).trim()) us.add(s.slice(i + 1).trim());
+  }
+  if (us.size) {
+    for (const r of us) {
+      if (KID_TOO_OLD_US.has(r)) return 18;
+      const digits = r.replace(/[^0-9]/g, '');
+      if (digits && parseInt(digits, 10) >= 14) return 18;
+    }
+    const base = Object.entries(KID_BASE_US).filter(([code]) => us.has(code)).map(([, a]) => a);
+    if (base.length) return Math.max(...base);
+    if ([...us].some((r) => KID_PG_US.has(r))) return kidGenre ? 7 : 13;
+  }
+  if (list.length) {
+    const strict = primaryCertAge(list);
+    if (strict !== null && strict !== 18) return strict;
+  }
+  return null; // inconnu : la décision du repli genres reste appliquée
 }
 
 async function fetchUpstreamJson(upstreamPath, qs) {
@@ -330,7 +373,10 @@ async function handleKidsGate(req, res, upstreamPath, qs, originalUrl) {
     const runCheck = async () => {
       while (ci < candidates.length) {
         const it = candidates[ci++];
-        const age = await certAgeOf(it && it.id);
+        const info = await certInfoOf(it && it.id);
+        if (!info) continue; // fiche injoignable : la décision genre reste appliquée
+        const kid = KID_GENRES_RE.test((info.genres || []).join('|'));
+        const age = maxAge <= 12 ? kidCertAge(info.certs, kid) : primaryCertAge(info.certs);
         if (age !== null && age > maxAge) blocked.add(String(it && it.id));
       }
     };
