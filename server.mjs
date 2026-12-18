@@ -429,7 +429,7 @@ const RESOLVER_JVM_KEY = process.env.RESOLVER_JVM_KEY || '';
 // stable est le CHEMIN /e/<id> (8-24 alphanumériques), qui rejoint la
 // signatureCandidates du résolveur JVM. Un domaine inconnu sur /e/<id> est
 // donc éligible à la résolution (le résolveur tranchera, repli iframe sinon).
-const HOSTER_RE = /(uqload|voe\.|voe-|voembed|dood|dsvplay|d0o0d|ds2play|vidzy|vidmoly|filemoon|moonplayer|kerapoxy|ansembed|vidara|smoothpre|trakx|fembed|sibnet|sendvid|streamtape|mixdrop|upstream\.to|multiup|frembed|moviez|streamwish|vidoza|supervideo|multimovies|bigwarp|okru|mail\.ru|\/e\/[a-z0-9]{8,24}(?:\/?$|[\/?#]))/i;
+const HOSTER_RE = /(uqload|voe\.|voe-|voembed|dood|dsvplay|d0o0d|ds2play|vidzy|vidmoly|filemoon|moonplayer|kerapoxy|ansembed|vidara|smoothpre|trakx|fembed|sibnet|sendvid|streamtape|mixdrop|upstream\.to|multiup|frembed|moviez|streamwish|vidoza|supervideo|multimovies|bigwarp|okru|mail\.ru|kokoflix|tokyo_go\.php|\/e\/[a-z0-9]{8,24}(?:\/?$|[\/?#]))/i;
 // Familles VidMoly (voembed.net, staticmoly…) + Ansembed + netu.frembed.bond :
 // la page embed embarque le flux HLS/MP4 en clair dans le setup jwplayer — le
 // repli SCRAPE (ci-dessous) la transforme en flux direct quand les extracteurs
