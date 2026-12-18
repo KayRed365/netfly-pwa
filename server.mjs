@@ -444,7 +444,8 @@ const HOSTER_RE = /(uqload|voe\.|voe-|voembed|dood|dsvplay|d0o0d|ds2play|vidzy|v
 // de Frembed) publie AUSSI son manifeste en clair (227 Ko, m3u8 cfglobalcdn
 // visible au regex — prouvé curl sur Vikings S1E1 et film 278) ; sans lui la
 // moitié des liens Frembed restait en échec total.
-const SCRAPE_FAMILIES = /(voembed|vidmoly|staticmoly|imgvm|vmpx\.online|ansembed|frembed\.bond)/i;
+// (La définition de SCRAPE_FAMILIES — incluant vidzy — vit près des regex de
+// scrape, ligne ~625, avec SCRAPE_VIDZY_SRC_RE.)
 const extractCache = new Map();       // url|referer -> { t, v }
 const extractRate = new Map();        // ip -> { n, window }
 
@@ -615,6 +616,14 @@ function hosterTag(u) {
 const SCRAPE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const SCRAPE_FILE_RE = /(?:sources|files)\s*:\s*\[\s*\{[^}]{0,600}?file\s*:\s*["']([^"']+\.(?:m3u8|mp4)(?:\?[^"']*)?)["']/i;
 const SCRAPE_BARE_RE = /["'](https?:\/\/[^"']{20,}?\.(?:m3u8|mp4)(?:\?[^"']{0,300})?)["']/i;
+// CHANTIER 11 (QA 2026-12-18) : les pages vidzy.org ont quitté le setup
+// jwplayer pour un script videojs/VHS qui publie le manifeste SIGNÉ en clair :
+//   var TOK="…",EXP="…",SRC="https:\/\/v6.vidzy.org\/hls\/<id>\/master.m3u8?s=…&e=…"
+// (slashes échappés « \/ »). Le manifeste signé est servi réellement à une IP
+// différente de celle du scrape (preuve curl directe sur master.m3u8 :
+// #EXTM3U + v_hd/index.m3u8 1440x720) — plus de leurre IP-bound historique.
+const SCRAPE_VIDZY_SRC_RE = /[,;]?SRC\s*=\s*"((?:[^"\\]|\\.)+\.(?:m3u8|mp4)(?:\?[^"]*)?)"/i;
+const SCRAPE_FAMILIES = /(voembed|vidmoly|staticmoly|imgvm|vmpx\.online|ansembed|frembed\.bond|vidzy)/i;
 const scrapeCache = new Map(); // url -> { t, v }
 
 async function scrapeDirect(u, tag) {
@@ -634,8 +643,11 @@ async function scrapeDirect(u, tag) {
     });
     if (r.ok) {
       const html = (await r.text()).slice(0, 262_144);
-      let m = html.match(SCRAPE_FILE_RE) || html.match(SCRAPE_BARE_RE);
-      if (m && /^https?:\/\//i.test(m[1])) {
+      // CHANTIER 11 : vidzy (script videojs/VHS « var SRC=… ») AVANT les
+      // regex génériques — la valeur contient des « \/ » que SCRAPE_BARE_RE
+      // ne matche pas.
+      let m = html.match(SCRAPE_VIDZY_SRC_RE) || html.match(SCRAPE_FILE_RE) || html.match(SCRAPE_BARE_RE);
+      if (m && /^https?:\/\//i.test(m[1].replace(/\\/g, ''))) {
         const url = m[1].replace(/\\/g, '');
         // Le manifeste est-il réellement servi (et pas une 403/404 decoy) ?
         try {
