@@ -126,6 +126,21 @@ test.describe('PHASE 2.1 réelle — Vikings : première image décodée < 8 s s
     }
     test.skip(!(await watch.isEnabled()), 'S1E1 non lançable dans le vrai catalogue aujourd\'hui');
 
+    // CHANTIER 4 (QA 2026-12-18) : pré-flight catalogue — mesurer un démarrage
+    // sans sources réelles n'a pas de sens. Si l'amont n'expose pas au moins
+    // 2 sources (0 jeton ou une seule), SKIP MOTIVÉ avec la preuve HTTP :
+    // le catalogue amont est effondré pour ce titre aujourd'hui.
+    {
+      const proof = await episodeSourcesProof(titleId, {
+        season: 1, episode: 1, title: titleMeta.title, original: titleMeta.original, year: titleMeta.year,
+      });
+      console.log('[faststart] pré-flight catalogue :', proof.detail);
+      test.skip(
+        proof.sourcesCount < 2 || proof.playStatus !== 200 || !proof.hasUrl,
+        `démarrage non mesurable aujourd'hui : le catalogue amont n'expose pas assez de sources (preuve : ${proof.detail}) — échec amont, pas un bug PWA`,
+      );
+    }
+
     // ── Attente du flux prêt (signal applicatif) puis throttle ─────────────
     // PHASE A FINALE : la fiche précharge le pipeline de l'épisode 1 (sources
     // catalogue + extracteurs + extraction des hébergeurs en flux directs)
