@@ -67,8 +67,19 @@ export function declaredHeight(quality?: string, label?: string): number | undef
 /* ───────────────────────── Hauteurs connues ───────────────────────── */
 
 const measured = new Map<string, number>();
+/** MISSION P4 (QA 2026-12-18) : la hauteur décodée est ramenée au palier
+ *  d'affichage (360/480/720/1080…) — « Qualité réelle : 640p » n'existe pas
+ *  pour l'utilisateur ; c'était une des deux sources du désaccord badge /
+ *  modal qualité. */
+const HEIGHT_STEPS = [144, 240, 360, 480, 576, 720, 1080, 1440, 2160];
+export function snapHeight(h: number): number {
+  if (!Number.isFinite(h) || h <= 0) return 0;
+  let best = HEIGHT_STEPS[0];
+  for (const s of HEIGHT_STEPS) if (Math.abs(h - s) < Math.abs(h - best)) best = s;
+  return best;
+}
 export function recordMeasuredHeight(url: string, height: number) {
-  if (url && Number.isFinite(height) && height > 0) measured.set(url, Math.round(height));
+  if (url && Number.isFinite(height) && height > 0) measured.set(url, snapHeight(Math.round(height)));
 }
 export function measuredHeight(url: string) {
   return measured.get(url);

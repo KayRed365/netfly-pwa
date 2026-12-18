@@ -116,6 +116,20 @@ export default function Index() {
       setMovies(topMovies);
       setSeries(topSeries);
       setCatalogError(topMovies.length === 0 && topSeries.length === 0);
+      // MISSION P8 (QA 2026-12-18) : l'amont trending a des hoquets transitoires
+      // documentés (réponse vide ~2 min) — « Séries du moment » restait VIDE en
+      // bas de l'accueil Enfant. Repli immédiat sur le pool Enfant certifié
+      // (charts kids_* déjà servis par l'API) : la rangée ne reste jamais vide.
+      if (topSeries.length === 0 && restricted) {
+        getKidsRow('kids_animation', 40)
+          .then((fb) => { if (!cancelled && fb.items.length) setSeries(fb.items); })
+          .catch(() => undefined);
+      }
+      if (topMovies.length === 0 && restricted) {
+        getKidsRow('kids_pixar', 40)
+          .then((fb) => { if (!cancelled && fb.items.length) setMovies(fb.items); })
+          .catch(() => undefined);
+      }
 
       if (liveRes.status === 'fulfilled') {
         // Un profil restreint ne voit pas les chaînes TV live (non filtrables par âge).

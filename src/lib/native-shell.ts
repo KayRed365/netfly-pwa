@@ -24,6 +24,9 @@ type NativeWindow = Window & {
 
 function detect(): boolean {
   if (typeof window === 'undefined') return false;
+  // MISSION P10 : le rendu SSR (vitest) n'a ni window ni location — les tests
+  // de montage du PlayerBridge tombaient sur « location is not defined ».
+  if (typeof location === 'undefined') return false;
   const w = window as NativeWindow;
 
   // 1. Objets injectes par le shell (Tauri v2, Tauri v1, Capacitor, pont maison).

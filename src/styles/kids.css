@@ -68,3 +68,38 @@
 /* Les racines de page peignent bg-background (noir #070707) : transparentes
  * en profil Enfant pour laisser voir le décor. */
 [data-kids] .min-h-screen.bg-background { background: transparent !important; }
+
+/* ── MISSION P9 (QA 2026-12-18) : fondus, verre dépoli, plus de blocs noirs ──
+ * Trois retours utilisateur sur le thème Enfant :
+ *  1. « coupure nette en haut » entre le hero sombre et le dessin — un voile
+ *     fixe dégradé (160 px) fond le haut de page vers le décor ;
+ *  2. « blocs noirs » dans les menus — .glass/.glass-strong passent au verre
+ *     dépoli clair (rgba blanc 8-12 % + blur conservé) ;
+ *  3. « gros vide noir en bas des fiches » — le wrapper `bg-background`
+ *     (div pb-16 autour de TitleScans, sans .min-h-screen) peignait le noir
+ *     opaque : transparent lui aussi, le décor reste visible. */
+[data-kids] body::before {
+  content: '';
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: 160px;
+  background: linear-gradient(to bottom, rgba(7, 7, 7, 0.92) 0%, rgba(7, 7, 7, 0.45) 45%, rgba(7, 7, 7, 0) 100%);
+  pointer-events: none;
+  z-index: 0;
+}
+
+[data-kids] .glass {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+[data-kids] .glass-strong {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  [data-kids] .glass { background: rgba(40, 34, 30, 0.9); }
+  [data-kids] .glass-strong { background: rgba(40, 34, 30, 0.95); }
+}
+[data-kids] div.bg-background:not(.min-h-screen) { background: transparent !important; }
+[data-kids] section.bg-background { background: transparent !important; }

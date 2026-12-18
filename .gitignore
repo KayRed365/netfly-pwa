@@ -32,3 +32,5 @@ test-results/
 playwright-report-real/
 report-real.json
 .env
+tmp.mjs
+dbg-*.tmp.mjs

@@ -21,9 +21,12 @@ import {
   probedHeight,
   probedHeights,
   recordMeasuredHeight,
+  snapHeight,
 } from '@/lib/source-meta';
+import { pipSession, exitPip } from '@/lib/pip-store';
 import '@/styles/player-bridge.css';
 import { APK_URL } from '@/lib/native-download';
+import { isNativeShell } from '@/lib/native-shell';
 
 /**
  * Pont unique vers le Netfly Player (service séparé). Utilisé partout :
@@ -181,7 +184,14 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // Dernière liste rendue : les relances asynchrones (prévol BUG 4) lisent
   // toujours la liste FRAÎCHE même après un remplacement d'URL re-extraite.
   const listRef=useRef<BridgeSource[]>(list);listRef.current=list;
-  const playable=useCallback((url:string)=>kind==='live'||isDirectStream(url),[kind]);
+  // MISSION P10 (QA 2026-12-18) : une source .mkv/.webm n'est PAS décodable
+  // par le navigateur web — réservée aux apps natives (mpv EXE, ExoPlayer
+  // APK). Hors shell natif : bouton désactivé + badge « MKV — utilisez
+  // l'app native » dans le menu Sources ; jamais sélectionnée d'office.
+  const isMkvSource=(url:string)=>/\.(mkv|webm|m4v)(\?|#|$)/i.test(String(url||'').split('?')[0]);
+  const webCanDecodeMkv=Boolean(typeof window!=='undefined'&&(isNativeShell()||isAndroidShell()));
+  const playable=useCallback((url:string)=>kind==='live'||(isDirectStream(url)&&!(isMkvSource(url)&&!webCanDecodeMkv)),[kind,webCanDecodeMkv]);
+  const mkvBlocked=(url:string)=>isMkvSource(url)&&!webCanDecodeMkv;
   const [idx,setIdx]=useState(0),idxRef=useRef(0),[view,setView]=useState<View>('player'),viewRef=useRef<View>('player');
   const [playerIdx,setPlayerIdx]=useState(0),playerAlive=useRef(false),[failed,setFailed]=useState(false),[cinema,setCinema]=useState(false),[menu,setMenu]=useState(false),[nonce,setNonce]=useState(0),[realHeight,setRealHeight]=useState(0);
   // PHASE 7.1 (QA 2026-12) : sources « client-power » retirées hors app native
@@ -249,7 +259,24 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   const cinemaRef=useRef(false);
   useEffect(()=>{cinemaRef.current=cinema;postToPlayer(ref.current,{netfly:'host-chrome',top:cinema});},[cinema,ref]);
   const [probeTick,setProbeTick]=useState(0);
-  const lastT=useRef(startAt),watchdog=useRef<number|null>(null),playerKind=kind==='trailer'?'movie':kind,skipToken=kind==='live'||kind==='trailer'?undefined:titleToken;
+  const lastT=useRef(startAt),watchdog=useRef<number|null>(null),playerKind=kind==='trailer'?'movie':kind,skipToken=kind==='live'||kind==='trailer'?undefined:titleToken,pausedRef=useRef(false)
+  // MISSION P7 (QA 2026-12-18) — crash double audio : la vignette PiP globale
+  // survit à la fermeture du lecteur (CHANTIER 1) ; si l'utilisateur lance un
+  // AUTRE titre, la session PiP précédente continuait de jouer son audio en
+  // arrière-plan (« j'ai entendu le son d'un autre film »). Un nouveau
+  // lecteur D'UN AUTRE titre ferme donc la session PiP existante — même
+  // titre : on garde la reprise PiP (comportement CHANTIER 1 conservé).
+  useEffect(() => {
+    if (pipActive) return;
+    const s = pipSession();
+    if (!s) return;
+    const sameTitle = s.titleToken ? s.titleToken === titleToken : s.title === title;
+    if (!sameTitle) {
+      console.log(`[double-audio] session PiP « ${s.title} » fermée : lancement de « ${title} »`);
+      exitPip();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const keepTime=(t:unknown)=>{const n=Number(t);if(kind!=='live'&&Number.isFinite(n)&&n>1)lastT.current=n;
     // CHANTIER 5 : horloge vidéo pour le mixage audio (progress ~4/s).
     if(Number.isFinite(Number(t)))audioClockRef.current={t:Number(t),at:Date.now()};};
@@ -600,7 +627,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // jamais (runs 49991058361 / 50000806037).
   const msgDepsRef=useRef({go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,probeThenPush,answerSkip,answerSubtitles,answerAudio,persistSubPrefs,onNextEpisode,ref});
   msgDepsRef.current={go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,probeThenPush,answerSkip,answerSubtitles,answerAudio,persistSubPrefs,onNextEpisode,ref};
-  useEffect(()=>{const onMsg=(e:MessageEvent)=>{if(!isPlayerMessage(e))return;const m=e.data as unknown as Record<string,unknown>&{netfly:string};const D=msgDepsRef.current;const {go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,probeThenPush,answerSkip,answerSubtitles,answerAudio,persistSubPrefs,onNextEpisode,ref}=D;onMessage?.(m);switch(m.netfly){case'mounted':case'ui-ready':playerAlive.current=true;pushSources();probeThenPush();postToPlayer(ref.current,{netfly:'host-chrome',top:cinemaRef.current});break;case'ready':case'playing':playerAlive.current=true;clearWatchdog();keepTime(m.t);{const cur=list[idxRef.current];if(cur)markAlive(cur.url);}if(m.netfly==='ready')pushSources();audioCtlRef.current?.resume();break;case'source-resolution':{const mi=Number((m as {i?:unknown}).i);const j=(Number.isFinite(mi)&&mi>=0&&mi<list.length)?mi:idxRef.current;const cur=list[j];const h=Number(m.height);if(cur&&h>0){recordMeasuredHeight(cur.url,h);markAlive(cur.url);setRealHeight(h);
+  useEffect(()=>{const onMsg=(e:MessageEvent)=>{if(!isPlayerMessage(e))return;const m=e.data as unknown as Record<string,unknown>&{netfly:string};const D=msgDepsRef.current;const {go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,probeThenPush,answerSkip,answerSubtitles,answerAudio,persistSubPrefs,onNextEpisode,ref}=D;onMessage?.(m);switch(m.netfly){case'mounted':case'ui-ready':playerAlive.current=true;pushSources();probeThenPush();postToPlayer(ref.current,{netfly:'host-chrome',top:cinemaRef.current});break;case'ready':case'playing':playerAlive.current=true;clearWatchdog();pausedRef.current=false;keepTime(m.t);{const cur=list[idxRef.current];if(cur)markAlive(cur.url);}if(m.netfly==='ready')pushSources();audioCtlRef.current?.resume();break;case'source-resolution':{const mi=Number((m as {i?:unknown}).i);const j=(Number.isFinite(mi)&&mi>=0&&mi<list.length)?mi:idxRef.current;const cur=list[j];const h=Number(m.height);if(cur&&h>0){recordMeasuredHeight(cur.url,h);markAlive(cur.url);setRealHeight(h);
         // PHASE 2.2 (QA réelle 2026-12) — LE LABEL NE DOIT PLUS MENTIR. La
         // résolution annoncée vient du manifeste (RESOLUTION=WxH), qui peut
         // déclarer 1080p pour un flux encodé en 360p. On compare la hauteur
@@ -610,7 +637,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         if(declared&&Math.abs(declared-h)>Math.max(48,Math.round(declared*0.12))){
           console.warn(`[quality-mismatch] source=${cur.label||''} url=${cur.url} label=${declared}p actual=${h}p`);
         }
-        pushSources();}break;}case'pick':{const i=Number(m.i);if(Number.isFinite(i)&&i>=0&&i<list.length)go(i);break;}case'skip-need':answerSkip(Number(m.d)||0);break;case'subtitle-need':answerSubtitles();break;case'audio-need':answerAudio();break;case'sub-prefs':persistSubPrefs(m as {offset?:unknown;posX?:unknown;posY?:unknown});break;case'next-episode':onNextEpisode?.();break;case'watchparty':onWatchParty?.();break;case'progress':keepTime(m.t);onProgress?.(Number(m.t)||0,(m.d as number|null)??null);break;case'seeked':case'pause':keepTime(m.t);if(m.netfly==='pause')audioCtlRef.current?.pause();else audioCtlRef.current?.seek(Number(m.t)||undefined);break;case'ended':audioCtlRef.current?.stop();onEnded?.();break;case'error':audioCtlRef.current?.pause();keepTime(m.t);if(viewRef.current==='player')next();break;case'close':onClose();break;}};window.addEventListener('message',onMsg);return()=>window.removeEventListener('message',onMsg);
+        pushSources();}break;}case'pick':{const i=Number(m.i);if(Number.isFinite(i)&&i>=0&&i<list.length)go(i);break;}case'skip-need':answerSkip(Number(m.d)||0);break;case'subtitle-need':answerSubtitles();break;case'audio-need':answerAudio();break;case'sub-prefs':persistSubPrefs(m as {offset?:unknown;posX?:unknown;posY?:unknown});break;case'next-episode':onNextEpisode?.();break;case'watchparty':onWatchParty?.();break;case'progress':keepTime(m.t);onProgress?.(Number(m.t)||0,(m.d as number|null)??null);break;case'seeked':case'pause':keepTime(m.t);if(m.netfly==='pause'){pausedRef.current=true;audioCtlRef.current?.pause();}else{pausedRef.current=false;audioCtlRef.current?.seek(Number(m.t)||undefined);}break;case'ended':audioCtlRef.current?.stop();onEnded?.();break;case'error':audioCtlRef.current?.pause();keepTime(m.t);if(pausedRef.current){console.warn('[error] ignoré pendant la pause (stall réseau) — le lecteur n\'est pas réinitialisé');break;}if(viewRef.current==='player')next();break;case'close':onClose();break;}};window.addEventListener('message',onMsg);return()=>window.removeEventListener('message',onMsg);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[]);
   // CHANTIER 1 : en mode PiP flottant (pipActive), PAS de verrou de scroll ni
@@ -637,9 +664,9 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   const fr=(n:number,singular:string,plural:string)=>`${n} ${n===1?singular:plural}`;
   const counterText=list.length?`${fr(list.length,'source','sources')} (${fr(directCount,'directe','directes')}, ${fr(externalCount,'externe','externes')})`:'';
   // Libellé nettoyé : le statut est porté par le badge, pas par le texte.
-  const menuLabel=(s:BridgeSource,fallback:string)=>{const parts=(s.label||fallback).split('·').map(p=>p.trim()).filter(p=>p&&!/^(flux direct|flux extrait|lecteur externe|lecteur)$/i.test(p));return parts.join(' · ')||fallback;};
+  const menuLabel=(s:BridgeSource,fallback:string)=>{const parts=(s.label||fallback).split('·').map(p=>p.trim()).filter(p=>p&&!/^(flux direct|flux extrait|lecteur externe|lecteur)$/i.test(p)&&!/^(\d{3,4})p$/i.test(p));return parts.join(' · ')||fallback;};
   const resLabel=(s:BridgeSource)=>{const h=heightOf(s);return h?`${h}p · `:'';};
-  const sourceMenu=menuOpen&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setMenu(false);}}/><div className="pb-srcmenu glass" role="menu" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Sources</h4>{counterText&&<div className="pb-srccount" data-testid="sources-counter">{counterText}</div>}{menuItems.map(({s,i})=>{const direct=playable(s.url);return <button key={`${s.url}-${i}`} type="button" role="menuitem" data-testid="source-item" data-source-kind={direct?'direct':'external'} className={i===idx?'on':''} onMouseDown={e=>e.preventDefault()} onClick={()=>go(i)}><span>{menuLabel(s,`Source ${i+1}`)}<small>{resLabel(s)}<span className={direct?'pb-badge pb-badge-direct':'pb-badge pb-badge-external'} data-testid="source-badge">{direct?'Flux direct':'Lecteur externe'}</span></small></span>{i===idx&&<Check className="h-4 w-4" strokeWidth={2.2}/>}</button>;})}</div></>;
+  const sourceMenu=menuOpen&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setMenu(false);}}/><div className="pb-srcmenu glass" role="menu" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Sources</h4>{counterText&&<div className="pb-srccount" data-testid="sources-counter">{counterText}</div>}{menuItems.map(({s,i})=>{const direct=playable(s.url);const mkvOnly=mkvBlocked(s.url);return <button key={`${s.url}-${i}`} type="button" role="menuitem" data-testid="source-item" data-source-kind={mkvOnly?'mkv':direct?'direct':'external'} aria-disabled={mkvOnly||undefined} className={i===idx?'on':''} onMouseDown={e=>e.preventDefault()} onClick={()=>{if(!mkvOnly)go(i);}}><span>{menuLabel(s,`Source ${i+1}`)}<small>{resLabel(s)}<span className={direct?'pb-badge pb-badge-direct':'pb-badge pb-badge-external'} data-testid="source-badge">{mkvOnly?'MKV — utilisez l\'app native':direct?'Flux direct':'Lecteur externe'}</span></small></span>{i===idx&&<Check className="h-4 w-4" strokeWidth={2.2}/>}</button>;})}</div></>;
   // CHANTIER 5 (QA 2026-12) : panneau Audio — piste courante, ajout d'une
   // piste externe (VO vidéo + VF mixée), volumes séparés, synchro ±30 s.
   const audioTracks=audioPanel?audioTrackCandidates(list,idxRef.current):[];
@@ -649,7 +676,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // rendu en mode fenêtre (pied) ET en mode cinéma (incrustation sur la scène).
   // Il se met à jour à chaque `source-resolution` du player (changement de
   // niveau HLS compris) — pas juste à un instant T.
-  const qualityBadge=<p className={(cinema?'pb-qbadge ':'')+'pb-meta-src'} data-testid="real-quality">Qualité réelle : {realHeight}p</p>;
+  const qualityBadge=<p className={(cinema?'pb-qbadge ':'')+'pb-meta-src'} data-testid="real-quality">Qualité réelle : {snapHeight(realHeight)}p</p>;
   const floatMode=pipActive===true;
   const toggleDesc=()=>{setDescOpen(v=>{try{localStorage.setItem('netfly_pip_desc_v1',v?'0':'1');}catch{/* ignore */}return !v;});};
   const legacyPip=!floatMode&&pip;
