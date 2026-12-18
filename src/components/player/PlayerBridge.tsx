@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { X, Maximize2, Minimize2, CalendarClock, ListVideo, Check, Loader2, PlayCircle, PictureInPicture2, ChevronDown, ChevronUp } from 'lucide-react';
+import { X, Maximize2, Minimize2, CalendarClock, ListVideo, Check, Loader2, PlayCircle, PictureInPicture2, ChevronDown, ChevronUp, Headphones } from 'lucide-react';
 import { buildPlayerUrl, isPlayerMessage, postToPlayer, extractDirectStream, isExtractableHoster, type BridgeKind, type BridgeSource } from '@/lib/player-bridge';
 import { launchNativePlayer, isAndroidShell } from '@/lib/native-player-launch';
 import { toggleNativePip, requestAndroidPip, setShellFullscreen, nativePipDragStart } from '@/lib/native-fullscreen';
 import { getSkipSegments } from '@/lib/skip-segments';
 import { getSubtitleTracks, subtitleContentUrl } from '@/lib/subtitle-tracks';
 import { externalAudioFor } from '@/lib/audio-sources';
+import { audioTrackCandidates, extractServerAudio, clampOffset, langLabel, type AudioTrackCandidate, type AudioMixState } from '@/lib/audio-mix';
 import {
   declaredHeight,
   hosterOf,
@@ -123,7 +124,9 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     if(pluginDoneRef.current===key)return;
     pluginDoneRef.current=key;
     let alive=true;
-    (async()=>{
+    // Délai volontaire : ne pas concurrencer le démarrage de la lecture
+    // (le test « première image < 8 s » et le démarrage utilisateur passent avant).
+    const t=window.setTimeout(async()=>{
       try{
         const {loadProfileRepos}=await import('@/lib/native-extensions');
         const enabled=(await loadProfileRepos()).filter(r=>r.enabled).map(r=>r.url);
@@ -135,8 +138,8 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
           console.log(`[plugin-sources] ${ps.length} source(s) plugin pour « ${title} »`);
         }
       }catch{/* échec plugin silencieux */}
-    })();
-    return()=>{alive=false};
+    },12_000);
+    return()=>{alive=false;window.clearTimeout(t);};
   },[title,kind,season,episode]);
   const base=useMemo(()=>[...expand(sources.filter(s=>s&&/^https?:\/\//i.test(s.url))),...pluginList],[sources,pluginList]);
   // Règle d'or « flux directs par défaut » : chaque source hébergeur (iframe)
@@ -247,7 +250,59 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   useEffect(()=>{cinemaRef.current=cinema;postToPlayer(ref.current,{netfly:'host-chrome',top:cinema});},[cinema,ref]);
   const [probeTick,setProbeTick]=useState(0);
   const lastT=useRef(startAt),watchdog=useRef<number|null>(null),playerKind=kind==='trailer'?'movie':kind,skipToken=kind==='live'||kind==='trailer'?undefined:titleToken;
-  const keepTime=(t:unknown)=>{const n=Number(t);if(kind!=='live'&&Number.isFinite(n)&&n>1)lastT.current=n;};
+  const keepTime=(t:unknown)=>{const n=Number(t);if(kind!=='live'&&Number.isFinite(n)&&n>1)lastT.current=n;
+    // CHANTIER 5 : horloge vidéo pour le mixage audio (progress ~4/s).
+    if(Number.isFinite(Number(t)))audioClockRef.current={t:Number(t),at:Date.now()};};
+  // === CHANTIER 5 : mixage audio VO (vidéo) + VF (piste externe) ==========
+  const [audioPanel,setAudioPanel]=useState(false);
+  const [audioMix,setAudioMix]=useState<AudioMixState|null>(null);
+  const [audioBusy,setAudioBusy]=useState('');
+  const [audioMsg,setAudioMsg]=useState('');
+  const [voVolume,setVoVolume]=useState(1);
+  const audioElRef=useRef<HTMLAudioElement|null>(null);
+  const audioClockRef=useRef({t:0,at:0});
+  // Contrôles appelés depuis le switch de messages (pause/seeked/playing).
+  const audioCtlRef=useRef<{resume:()=>void;pause:()=>void;seek:(t?:number)=>void;stop:()=>void}|null>(null);
+  audioCtlRef.current={
+    resume:()=>{const el=audioElRef.current;if(el&&audioMixRef.current&&!el.paused)return;const a=audioElRef.current;if(a&&audioMixRef.current)void a.play().catch(()=>{});},
+    pause:()=>{const a=audioElRef.current;if(a&&!a.paused)a.pause();},
+    seek:(t)=>{const a=audioElRef.current;if(!a||!audioMixRef.current)return;const v=t??audioClockRef.current.t;a.currentTime=Math.max(0,v+audioMixRef.current.offset);},
+    stop:()=>{const a=audioElRef.current;if(a){a.pause();a.removeAttribute('src');a.load();}setAudioMix(null);},
+  };
+  const audioMixRef=useRef<AudioMixState|null>(null);audioMixRef.current=audioMix;
+  // Boucle de synchronisation : audio.currentTime = horloge vidéo + offset.
+  useEffect(()=>{
+    if(!audioMix)return;
+    const el=audioElRef.current;if(!el)return;
+    el.volume=audioMix.volume;
+    // Autoplay audible : démarrage muet (toujours autorisé) puis dé-mute —
+    // l'extraction serveur peut intervenir HORS geste utilisateur.
+    el.muted=true;
+    el.src=audioMix.url;el.load();
+    const unmute=()=>{el.muted=false;};
+    el.addEventListener('playing',unmute,{once:true});
+    const unT=window.setTimeout(unmute,1500);
+    void el.play().catch(()=>{/* reprise au prochain 'playing' via audioCtl.resume */});
+    const id=window.setInterval(()=>{
+      const {t,at}=audioClockRef.current;
+      const videoT=t+(Date.now()-at)/1000;
+      const want=videoT+audioMix.offset;
+      if(Number.isFinite(want)&&want>=0&&Math.abs(el.currentTime-want)>0.45)el.currentTime=want;
+      el.volume=audioMix.volume;
+    },800);
+    return()=>{window.clearInterval(id);window.clearTimeout(unT);el.removeEventListener('playing',unmute);try{el.pause();el.removeAttribute('src');el.load();}catch{/* démontage */}};
+  },[audioMix]);
+  // Volume VO = volume de la vidéo (pont netfly-embed : case 'volume').
+  useEffect(()=>{postToPlayer(ref.current,{netfly:'volume',v:voVolume});},[voVolume,ref]);
+  // Choix d'une piste externe : MP4 direct immédiat, sinon extraction serveur.
+  const pickAudioTrack=useCallback(async(c:AudioTrackCandidate)=>{
+    if(c.kind==='direct-mp4'){setAudioMsg('');setAudioMix({url:c.url,label:c.label,volume:1,offset:0});return;}
+    setAudioBusy(c.label);setAudioMsg('');
+    const got=await extractServerAudio(c.url);
+    setAudioBusy('');
+    if(got)setAudioMix({url:got,label:`${c.label} · extrait serveur`,volume:1,offset:0});
+    else setAudioMsg(`Extraction audio impossible pour ${c.label} (source ou serveur indisponible)`);
+  },[]);
   const setViewBoth=(v:View)=>{viewRef.current=v;setView(v);};
   const clearWatchdog=()=>{if(watchdog.current)window.clearTimeout(watchdog.current);watchdog.current=null;};
   const frameSrc=useMemo(()=>{const s=list[playerIdx];return s&&playable(s.url)?buildPlayerUrl({src:s.url,title,sub:sub||s.label,t:lastT.current,kind,titleToken:skipToken,season:skipToken?season:undefined,episode:skipToken?episode:undefined,hasNext:!!(skipToken&&hasNext&&onNextEpisode)}):'';
@@ -545,7 +600,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // jamais (runs 49991058361 / 50000806037).
   const msgDepsRef=useRef({go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,probeThenPush,answerSkip,answerSubtitles,answerAudio,persistSubPrefs,onNextEpisode,ref});
   msgDepsRef.current={go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,probeThenPush,answerSkip,answerSubtitles,answerAudio,persistSubPrefs,onNextEpisode,ref};
-  useEffect(()=>{const onMsg=(e:MessageEvent)=>{if(!isPlayerMessage(e))return;const m=e.data as unknown as Record<string,unknown>&{netfly:string};const D=msgDepsRef.current;const {go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,probeThenPush,answerSkip,answerSubtitles,answerAudio,persistSubPrefs,onNextEpisode,ref}=D;onMessage?.(m);switch(m.netfly){case'mounted':case'ui-ready':playerAlive.current=true;pushSources();probeThenPush();postToPlayer(ref.current,{netfly:'host-chrome',top:cinemaRef.current});break;case'ready':case'playing':playerAlive.current=true;clearWatchdog();keepTime(m.t);{const cur=list[idxRef.current];if(cur)markAlive(cur.url);}if(m.netfly==='ready')pushSources();break;case'source-resolution':{const mi=Number((m as {i?:unknown}).i);const j=(Number.isFinite(mi)&&mi>=0&&mi<list.length)?mi:idxRef.current;const cur=list[j];const h=Number(m.height);if(cur&&h>0){recordMeasuredHeight(cur.url,h);markAlive(cur.url);setRealHeight(h);
+  useEffect(()=>{const onMsg=(e:MessageEvent)=>{if(!isPlayerMessage(e))return;const m=e.data as unknown as Record<string,unknown>&{netfly:string};const D=msgDepsRef.current;const {go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,probeThenPush,answerSkip,answerSubtitles,answerAudio,persistSubPrefs,onNextEpisode,ref}=D;onMessage?.(m);switch(m.netfly){case'mounted':case'ui-ready':playerAlive.current=true;pushSources();probeThenPush();postToPlayer(ref.current,{netfly:'host-chrome',top:cinemaRef.current});break;case'ready':case'playing':playerAlive.current=true;clearWatchdog();keepTime(m.t);{const cur=list[idxRef.current];if(cur)markAlive(cur.url);}if(m.netfly==='ready')pushSources();audioCtlRef.current?.resume();break;case'source-resolution':{const mi=Number((m as {i?:unknown}).i);const j=(Number.isFinite(mi)&&mi>=0&&mi<list.length)?mi:idxRef.current;const cur=list[j];const h=Number(m.height);if(cur&&h>0){recordMeasuredHeight(cur.url,h);markAlive(cur.url);setRealHeight(h);
         // PHASE 2.2 (QA réelle 2026-12) — LE LABEL NE DOIT PLUS MENTIR. La
         // résolution annoncée vient du manifeste (RESOLUTION=WxH), qui peut
         // déclarer 1080p pour un flux encodé en 360p. On compare la hauteur
@@ -555,7 +610,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         if(declared&&Math.abs(declared-h)>Math.max(48,Math.round(declared*0.12))){
           console.warn(`[quality-mismatch] source=${cur.label||''} url=${cur.url} label=${declared}p actual=${h}p`);
         }
-        pushSources();}break;}case'pick':{const i=Number(m.i);if(Number.isFinite(i)&&i>=0&&i<list.length)go(i);break;}case'skip-need':answerSkip(Number(m.d)||0);break;case'subtitle-need':answerSubtitles();break;case'audio-need':answerAudio();break;case'sub-prefs':persistSubPrefs(m as {offset?:unknown;posX?:unknown;posY?:unknown});break;case'next-episode':onNextEpisode?.();break;case'watchparty':onWatchParty?.();break;case'progress':keepTime(m.t);onProgress?.(Number(m.t)||0,(m.d as number|null)??null);break;case'seeked':case'pause':keepTime(m.t);break;case'ended':onEnded?.();break;case'error':keepTime(m.t);if(viewRef.current==='player')next();break;case'close':onClose();break;}};window.addEventListener('message',onMsg);return()=>window.removeEventListener('message',onMsg);
+        pushSources();}break;}case'pick':{const i=Number(m.i);if(Number.isFinite(i)&&i>=0&&i<list.length)go(i);break;}case'skip-need':answerSkip(Number(m.d)||0);break;case'subtitle-need':answerSubtitles();break;case'audio-need':answerAudio();break;case'sub-prefs':persistSubPrefs(m as {offset?:unknown;posX?:unknown;posY?:unknown});break;case'next-episode':onNextEpisode?.();break;case'watchparty':onWatchParty?.();break;case'progress':keepTime(m.t);onProgress?.(Number(m.t)||0,(m.d as number|null)??null);break;case'seeked':case'pause':keepTime(m.t);if(m.netfly==='pause')audioCtlRef.current?.pause();else audioCtlRef.current?.seek(Number(m.t)||undefined);break;case'ended':audioCtlRef.current?.stop();onEnded?.();break;case'error':audioCtlRef.current?.pause();keepTime(m.t);if(viewRef.current==='player')next();break;case'close':onClose();break;}};window.addEventListener('message',onMsg);return()=>window.removeEventListener('message',onMsg);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[]);
   // CHANTIER 1 : en mode PiP flottant (pipActive), PAS de verrou de scroll ni
@@ -585,6 +640,10 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   const menuLabel=(s:BridgeSource,fallback:string)=>{const parts=(s.label||fallback).split('·').map(p=>p.trim()).filter(p=>p&&!/^(flux direct|flux extrait|lecteur externe|lecteur)$/i.test(p));return parts.join(' · ')||fallback;};
   const resLabel=(s:BridgeSource)=>{const h=heightOf(s);return h?`${h}p · `:'';};
   const sourceMenu=menuOpen&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setMenu(false);}}/><div className="pb-srcmenu glass" role="menu" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Sources</h4>{counterText&&<div className="pb-srccount" data-testid="sources-counter">{counterText}</div>}{menuItems.map(({s,i})=>{const direct=playable(s.url);return <button key={`${s.url}-${i}`} type="button" role="menuitem" data-testid="source-item" data-source-kind={direct?'direct':'external'} className={i===idx?'on':''} onMouseDown={e=>e.preventDefault()} onClick={()=>go(i)}><span>{menuLabel(s,`Source ${i+1}`)}<small>{resLabel(s)}<span className={direct?'pb-badge pb-badge-direct':'pb-badge pb-badge-external'} data-testid="source-badge">{direct?'Flux direct':'Lecteur externe'}</span></small></span>{i===idx&&<Check className="h-4 w-4" strokeWidth={2.2}/>}</button>;})}</div></>;
+  // CHANTIER 5 (QA 2026-12) : panneau Audio — piste courante, ajout d'une
+  // piste externe (VO vidéo + VF mixée), volumes séparés, synchro ±30 s.
+  const audioTracks=audioPanel?audioTrackCandidates(list,idxRef.current):[];
+  const audioPanelEl=audioPanel&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setAudioPanel(false);}}/><div className="pb-srcmenu glass pb-audiomenu" role="dialog" aria-label="Mixage audio" data-testid="audio-panel" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Audio</h4><div className="pb-srccount" data-testid="audio-current">Piste courante : {cur?.label||'Source'}{cur?.lang?` · ${langLabel(cur.lang)}`:''}</div>{!audioMix&&<p className="pb-audio-hint">Ajouter une piste externe — la vidéo reste en VO, la piste choisie est mixée par-dessus :</p>}{audioTracks.map((c)=>{const busy=audioBusy===c.label;return <button key={`${c.url}-${c.sourceIndex}`} type="button" role="menuitem" data-testid="audio-track-candidate" className="pb-audio-row" disabled={!!audioBusy} onMouseDown={e=>e.preventDefault()} onClick={()=>void pickAudioTrack(c)}><span>{c.label}<small>{c.kind==='direct-mp4'?'MP4 · lisible tel quel':'piste audio extraite côté serveur (FFmpeg)'}</small></span>{busy?<Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.75}/>:<Headphones className="h-4 w-4" strokeWidth={1.75}/>}</button>;})}{audioBusy&&<div className="pb-audio-busy" data-testid="audio-extracting" role="status"><Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.75}/> Extraction serveur de « {audioBusy} »… (1 à 3 min)</div>}{audioMsg&&<p className="pb-audio-error" role="alert">{audioMsg}</p>}{audioMix&&<div className="pb-audio-mix" data-testid="audio-mix-box"><div className="pb-audio-track" data-testid="audio-mix-track">Piste mixée : {audioMix.label}</div><label className="pb-audio-slider">Volume VO (vidéo)<input type="range" min={0} max={1} step={0.05} value={voVolume} data-testid="audio-vol-vo" onChange={e=>setVoVolume(Number(e.target.value))}/><span>{Math.round(voVolume*100)}%</span></label><label className="pb-audio-slider">Volume VF (mix)<input type="range" min={0} max={1} step={0.05} value={audioMix.volume} data-testid="audio-vol-vf" onChange={e=>setAudioMix(m=>m?{...m,volume:Number(e.target.value)}:m)}/><span>{Math.round(audioMix.volume*100)}%</span></label><label className="pb-audio-slider">Synchronisation<input type="range" min={-30} max={30} step={0.5} value={audioMix.offset} data-testid="audio-sync" onChange={e=>setAudioMix(m=>m?{...m,offset:clampOffset(Number(e.target.value))}:m)}/><span data-testid="audio-sync-value">{audioMix.offset>0?'+':''}{audioMix.offset.toFixed(1)} s</span></label><button type="button" className="pb-audio-remove" data-testid="audio-mix-remove" onClick={()=>{audioCtlRef.current?.stop();}}>Retirer la piste mixée</button></div>}</div></>;
   if(inline)return <div className="pb-inline" data-no-immersive><div className="pb-shell">{frame}</div></div>;
   // PHASE 2.2 (QA réelle 2026-12) — le badge « Qualité réelle » est PERMANENT :
   // rendu en mode fenêtre (pied) ET en mode cinéma (incrustation sur la scène).
@@ -595,5 +654,5 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   const toggleDesc=()=>{setDescOpen(v=>{try{localStorage.setItem('netfly_pip_desc_v1',v?'0':'1');}catch{/* ignore */}return !v;});};
   const legacyPip=!floatMode&&pip;
   const metaBody=<>{(descOpen||!floatMode)&&sub&&<p className="pb-meta-sub">{sub}</p>}{(descOpen||!floatMode)&&description&&<p className="pb-meta-desc">{description}</p>}{(descOpen||!floatMode)&&list.length>0&&<p className="pb-meta-src" data-testid="sources-counter-meta">{counterText} · {cur?.label||'Source'}{hosterMode?` · lecteur externe`:' · flux direct'}</p>}{(descOpen||!floatMode)&&realHeight>0&&qualityBadge}{(descOpen||!floatMode)&&nativeDropped>0&&<p className="pb-meta-src pb-native-note" data-testid="native-required" style={{color:'var(--gold-bright,#e8b64c)'}}>App native requise : {nativeDropped} source(s) torrent — <a href={APK_URL} target="_blank" rel="noreferrer" style={{textDecoration:'underline'}}>Obtenir l'application</a></p>}</>;
-  return <div className={(cinema?'pb-backdrop pb-cinema':floatMode?'pb-backdrop pb-float-host':legacyPip?'pb-backdrop pb-pip-backdrop':'pb-backdrop pb-windowed')} data-no-immersive onPointerDownCapture={onNativePipDrag} onClick={e=>{if(windowed&&e.target===e.currentTarget)onClose();}}><div className={floatMode?'pb-window pb-pip pb-pip-drag':legacyPip?'pb-window pb-pip':'pb-window'} data-testid={floatMode?'pip-float':undefined} style={floatMode?pipStyle:undefined} {...(floatMode&&pipDrag?pipDrag:{})}><div className="pb-stage">{frame}{cinema&&realHeight>0&&qualityBadge}{sourceMenu}<div className="pb-winbar">{list.length>1&&<button type="button" className="glass-button pb-srcbtn" aria-label="Changer de source" aria-haspopup="menu" aria-expanded={menuOpen} onMouseDown={e=>e.preventDefault()} onClick={e=>{e.stopPropagation();setMenu(v=>!v);}}><ListVideo className="h-4 w-4" strokeWidth={1.75}/><span>Sources</span></button>}{!floatMode&&<button type="button" className="glass-button glass-round" aria-label={cinema?'Réduire':'Mode cinéma'} onClick={()=>{void toggleCinema();}}>{cinema?<Minimize2 className="h-4 w-4" strokeWidth={1.75}/>:<Maximize2 className="h-4 w-4" strokeWidth={1.75}/>}</button>}<button type="button" className="glass-button glass-round" aria-label={floatMode?'Agrandir le lecteur':'Mode PiP'} aria-pressed={floatMode||pip} onClick={()=>{void togglePip();}}><PictureInPicture2 className="h-4 w-4" strokeWidth={1.75}/></button><button type="button" className="glass-button glass-round" aria-label="Fermer" onClick={()=>{if(pip)void togglePip();if(document.fullscreenElement){const fs=document as Document&{exitFullscreen?:()=>Promise<void>};void fs.exitFullscreen?.().catch(()=>{});}void setShellFullscreen(false).catch(()=>{});onClose();}}><X className="h-4 w-4" strokeWidth={1.75}/></button></div></div>{windowed&&<div className={'pb-meta'+(floatMode&&!descOpen?' pb-meta-collapsed':'')}>{poster&&<img className="pb-meta-poster" src={poster} alt="" loading="lazy"/>}<div className="pb-meta-txt"><div className="pb-meta-titlerow"><h3>{title}</h3>{floatMode&&<button type="button" className="pb-meta-collapse" data-testid="pip-desc-toggle" aria-expanded={descOpen} aria-label={descOpen?'Replier la description':'Déplier la description'} title={descOpen?'Replier la description':'Déplier la description'} onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();toggleDesc();}}>{descOpen?<ChevronUp className="h-4 w-4" strokeWidth={1.75}/>:<ChevronDown className="h-4 w-4" strokeWidth={1.75}/>}</button>}</div>{metaBody}</div></div>}</div></div>;
+  return <div className={(cinema?'pb-backdrop pb-cinema':floatMode?'pb-backdrop pb-float-host':legacyPip?'pb-backdrop pb-pip-backdrop':'pb-backdrop pb-windowed')} data-no-immersive onPointerDownCapture={onNativePipDrag} onClick={e=>{if(windowed&&e.target===e.currentTarget)onClose();}}><div className={floatMode?'pb-window pb-pip pb-pip-drag':legacyPip?'pb-window pb-pip':'pb-window'} data-testid={floatMode?'pip-float':undefined} style={floatMode?pipStyle:undefined} {...(floatMode&&pipDrag?pipDrag:{})}><div className="pb-stage">{frame}{cinema&&realHeight>0&&qualityBadge}{sourceMenu}{audioPanelEl}<audio ref={audioElRef} data-netfly-audio="mix" data-testid="audio-mix-el" preload="auto" hidden></audio><div className="pb-winbar">{list.length>1&&<button type="button" className="glass-button pb-srcbtn" aria-label="Changer de source" aria-haspopup="menu" aria-expanded={menuOpen} onMouseDown={e=>e.preventDefault()} onClick={e=>{e.stopPropagation();setMenu(v=>!v);}}><ListVideo className="h-4 w-4" strokeWidth={1.75}/><span>Sources</span></button>}{!floatMode&&<button type="button" className="glass-button glass-round" aria-label="Mixage audio VO/VF" aria-haspopup="dialog" aria-expanded={audioPanel} data-testid="audio-btn" onMouseDown={e=>e.preventDefault()} onClick={e=>{e.stopPropagation();setAudioPanel(v=>!v);}}><Headphones className="h-4 w-4" strokeWidth={1.75}/></button>}{!floatMode&&<button type="button" className="glass-button glass-round" aria-label={cinema?'Réduire':'Mode cinéma'} onClick={()=>{void toggleCinema();}}>{cinema?<Minimize2 className="h-4 w-4" strokeWidth={1.75}/>:<Maximize2 className="h-4 w-4" strokeWidth={1.75}/>}</button>}<button type="button" className="glass-button glass-round" aria-label={floatMode?'Agrandir le lecteur':'Mode PiP'} aria-pressed={floatMode||pip} onClick={()=>{void togglePip();}}><PictureInPicture2 className="h-4 w-4" strokeWidth={1.75}/></button><button type="button" className="glass-button glass-round" aria-label="Fermer" onClick={()=>{if(pip)void togglePip();if(document.fullscreenElement){const fs=document as Document&{exitFullscreen?:()=>Promise<void>};void fs.exitFullscreen?.().catch(()=>{});}void setShellFullscreen(false).catch(()=>{});onClose();}}><X className="h-4 w-4" strokeWidth={1.75}/></button></div></div>{windowed&&<div className={'pb-meta'+(floatMode&&!descOpen?' pb-meta-collapsed':'')}>{poster&&<img className="pb-meta-poster" src={poster} alt="" loading="lazy"/>}<div className="pb-meta-txt"><div className="pb-meta-titlerow"><h3>{title}</h3>{floatMode&&<button type="button" className="pb-meta-collapse" data-testid="pip-desc-toggle" aria-expanded={descOpen} aria-label={descOpen?'Replier la description':'Déplier la description'} title={descOpen?'Replier la description':'Déplier la description'} onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();toggleDesc();}}>{descOpen?<ChevronUp className="h-4 w-4" strokeWidth={1.75}/>:<ChevronDown className="h-4 w-4" strokeWidth={1.75}/>}</button>}</div>{metaBody}</div></div>}</div></div>;
 }

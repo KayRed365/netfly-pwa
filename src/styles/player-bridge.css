@@ -187,3 +187,66 @@
   backdrop-filter: blur(6px);
   pointer-events: none;
 }
+
+/* CHANTIER 5 (QA 2026-12) — panneau Mixage audio VO/VF. */
+.pb-audiomenu {
+  max-width: min(420px, 92vw);
+  max-height: min(70vh, 480px);
+  overflow-y: auto;
+}
+.pb-audio-hint {
+  margin: 4px 0 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, .62);
+}
+.pb-audio-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, .05);
+  color: #fff;
+  text-align: left;
+  cursor: pointer;
+}
+.pb-audio-row:hover:not(:disabled) { background: rgba(255, 255, 255, .12); }
+.pb-audio-row:disabled { opacity: .55; cursor: default; }
+.pb-audio-row small { display: block; font-size: 11px; color: rgba(255, 255, 255, .5); }
+.pb-audio-busy, .pb-audio-error {
+  margin: 8px 0;
+  font-size: 12px;
+  color: rgba(255, 255, 255, .78);
+}
+.pb-audio-error { color: #ff8a8a; }
+.pb-audio-mix { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+.pb-audio-track {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--gold-bright, #e8b64c);
+}
+.pb-audio-slider {
+  display: grid;
+  grid-template-columns: 128px 1fr 46px;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, .72);
+}
+.pb-audio-slider input[type="range"] { width: 100%; accent-color: var(--gold-bright, #e8b64c); }
+.pb-audio-slider span { text-align: right; font-variant-numeric: tabular-nums; }
+.pb-audio-remove {
+  margin-top: 2px;
+  padding: 7px 10px;
+  border: 1px solid rgba(255, 138, 138, .4);
+  border-radius: 10px;
+  background: rgba(255, 138, 138, .08);
+  color: #ff8a8a;
+  font-size: 12px;
+  cursor: pointer;
+}
+.pb-audio-remove:hover { background: rgba(255, 138, 138, .16); }
