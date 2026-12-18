@@ -104,8 +104,11 @@ export async function pluginSourcesForTitle(opts: {
     Object.entries(o).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join('&');
 
   for (const repo of opts.repos.slice(0, 2)) {
+    // CHANTIER 12 (recadrage 19/12) : 6 plugins par dépôt — Senpai Stream
+    // prioritaire, mais ses replis (Frenchstream, HDss, Wookafr…) sont
+    // également exécutés quand son amont répond vide.
     const search = await getJson<PluginSearchResponse>(
-      `/plugin-search?${qs({ repo, title: opts.title, max: 4 })}`, 150_000);
+      `/plugin-search?${qs({ repo, title: opts.title, max: 6 })}`, 150_000);
     if (!search?.ok) continue;
     // 1. Flux directs déjà présents dans les résultats (plugins IPTV/M3U8).
     for (const s of search.sources || []) {
@@ -140,11 +143,16 @@ export async function pluginSourcesForTitle(opts: {
       // Repli documenté : le plugin a répondu (search + load réels) mais
       // n'émet pas de flux — le panneau de l'épisode reste proposé, marqué
       // « plugin », comme un lecteur hébergeur en dernier recours.
+      // CI 50334993951 + mission 19/12 : le repli n'est ajouté QUE si la page
+      // répond réellement (/probe) — nebryx.fr (amont Senpai) est mort (DNS
+      // introuvable, preuve curl 19/12) : montrer son embed ne servirait à rien.
       if (!emitted) {
         try {
-          const u = JSON.parse(data)?.url || data;
-          if (/^https?:\/\//i.test(String(u))) {
-            add({ url: String(u), hoster: name, provider: name, type: 'embed', direct: false });
+          const u = String(JSON.parse(data)?.url || data);
+          if (/^https?:\/\//i.test(u)) {
+            const pr = await getJson<{ ok?: boolean }>(`/probe?u=${encodeURIComponent(u)}`, 20_000);
+            if (pr?.ok) add({ url: u, hoster: name, provider: name, type: 'embed', direct: false });
+            else console.log(`[plugin-sources] repli écarté (page morte) : ${u.slice(0, 80)}`);
           }
         } catch { /* data non JSON : ignoré */ }
       }
