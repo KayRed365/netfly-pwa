@@ -40,7 +40,11 @@ export interface ExtRepo {
 /** Dépôts intégrés (8) — GramFlix ajouté pour Senpai Stream côté serveur. */
 export const BUILTIN_REPOS: Array<Omit<ExtRepo, 'enabled' | 'builtin'> & { defaultEnabled: boolean }> = [
   { url: 'https://raw.githubusercontent.com/tOntOnbOuLii/GramFlix/main/repo.json', name: 'GramFlix', note: 'Senpai Stream + providers FR (exécution serveur)', defaultEnabled: true },
-  { url: 'https://raw.githubusercontent.com/HatsuneMikuUwU/AnimeX/master/repo.json', name: 'AnimeX', note: 'Anime (remplace CuxPlug, dépôt supprimé en amont)', defaultEnabled: true },
+  // MISSION 2026-12-18 : AnimeX est devenu un dépôt INDONÉSIEN (plugins.json :
+  // 17 plugins, language « id » exclusivement — preuve curl) : le filtre fr/en
+  // de repo_install_all le vidait → « résultat vide, non mis en cache », dépôt
+  // absent de la liste. Le slot anime passe à Phisher (96 plugins, 37 en + 1 fr).
+  { url: 'https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json', name: 'Phisher', note: 'Anime + IPTV + Films (remplace AnimeX, devenu indonésien)', defaultEnabled: true },
   { url: 'https://raw.githubusercontent.com/zzikozz/frenchCS/main/repo.json', name: 'frenchCS (zzikozz)', note: 'Contenu FR', defaultEnabled: true },
   { url: 'https://raw.githubusercontent.com/self-similarity/MegaRepo/builds/repo.json', name: 'MegaRepo', note: 'Le plus gros', defaultEnabled: false },
   { url: 'https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json', name: 'Phisher', note: 'Anime + IPTV + Films', defaultEnabled: true },
@@ -69,8 +73,15 @@ const BUILTIN_URLS = new Set(BUILTIN_REPOS.map((r) => r.url));
 const DEAD_BUILTIN_MIGRATIONS: ReadonlyArray<{ from: string; to: string; name: string }> = [
   {
     from: 'https://raw.githubusercontent.com/ycngmn/CuxPlug/main/repo.json',
-    to: 'https://raw.githubusercontent.com/HatsuneMikuUwU/AnimeX/master/repo.json',
-    name: 'AnimeX',
+    to: 'https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json',
+    name: 'Phisher',
+  },
+  {
+    // AnimeX : les plugins sont passés en langue « id » (17/12), le filtre
+    // fr/en le vide — migration vers Phisher (anime FR/EN vivant).
+    from: 'https://raw.githubusercontent.com/HatsuneMikuUwU/AnimeX/master/repo.json',
+    to: 'https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json',
+    name: 'Phisher',
   },
   {
     from: 'https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/main/CNC.json',
