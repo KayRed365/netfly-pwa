@@ -3,25 +3,29 @@ import { PWA_URL, prodStatus, createRealAccount, createRealProfile, installRealS
 import fs from 'node:fs';
 
 /**
- * CHANTIER 2 (QA réelle 2026-12-17) — « Les mieux notés » et sections
- * Enfant : la mission exige, sur un profil de 12 ans :
- *   1. PAS de Death Note (16+), PAS des films Star Wars (PG = 13), PAS de
- *      documentaires tout public (Planet Earth / Blue Planet / Life) dans
- *      « Les mieux notés » — la rangée vient du pool Enfant certifié trié
- *      par note (kid_top_chart côté API) ;
+ * CHANTIER 2 (QA réelle 2026-12-17) + MISSION P1 (recadrage 2026-12-18) —
+ * « Les mieux notés » et sections Enfant : la mission exige, sur un profil de
+ * 12 ans :
+ *   1. PAS de Death Note (TV-14), PAS des FILMS Star Wars (PG non animé : la
+ *      règle b exige genre Animation/Family), PAS de documentaires tout public
+ *      (Planet Earth / Blue Planet / Life) dans « Les mieux notés » — la
+ *      rangée vient du pool Enfant certifié trié par note (kid_top_chart) ;
+ *      MISSION P1 : les SÉRIES animées TV-PG (Star Wars: The Clone Wars, The
+ *      Bad Batch — genre Animation + code US <= PG) sont désormais LÉGITIMES
+ *      à 12 ans (règle b : une seule condition suffit) et ne sont plus des
+ *      leaks ;
  *   2. sections Disney / Pixar / Cartoons >= 15 titres chacune (filmographies
  *      officielles vérifiées, verdict pool + Common Sense Media) ;
  *   3. à 16 ans, Star Wars REDEVIENT visible dans « Les mieux notés » (PG=13
- *      <= 16) tandis que Death Note (US:TV-MA -> 17) reste bloqué.
+ *      <= 16) tandis que Death Note reste bloqué.
  *
  * ZÉRO MOCK : vraie prod Railway, vrai compte Supabase, vraies fiches IMDb.
- * La barre de classification (miroir age-rating.ts) :
- *   - marché primaire US -> FR -> GB/CA/AU/BR/DE, preuve adulte = codes
- *     UNIVOQUES (TV-MA, NC-17, R18, MA15+) — un suffixe générique « 18+ »
- *     (RU:18+, TR:18+) est du bruit IMDb et ne relève plus l'âge ;
- *   - verdict POOL pour les rangées curatées de genre enfant (PG/TV-PG
- *     tolérés), verdict STRICT <= max_age pour « Les mieux notés » et les
- *     rangées générales.
+ * La barre de classification (miroir age-rating.ts kidTitleAge) :
+ *   - verdict ENFANT <= 12 ans : code adulte univoque bloque, code US au-dessus
+ *     du plafond (PG-13, TV-14) bloque, note de base tout public gagne sur les
+ *     PG/TV-PG mélangés, Animation/Family + PG seul -> 7, CSM décide s'il est
+ *     connu ;
+ *   - verdict strict (marché primaire) pour les audits 13-16 (PG = 13).
  */
 
 const KID_MAX = 12;
@@ -78,10 +82,19 @@ function titlesOf(it: Item): string[] {
   return [it.title, it.original_title].map((t) => (t || '').toLowerCase());
 }
 
-/** Les leaks NOMMÉS par la mission (films Star Wars, pas Star Wars Rebels). */
+/** Les leaks NOMMÉS par la mission : FILMS Star Wars (PG non animé — la règle
+ *  MISSION P1 (b) exige genre Animation/Family) et Death Note. Les SÉRIES
+ *  animées TV-PG (Star Wars: The Clone Wars, The Bad Batch) sont autorisées à
+ *  12 ans depuis la mission P1 — elles ne sont plus des leaks. */
 const LEAK_PATTERNS: { name: string; re: RegExp }[] = [
   { name: 'Death Note', re: /death note/ },
-  { name: 'Star Wars (film)', re: /(star wars:\s*episode|star wars:\s*the|la guerre des \u00e9toiles|l'empire contre-attaque|le retour du jedi|r\u00e9bellion star wars:\s*andor)/ },
+  {
+    name: 'Star Wars (film)',
+    // Films uniquement : épisodes numérotés + sous-titres de films. Les
+    // séries animées (« The Clone Wars », « The Bad Batch », « Rebels »…)
+    // sont explicitement ÉCARTÉES du pattern (règle mission P1).
+    re: /(star wars:\s*episode|star wars:\s*the (?!clone wars|bad batch|forces of destiny|freemaker|young jedi)|la guerre des \u00e9toiles|l'empire contre-attaque|le retour du jedi|rogue one|r\u00e9bellion star wars:\s*andor)/,
+  },
   { name: 'documentaire Planet Earth', re: /(planet earth|plan\u00e8te animale|blue planet|plan\u00e8te bleue|life, l'aventure de la vie)/ },
 ];
 
@@ -117,10 +130,58 @@ async function auditStrict(page: Page, items: Item[], maxAge: number): Promise<s
     // voient leur fiche renvoyer une liste vide de façon transitoire. On ne
     // flag que ce que l'audit peut PROUVER au-dessus de l'âge.
     if (!certs.length) continue;
-    const age = ageFromCertifications(certs);
+    // MISSION P1 : le verdict d'audit est le verdict ENFANT (<= 12 ans) —
+    // miroir kidTitleAge (age-rating.ts) / kid_title_age (kids_gate.py) :
+    // Animation/Family + codes US <= PG -> autorisé, note de base US gagne
+    // sur les codes mélangés, code au-dessus du plafond / adulte -> bloqué.
+    // 13+ : classement strict du marché primaire (PG = 13, CHANTIER 5).
+    const genres = j.genres || [];
+    let age: number;
+    if (maxAge <= 12) {
+      age = kidAgeMirror(certs, genres);
+    } else {
+      age = ageFromCertifications(certs);
+    }
     if (age > maxAge) bad.push(`${j.title || it.id} (${age} ans)`);
   }
   return bad;
+}
+
+/** Miroir local du verdict enfant (kid_title_age) — même logique que
+ *  src/lib/age-rating.ts kidTitleAge, sans dépendance app. */
+function kidAgeMirror(certs: string[], genres?: string[]): number {
+  const ADULT = new Set(['TV-MA', 'NC-17', 'X', 'XXX', 'AO', 'R18', 'MA15+']);
+  for (const c of certs) {
+    if (ADULT.has(String(c).split(':').pop()?.toUpperCase().trim() || '')) return 18;
+  }
+  const us = new Set<string>();
+  for (const c of certs) {
+    const s = String(c).toUpperCase().trim();
+    const i = s.indexOf(':');
+    if (i >= 0 && s.slice(0, i).trim() === 'US' && s.slice(i + 1).trim()) us.add(s.slice(i + 1).trim());
+  }
+  const kidGenre = /animation|famille|family|jeunesse/i.test((genres || []).join('|'));
+  if (us.size) {
+    const TOO_OLD = new Set(['PG-13', 'TV-14', 'R', 'NC-17', 'X', 'AO', 'TV-MA', 'MA15+', '18+']);
+    if ([...us].some((r) => TOO_OLD.has(r))) return 18;
+    for (const r of us) {
+      const d = r.replace(/[^0-9]/g, '');
+      if (d && parseInt(d, 10) >= 14) return 18;
+    }
+    const BASE: Record<string, number> = { G: 0, 'TV-Y': 0, 'TV-G': 0, 'TV-Y7': 7, 'TV-Y7-FV': 7 };
+    const base = Object.entries(BASE).filter(([code]) => us.has(code)).map(([, a]) => a);
+    if (base.length) return Math.max(...base);
+    if ([...us].some((r) => r === 'PG' || r === 'TV-PG')) return kidGenre ? 7 : 13;
+  }
+  if (certs.length) {
+    const strict = ageFromCertifications(certs);
+    if (strict !== 18) return strict;
+  }
+  const g = (genres || []).join('|');
+  if (!g) return 18;
+  if (/horreur|horror|thriller|crime|policier|guerre|war|érotique|erotic/i.test(g)) return 18;
+  if (kidGenre) return 0;
+  return 16;
 }
 
 const REPORT_DIR = process.env.PW_REPORT_DIR || 'e2e/real/artifacts';
