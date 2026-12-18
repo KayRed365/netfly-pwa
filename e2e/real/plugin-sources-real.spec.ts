@@ -92,7 +92,12 @@ test('CHANTIER 4 : plugins .cs3 serveur — GramFlix actif, M3U8 direct via IPTV
     log('IPTVPlayer sans flux direct aujourd\'hui (amont IPTV) — assertion menu quand même');
   } else {
     expect(String(m3u8.url), 'flux M3U8 réel du plugin').toMatch(/^https?:\/\/.+/);
-    expect(m3u8.hoster || '', 'hébergeur = nom du plugin').toMatch(/IPTVPlayer/i);
+    // CHANTIER 12 : le BFF propage le NOM RÉEL de la chaîne (France 24, EWTN…)
+    // dans `hoster` — l'exécution du plugin IPTVPlayer est prouvée par le bloc
+    // `plugins` de la même réponse (plugin + ok, zéro mock).
+    expect(String(m3u8.hoster || '').trim(), 'nom de chaîne propagé par le plugin').not.toBe('');
+    const executed = (j?.plugins || []).find((p: any) => /IPTVPlayer/i.test(String(p?.plugin || '')));
+    expect(executed?.ok, 'plugin IPTVPlayer exécuté côté serveur (bloc plugins)').toBe(true);
     log('M3U8 direct du plugin IPTVPlayer confirmé :', String(m3u8.url).slice(0, 90));
   }
 

@@ -40,20 +40,10 @@ function log(...args: unknown[]) {
   }
 }
 
-/** Attend que le compteur se stabilise : les extractions basculent les badges en live (jusqu'à ~95 s). */
-async function waitForStableCounter(page: Page, counter: Locator): Promise<string> {
-  let prev = '';
-  let stable = 0;
-  for (let i = 0; i < 95; i++) {
-    const t = (await counter.textContent().catch(() => '')) || '';
-    const cur = (t || '').trim();
-    if (cur && cur === prev) stable++;
-    else stable = 0;
-    prev = cur;
-    if (stable >= 4) return cur;
-    await page.waitForTimeout(1000);
-  }
-  return prev;
+/** Parse « N sources (X directes, Y externes) » du compteur du menu Sources. */
+function parseCounter(t: string) {
+  const mm = (t || '').match(/(\d+)\s+sources?\s*\((\d+)\s+directes?,\s*(\d+)\s+externes?\)/i);
+  return mm ? { total: Number(mm[1]), direct: Number(mm[2]), external: Number(mm[3]) } : null;
 }
 
 interface AuditRow {
@@ -64,6 +54,8 @@ interface AuditRow {
   ok: boolean;
   extractor?: string;
   reason?: string;
+  /** URL du flux direct résolu (quand ok) — sert à déduire les doublons d'empreinte. */
+  resolvedUrl?: string;
   attempts: Array<{ extractor?: string; result?: string; reason?: string }>;
 }
 
@@ -158,6 +150,7 @@ test('Vikings S1E1 : au moins 6 sources sur 10 en flux direct via les 40+ extrac
         rawType: 'embed',
         ok: j?.ok === true && j?.direct === true,
         extractor: j?.extractor,
+        resolvedUrl: j?.ok && j?.url ? String(j.url) : undefined,
         reason: j?.ok ? undefined : String(j?.error || 'échec sans raison'),
         attempts: Array.isArray(j?.attempts) ? j.attempts : [],
       });
@@ -208,10 +201,25 @@ test('Vikings S1E1 : au moins 6 sources sur 10 en flux direct via les 40+ extrac
   while (audit.length < embeds.length && Date.now() < extractDeadline) {
     await page.waitForTimeout(2_000);
   }
-  const directExpected =
-    raw.filter((s) => s.type === 'hls' || s.type === 'mp4').length + audit.filter((a) => a.ok).length;
-  log(`sources brutes réelles : ${raw.length} (${raw.filter((s) => s.type === 'hls' || s.type === 'mp4').length} déjà directes, ${embeds.length} embeds)`);
-  log(`audit réel du résolveur : ${audit.filter((a) => a.ok).length}/${embeds.length} embeds extraits -> ${directExpected} directes attendues`);
+  // Empreinte « jeton jetable » : deux URLs qui ne diffèrent que par leurs
+  // query params signés (t=…, s=…, e=…) pointent souvent vers le MÊME flux
+  // et le menu dédupe par empreinte (BUG 1 : fusion d'empreinte). L'attente
+  // honnête est donc le nombre d'URLs uniques après résolution, pas raw
+  // + succès brut.
+  const urlKey = (u: string) => {
+    try {
+      const p = new URL(u);
+      return `${p.protocol}//${p.host}${p.pathname}`.toLowerCase();
+    } catch { return u.toLowerCase(); }
+  };
+  const rawDirects = raw.filter((s) => s.type === 'hls' || s.type === 'mp4');
+  const resolved = audit.filter((a) => a.ok && a.resolvedUrl);
+  const uniqueDirectUrls = new Set<string>([...rawDirects.map((s) => urlKey(s.url)), ...resolved.map((a) => urlKey(a.resolvedUrl!))]);
+  const directExpected = uniqueDirectUrls.size;
+  const externalExpected = audit.filter((a) => !a.ok).length;
+  const totalExpected = directExpected + externalExpected;
+  log(`sources brutes réelles : ${raw.length} (${rawDirects.length} déjà directes, ${embeds.length} embeds)`);
+  log(`audit réel du résolveur : ${resolved.length}/${embeds.length} embeds extraits -> ${directExpected} directes uniques attendues (${totalExpected} entrées au menu)`);
   for (const a of audit) {
     const tried = a.attempts.map((x) => `${x.extractor}:${x.result}`).join(', ');
     log(`${a.hoster} → ${a.ok ? `FLUX DIRECT via ${a.extractor}` : `échec (${a.reason})`} [tentatives: ${tried || 'aucune'}]`);
@@ -222,11 +230,27 @@ test('Vikings S1E1 : au moins 6 sources sur 10 en flux direct via les 40+ extrac
     log(`hébergeurs en échec aujourd'hui : ${[...new Set(failed.map((a) => a.hoster))].join(', ')}`);
   }
 
-  // 7. Menu Sources : compteur stabilisé (les extractions basculent en live).
+  // 7. Menu Sources : les extractions basculent en live (badges) et les
+  //    plugins .cs3 peuvent rejoindre la liste PLUS TARD que le lot d'audit.
+  //    On attend au maximum 90 s que le compteur reflète l'audit — puis on
+  //    lit la valeur atteinte (le menu ne perd JAMAIS de source : BUG 1).
   await page.locator('.pb-srcbtn').click();
   const counter = page.locator('[data-testid="sources-counter"]');
   await expect(counter).toBeVisible({ timeout: 15_000 });
-  const text = await waitForStableCounter(page, counter);
+  let text = (await counter.textContent().catch(() => '')) || '';
+  {
+    const deadline = Date.now() + 90_000;
+    let last = '';
+    while (Date.now() < deadline) {
+      await page.waitForTimeout(3_000);
+      const cur = ((await counter.textContent().catch(() => '')) || '').trim();
+      if (!cur || cur === last) { last = cur || last; continue; }
+      last = cur;
+      const c = parseCounter(cur);
+      text = cur;
+      if (c && c.direct >= directExpected) break; // tout l'audit est reflété
+    }
+  }
 
   // 8. Parse « N sources (X directes, Y externes) ».
   const m = text.match(/(\d+)\s+sources?\s*\((\d+)\s+directes?,\s*(\d+)\s+externes?\)/i);
@@ -236,14 +260,18 @@ test('Vikings S1E1 : au moins 6 sources sur 10 en flux direct via les 40+ extrac
   const external = Number(m![3]);
   console.log(`[e2e] compteur réel du menu : « ${text} »`);
 
-  // 8a. Cohérence compteur/menu et pas de source supprimée.
+  // 8a. Cohérence compteur/menu et pas de source supprimée (doublons
+  //     d'empreinte déduits : totalExpected = directs uniques + échecs).
   const items = page.locator('[data-testid="source-item"]');
   const uiCount = await items.count();
   expect(direct + external, 'directes + externes = total').toBe(total);
-  expect(total, 'aucune source supprimée (le menu contient tout l\'amont)').toBeGreaterThanOrEqual(raw.length);
+  expect(
+    total,
+    `aucune source supprimée (attendu >= ${totalExpected} après déduplication d'empreinte ; audit : ${resolved.length} embeds extraits, ${externalExpected} échecs)`,
+  ).toBeGreaterThanOrEqual(totalExpected);
   expect(
     direct,
-    `le menu reflète TOUTES les extractions réussies (audit : ${directExpected} directes attendues)`,
+    `le menu reflète TOUTES les extractions réussies (audit : ${directExpected} directes uniques attendues)`,
   ).toBeGreaterThanOrEqual(directExpected);
 
   // 8b. Seuil utilisateur : >= 6 directes quand les hébergeurs le permettent.
