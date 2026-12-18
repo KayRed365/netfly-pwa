@@ -49,27 +49,6 @@ export default function LiveTV() {
     fetchChannels();
   }, [fetchChannels]);
 
-  const categories = useMemo(() => {
-    const counts = new Map<string, number>();
-    channels.forEach((c) => {
-      const key = (c.category || 'Autres').trim();
-      counts.set(key, (counts.get(key) || 0) + 1);
-    });
-    return ['all', ...Array.from(counts.keys()).sort((a, b) => a.localeCompare(b, 'fr'))];
-  }, [channels]);
-
-  // Pays présents, triés par nombre de chaînes (comme la .fbar du Player)
-  const countries = useMemo(() => {
-    const counts = new Map<string, number>();
-    channels.forEach((c) => {
-      if (category !== 'all' && (c.category || 'Autres').trim() !== category) return;
-      const code = countryOf(c);
-      if (!code) return;
-      counts.set(code, (counts.get(code) || 0) + 1);
-    });
-    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
-  }, [channels, category]);
-
   // PHASE 1.4 (QA réelle 2026-12) : la TV live DOIT avoir une catégorie enfant.
   // Avant, tout profil restreint (12/14/16 ans) se heurtait à un blocage global
   // « Les chaînes en direct ne sont pas filtrables par âge ». Le catalogue live
@@ -84,16 +63,53 @@ export default function LiveTV() {
     return maxAge <= 12 ? new Set(['kids']) : new Set(['kids', 'anime']);
   }, [maxAge]);
 
+  // MISSION P3 (QA 2026-12-18) : sur un profil restreint, les catégories et
+  // les pays sont dérivés des chaînes AUTORISÉES (category_id kids/anime) —
+  // avant, le sélecteur listait « Actualités, Cuisine & auto, Radio… » depuis
+  // le catalogue complet : l'utilisateur avait l'impression que le filtre
+  // enfant ne s'appliquait pas (« 949 chaînes françaises, toutes les
+  // catégories »). Les compteurs aussi. Si la catégorie choisie n'existe plus
+  // dans l'ensemble autorisé, retour à « Toutes ».
+  const kidChannels = useMemo(
+    () => (liveCategories ? channels.filter((c) => liveCategories.has(c.category_id || '')) : channels),
+    [channels, liveCategories]
+  );
+
+  const categories = useMemo(() => {
+    const counts = new Map<string, number>();
+    kidChannels.forEach((c) => {
+      const key = (c.category || 'Autres').trim();
+      counts.set(key, (counts.get(key) || 0) + 1);
+    });
+    return ['all', ...Array.from(counts.keys()).sort((a, b) => a.localeCompare(b, 'fr'))];
+  }, [kidChannels]);
+
+  // Pays présents, triés par nombre de chaînes (comme la .fbar du Player)
+  const countries = useMemo(() => {
+    const counts = new Map<string, number>();
+    kidChannels.forEach((c) => {
+      if (category !== 'all' && (c.category || 'Autres').trim() !== category) return;
+      const code = countryOf(c);
+      if (!code) return;
+      counts.set(code, (counts.get(code) || 0) + 1);
+    });
+    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+  }, [kidChannels, category]);
+
+  useEffect(() => {
+    if (maxAge === null || isLoading) return;
+    if (category !== 'all' && !categories.includes(category)) setCategory('all');
+  }, [maxAge, isLoading, categories, category]);
+
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase();
-    return channels.filter((c) => {
-      if (liveCategories && !liveCategories.has(c.category_id || '')) return false;
+    return kidChannels.filter((c) => {
       if (category !== 'all' && (c.category || 'Autres').trim() !== category) return false;
       if (country !== 'all' && countryOf(c) !== country) return false;
       if (term && !(c.name || '').toLowerCase().includes(term)) return false;
       return true;
     });
-  }, [channels, category, country, query, liveCategories]);
+  }, [kidChannels, category, country, query]);
 
   useEffect(() => {
     setVisibleCount(PAGE);

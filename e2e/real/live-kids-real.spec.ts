@@ -48,6 +48,20 @@ test('PHASE 1.4 : un profil 12 ans voit les chaînes live Enfants (au moins 5)',
   const count = await cards.count();
   expect(count).toBeGreaterThanOrEqual(5);
   console.log(`[PHASE 1.4] profil 12 ans → ${count} chaînes live Enfants visibles`);
+
+  // MISSION P3 (QA 2026-12-18) : le compteur reflète l'ensemble filtré (185
+  // chaînes kids) — plus jamais « 949 chaînes françaises » ; les pastilles de
+  // catégories ne listent plus Actualités / Cuisine & auto / Radio… ; aucune
+  // chaîne adulte (TF1, BFM TV, C NEWS…) n'est rendue.
+  const counterText = (await page.locator('header p').first().textContent().catch(() => '')) || '';
+  const counterTotal = parseInt(counterText.replace(/[^0-9]/g, ''), 10);
+  expect(counterTotal, `compteur live 12 ans = ${counterText.trim()} — doit être le sous-ensemble Enfants (< 600)`).toBeLessThan(600);
+  const pills = await page.locator('button.filter-button').allTextContents();
+  expect(pills.join('|'), `catégories visibles sur profil 12 ans : ${pills.join(', ')} — Actualités/Cuisine/Radio/Sport doivent disparaître`).not.toMatch(/Actualités|Cuisine|Radio|Sport|Films|Séries/);
+  expect(pills.join('|')).toMatch(/Enfants/);
+  const adultChannel = page.locator('.channel-card', { hasText: /BFM TV|C NEWS|LCI|France Info/i });
+  expect(await adultChannel.count(), 'aucune chaîne d\'actualité adulte sur un profil 12 ans').toBe(0);
+  await page.screenshot({ path: 'e2e/real/artifacts/p3-live-kids-12.png', fullPage: false });
 });
 
 test('PHASE 1.4 : un profil adulte voit tout le catalogue live (aucun filtre)', async ({ page }) => {
