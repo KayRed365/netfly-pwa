@@ -26,6 +26,7 @@ import {
 import { pipSession, exitPip } from '@/lib/pip-store';
 import '@/styles/player-bridge.css';
 import { APK_URL } from '@/lib/native-download';
+import { resolveTorrentStream, isTorrentUrl } from '@/lib/native-torrent';
 import { isNativeShell } from '@/lib/native-shell';
 
 /**
@@ -282,6 +283,9 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     if(Number.isFinite(Number(t)))audioClockRef.current={t:Number(t),at:Date.now()};};
   // === CHANTIER 5 : mixage audio VO (vidéo) + VF (piste externe) ==========
   const [audioPanel,setAudioPanel]=useState(false);
+  // CHANTIER 14 (mission MKV) : clic sur une source MKV hors shell natif ->
+  // modal explicite « application native requise » + lien APK (jamais muet).
+  const [mkvModal,setMkvModal]=useState(false);
   const [audioMix,setAudioMix]=useState<AudioMixState|null>(null);
   const [audioBusy,setAudioBusy]=useState('');
   const [audioMsg,setAudioMsg]=useState('');
@@ -301,12 +305,18 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   useEffect(()=>{
     if(!audioMix)return;
     const el=audioElRef.current;if(!el)return;
+    // CHANTIER 13 : trace d'audit exigée par la mission — active + latence
+    // réelle entre l'activation et la première lecture (sync=Xms).
+    const t0=performance.now();
+    const syncLog=(kind:string)=>{console.info(`[audio-mix] active, sync=${Math.round(performance.now()-t0)}ms, mode=${kind}, offset=${audioMix.offset}s, vo=${Math.round(voVolume*100)}%, vf=${Math.round(audioMix.volume*100)}%`);};
+    const onFirstPlay=()=>syncLog(el.duration===Infinity||Number.isNaN(el.duration)?'chunked-live':'buffered');
     el.volume=audioMix.volume;
     // Autoplay audible : démarrage muet (toujours autorisé) puis dé-mute —
     // l'extraction serveur peut intervenir HORS geste utilisateur.
     el.muted=true;
     el.src=audioMix.url;el.load();
     const unmute=()=>{el.muted=false;};
+    el.addEventListener('playing',onFirstPlay,{once:true});
     el.addEventListener('playing',unmute,{once:true});
     const unT=window.setTimeout(unmute,1500);
     void el.play().catch(()=>{/* reprise au prochain 'playing' via audioCtl.resume */});
@@ -317,7 +327,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       if(Number.isFinite(want)&&want>=0&&Math.abs(el.currentTime-want)>0.45)el.currentTime=want;
       el.volume=audioMix.volume;
     },800);
-    return()=>{window.clearInterval(id);window.clearTimeout(unT);el.removeEventListener('playing',unmute);try{el.pause();el.removeAttribute('src');el.load();}catch{/* démontage */}};
+    return()=>{window.clearInterval(id);window.clearTimeout(unT);el.removeEventListener('playing',onFirstPlay);el.removeEventListener('playing',unmute);try{el.pause();el.removeAttribute('src');el.load();}catch{/* démontage */}};
   },[audioMix]);
   // Volume VO = volume de la vidéo (pont netfly-embed : case 'volume').
   useEffect(()=>{postToPlayer(ref.current,{netfly:'volume',v:voVolume});},[voVolume,ref]);
@@ -510,6 +520,22 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     const token=++goToken.current;
     const skipped=new Set<number>();
     let i=startI;
+    // CHANTIER 15 (mission torrents) : une source torrent/magnet en shell natif
+    // est résolue PAR LE MOTEUR librqbit AVANT lancement (stream loopback 206
+    // Range). Hors natif, les torrents ne sont même pas dans la liste.
+    const torrentCandidate=listRef.current[startI];
+    if(torrentCandidate&&isTorrentUrl(torrentCandidate.url)){
+      const got=await resolveTorrentStream(torrentCandidate.url,title);
+      if(got){
+        setExtracted(prev=>({...prev,[torrentCandidate.url]:{...torrentCandidate,url:got.streamUrl,label:got.name?`${got.name} · Torrent`:torrentCandidate.label}}));
+        console.log(`[torrent] source « ${torrentCandidate.label||'Torrent'} » streamée par le moteur natif`);
+      } else {
+        console.warn(`[torrent] résolution impossible pour « ${torrentCandidate.label||'Torrent'} » — bascule vers la source suivante`);
+        let j=startI+1;
+        while(j<listRef.current.length&&!playable(listRef.current[j].url))j++;
+        if(j<listRef.current.length){i=j;}else{setFailed(true);setViewBoth('player');return;}
+      }
+    }
     while(i>=0&&i<listRef.current.length&&token===goToken.current){
       const s=listRef.current[i];
       // PHASE 2.5 (QA réelle 2026-12) — SAUT INSTANTANÉ des sources prouvées
@@ -666,7 +692,10 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // Libellé nettoyé : le statut est porté par le badge, pas par le texte.
   const menuLabel=(s:BridgeSource,fallback:string)=>{const parts=(s.label||fallback).split('·').map(p=>p.trim()).filter(p=>p&&!/^(flux direct|flux extrait|lecteur externe|lecteur)$/i.test(p)&&!/^(\d{3,4})p$/i.test(p));return parts.join(' · ')||fallback;};
   const resLabel=(s:BridgeSource)=>{const h=heightOf(s);return h?`${h}p · `:'';};
-  const sourceMenu=menuOpen&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setMenu(false);}}/><div className="pb-srcmenu glass" role="menu" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Sources</h4>{counterText&&<div className="pb-srccount" data-testid="sources-counter">{counterText}</div>}{menuItems.map(({s,i})=>{const direct=playable(s.url);const mkvOnly=mkvBlocked(s.url);return <button key={`${s.url}-${i}`} type="button" role="menuitem" data-testid="source-item" data-source-kind={mkvOnly?'mkv':direct?'direct':'external'} aria-disabled={mkvOnly||undefined} className={i===idx?'on':''} onMouseDown={e=>e.preventDefault()} onClick={()=>{if(!mkvOnly)go(i);}}><span>{menuLabel(s,`Source ${i+1}`)}<small>{resLabel(s)}<span className={direct?'pb-badge pb-badge-direct':'pb-badge pb-badge-external'} data-testid="source-badge">{mkvOnly?'MKV — utilisez l\'app native':direct?'Flux direct':'Lecteur externe'}</span></small></span>{i===idx&&<Check className="h-4 w-4" strokeWidth={2.2}/>}</button>;})}</div></>;
+  const sourceMenu=menuOpen&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setMenu(false);}}/><div className="pb-srcmenu glass" role="menu" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Sources</h4>{counterText&&<div className="pb-srccount" data-testid="sources-counter">{counterText}</div>}{menuItems.map(({s,i})=>{const direct=playable(s.url);const mkvOnly=mkvBlocked(s.url);const isTorrent=typeof isTorrentUrl==='function'&&isTorrentUrl(s.url);return <button key={`${s.url}-${i}`} type="button" role="menuitem" data-testid="source-item" data-source-kind={mkvOnly?'mkv':isTorrent?'torrent':direct?'direct':'external'} aria-disabled={mkvOnly||undefined} className={i===idx?'on':''} onMouseDown={e=>e.preventDefault()} onClick={()=>{if(mkvOnly){setMkvModal(true);}else{go(i);}}}><span>{menuLabel(s,`Source ${i+1}`)}<small>{resLabel(s)}<span className={isTorrent?'pb-badge pb-badge-torrent':direct?'pb-badge pb-badge-direct':'pb-badge pb-badge-external'} data-testid="source-badge">{mkvOnly?'MKV — utilisez l\'app native':isTorrent?'Torrent':direct?'Flux direct':'Lecteur externe'}</span></small></span>{i===idx&&<Check className="h-4 w-4" strokeWidth={2.2}/>}</button>;})}</div></>;
+  // CHANTIER 14 : modal MKV — format non lisible par le navigateur (H.265/AV1,
+  // AC3/EAC3/DTS…), lisible par mpv (EXE) et ExoPlayer (APK).
+  const mkvModalEl=mkvModal&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setMkvModal(false);}}/><div className="pb-srcmenu glass" role="dialog" aria-modal="true" aria-label="Application native requise" data-testid="mkv-modal" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Ce format nécessite l'application native</h4><p className="pb-audio-hint">Cette source est au format MKV/WebM (codecs H.265, AV1, AC3/DTS…) que le navigateur ne décode pas. L'application Netfly (Windows / Android) la lit en HD via mpv ou ExoPlayer.</p><div style={{display:'flex',gap:12,alignItems:'center',marginTop:8}}><a href={APK_URL} target="_blank" rel="noreferrer" data-testid="mkv-modal-apk" style={{textDecoration:'underline',color:'var(--gold-bright,#e8b64c)'}}>Obtenir l'application (APK)</a><button type="button" data-testid="mkv-modal-close" onClick={()=>setMkvModal(false)}>Fermer</button></div></div></>;
   // CHANTIER 5 (QA 2026-12) : panneau Audio — piste courante, ajout d'une
   // piste externe (VO vidéo + VF mixée), volumes séparés, synchro ±30 s.
   const audioTracks=audioPanel?audioTrackCandidates(list,idxRef.current):[];
@@ -681,5 +710,5 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   const toggleDesc=()=>{setDescOpen(v=>{try{localStorage.setItem('netfly_pip_desc_v1',v?'0':'1');}catch{/* ignore */}return !v;});};
   const legacyPip=!floatMode&&pip;
   const metaBody=<>{(descOpen||!floatMode)&&sub&&<p className="pb-meta-sub">{sub}</p>}{(descOpen||!floatMode)&&description&&<p className="pb-meta-desc">{description}</p>}{(descOpen||!floatMode)&&list.length>0&&<p className="pb-meta-src" data-testid="sources-counter-meta">{counterText} · {cur?.label||'Source'}{hosterMode?` · lecteur externe`:' · flux direct'}</p>}{(descOpen||!floatMode)&&realHeight>0&&qualityBadge}{(descOpen||!floatMode)&&nativeDropped>0&&<p className="pb-meta-src pb-native-note" data-testid="native-required" style={{color:'var(--gold-bright,#e8b64c)'}}>App native requise : {nativeDropped} source(s) torrent — <a href={APK_URL} target="_blank" rel="noreferrer" style={{textDecoration:'underline'}}>Obtenir l'application</a></p>}</>;
-  return <div className={(cinema?'pb-backdrop pb-cinema':floatMode?'pb-backdrop pb-float-host':legacyPip?'pb-backdrop pb-pip-backdrop':'pb-backdrop pb-windowed')} data-no-immersive onPointerDownCapture={onNativePipDrag} onClick={e=>{if(windowed&&e.target===e.currentTarget)onClose();}}><div className={floatMode?'pb-window pb-pip pb-pip-drag':legacyPip?'pb-window pb-pip':'pb-window'} data-testid={floatMode?'pip-float':undefined} style={floatMode?pipStyle:undefined} {...(floatMode&&pipDrag?pipDrag:{})}><div className="pb-stage">{frame}{cinema&&realHeight>0&&qualityBadge}{sourceMenu}{audioPanelEl}<audio ref={audioElRef} data-netfly-audio="mix" data-testid="audio-mix-el" preload="auto" hidden></audio><div className="pb-winbar">{list.length>1&&<button type="button" className="glass-button pb-srcbtn" aria-label="Changer de source" aria-haspopup="menu" aria-expanded={menuOpen} onMouseDown={e=>e.preventDefault()} onClick={e=>{e.stopPropagation();setMenu(v=>!v);}}><ListVideo className="h-4 w-4" strokeWidth={1.75}/><span>Sources</span></button>}{!floatMode&&<button type="button" className="glass-button glass-round" aria-label="Mixage audio VO/VF" aria-haspopup="dialog" aria-expanded={audioPanel} data-testid="audio-btn" onMouseDown={e=>e.preventDefault()} onClick={e=>{e.stopPropagation();setAudioPanel(v=>!v);}}><Headphones className="h-4 w-4" strokeWidth={1.75}/></button>}{!floatMode&&<button type="button" className="glass-button glass-round" aria-label={cinema?'Réduire':'Mode cinéma'} onClick={()=>{void toggleCinema();}}>{cinema?<Minimize2 className="h-4 w-4" strokeWidth={1.75}/>:<Maximize2 className="h-4 w-4" strokeWidth={1.75}/>}</button>}<button type="button" className="glass-button glass-round" aria-label={floatMode?'Agrandir le lecteur':'Mode PiP'} aria-pressed={floatMode||pip} onClick={()=>{void togglePip();}}><PictureInPicture2 className="h-4 w-4" strokeWidth={1.75}/></button><button type="button" className="glass-button glass-round" aria-label="Fermer" onClick={()=>{if(pip)void togglePip();if(document.fullscreenElement){const fs=document as Document&{exitFullscreen?:()=>Promise<void>};void fs.exitFullscreen?.().catch(()=>{});}void setShellFullscreen(false).catch(()=>{});onClose();}}><X className="h-4 w-4" strokeWidth={1.75}/></button></div></div>{windowed&&<div className={'pb-meta'+(floatMode&&!descOpen?' pb-meta-collapsed':'')}>{poster&&<img className="pb-meta-poster" src={poster} alt="" loading="lazy"/>}<div className="pb-meta-txt"><div className="pb-meta-titlerow"><h3>{title}</h3>{floatMode&&<button type="button" className="pb-meta-collapse" data-testid="pip-desc-toggle" aria-expanded={descOpen} aria-label={descOpen?'Replier la description':'Déplier la description'} title={descOpen?'Replier la description':'Déplier la description'} onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();toggleDesc();}}>{descOpen?<ChevronUp className="h-4 w-4" strokeWidth={1.75}/>:<ChevronDown className="h-4 w-4" strokeWidth={1.75}/>}</button>}</div>{metaBody}</div></div>}</div></div>;
+  return <div className={(cinema?'pb-backdrop pb-cinema':floatMode?'pb-backdrop pb-float-host':legacyPip?'pb-backdrop pb-pip-backdrop':'pb-backdrop pb-windowed')} data-no-immersive onPointerDownCapture={onNativePipDrag} onClick={e=>{if(windowed&&e.target===e.currentTarget)onClose();}}><div className={floatMode?'pb-window pb-pip pb-pip-drag':legacyPip?'pb-window pb-pip':'pb-window'} data-testid={floatMode?'pip-float':undefined} style={floatMode?pipStyle:undefined} {...(floatMode&&pipDrag?pipDrag:{})}><div className="pb-stage">{frame}{cinema&&realHeight>0&&qualityBadge}{sourceMenu}{audioPanelEl}{mkvModalEl}<audio ref={audioElRef} data-netfly-audio="mix" data-testid="audio-mix-el" preload="auto" hidden></audio><div className="pb-winbar">{list.length>1&&<button type="button" className="glass-button pb-srcbtn" aria-label="Changer de source" aria-haspopup="menu" aria-expanded={menuOpen} onMouseDown={e=>e.preventDefault()} onClick={e=>{e.stopPropagation();setMenu(v=>!v);}}><ListVideo className="h-4 w-4" strokeWidth={1.75}/><span>Sources</span></button>}{!floatMode&&<button type="button" className="glass-button glass-round" aria-label="Mixage audio VO/VF" aria-haspopup="dialog" aria-expanded={audioPanel} data-testid="audio-btn" onMouseDown={e=>e.preventDefault()} onClick={e=>{e.stopPropagation();setAudioPanel(v=>!v);}}><Headphones className="h-4 w-4" strokeWidth={1.75}/></button>}{!floatMode&&<button type="button" className="glass-button glass-round" aria-label={cinema?'Réduire':'Mode cinéma'} onClick={()=>{void toggleCinema();}}>{cinema?<Minimize2 className="h-4 w-4" strokeWidth={1.75}/>:<Maximize2 className="h-4 w-4" strokeWidth={1.75}/>}</button>}<button type="button" className="glass-button glass-round" aria-label={floatMode?'Agrandir le lecteur':'Mode PiP'} aria-pressed={floatMode||pip} onClick={()=>{void togglePip();}}><PictureInPicture2 className="h-4 w-4" strokeWidth={1.75}/></button><button type="button" className="glass-button glass-round" aria-label="Fermer" onClick={()=>{if(pip)void togglePip();if(document.fullscreenElement){const fs=document as Document&{exitFullscreen?:()=>Promise<void>};void fs.exitFullscreen?.().catch(()=>{});}void setShellFullscreen(false).catch(()=>{});onClose();}}><X className="h-4 w-4" strokeWidth={1.75}/></button></div></div>{windowed&&<div className={'pb-meta'+(floatMode&&!descOpen?' pb-meta-collapsed':'')}>{poster&&<img className="pb-meta-poster" src={poster} alt="" loading="lazy"/>}<div className="pb-meta-txt"><div className="pb-meta-titlerow"><h3>{title}</h3>{floatMode&&<button type="button" className="pb-meta-collapse" data-testid="pip-desc-toggle" aria-expanded={descOpen} aria-label={descOpen?'Replier la description':'Déplier la description'} title={descOpen?'Replier la description':'Déplier la description'} onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();toggleDesc();}}>{descOpen?<ChevronUp className="h-4 w-4" strokeWidth={1.75}/>:<ChevronDown className="h-4 w-4" strokeWidth={1.75}/>}</button>}</div>{metaBody}</div></div>}</div></div>;
 }

@@ -118,11 +118,19 @@ export async function extractServerAudio(url: string, referer?: string, budgetMs
     if (!job?.ok || !job.audioId) return null;
     const t0 = Date.now();
     while (Date.now() - t0 < budgetMs) {
-      await new Promise((r) => setTimeout(r, 5000));
+      await new Promise((r) => setTimeout(r, 3000));
       const st = await fetch(`/audio-status?id=${encodeURIComponent(job.audioId)}`, { signal: AbortSignal.timeout(20_000) });
       if (!st.ok) return null;
       const s = (await st.json()) as AudioJobResponse;
       if (s.status === 'done') return s.audioUrl || `/audio-stream/${job.audioId}`;
+      // CHANTIER 13 : STREAMING PUR — on ne attend PAS la fin du téléchargement.
+      // Dès que le resolver a écrit >= 16 Ko de frames ADTS valides dans le
+      // .part.aac, /audio-stream bascule en mode chunked « tail -f » : le
+      // <audio> lit en direct pendant que FFmpeg continue d'extraire.
+      if (s.status === 'running' && typeof s.bytes === 'number' && s.bytes >= 16_384) {
+        console.info(`[audio-mix] streaming progressif démarré à ${s.bytes} o (extraction toujours en cours)`);
+        return s.audioUrl || `/audio-stream/${job.audioId}`;
+      }
       if (s.status === 'error') { console.warn(`[audio-mix] extraction serveur échouée : ${s.error || '?'}`); return null; }
     }
     console.warn('[audio-mix] extraction serveur : délai dépassé');
