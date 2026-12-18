@@ -1,5 +1,5 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch } from './helpers-real';
+import { prodStatus, createRealAccount, installRealSession, realSearch, skipIfUpstreamDead } from './helpers-real';
 
 /**
  * MISSION QA FINALE (suite) — LE VRAI BUG 1 : TOUS LES FLUX EN DIRECT.
@@ -192,6 +192,12 @@ test('Vikings S1E1 : au moins 6 sources sur 10 en flux direct via les 40+ extrac
 
   // 5. Le lecteur s'ouvre ; les extractions BFF démarrent en tâche de fond.
   await expect(page.locator('.pb-backdrop')).toBeVisible({ timeout: 90_000 });
+  // Garde standard : si le catalogue amont n'expose pas au moins 2 sources
+  // (0 jeton = effondrement amont, 1 = menu masqué par design), l'audit est
+  // impossible aujourd'hui — SKIP MOTIVÉ avec la preuve HTTP du catalogue.
+  await skipIfUpstreamDead(page, titleId, {
+    season: 1, episode: 1, title: 'Vikings', original: 'Vikings', year: 2013,
+  });
   await expect(page.locator('.pb-srcbtn')).toBeVisible({ timeout: 30_000 });
 
   // 6. AUDIT RÉEL : les lignes d'audit viennent des réponses /extract capturées

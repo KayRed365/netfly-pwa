@@ -402,10 +402,14 @@ export async function skipIfUpstreamDead(
   if (raced === false || raced === null) {
     const proof = await episodeSourcesProof(titleId, opts);
     console.log('[e2e] preuve HTTP du résolveur :', proof.detail);
-    const upstreamDead = proof.sourcesCount === 0 || proof.playStatus !== 200 || !proof.hasUrl;
+    // CHANTIER 4 (QA 2026-12-18) : un catalogue qui expose MOINS DE 2 sources
+    // rend toute audit de menu impossible — 0 jeton (effondrement amont) ou
+    // 1 seule source (le menu Sources est masqué par design sous 2 entrées).
+    // SKIP MOTIVÉ avec la preuve HTTP — jamais un échec faux de la PWA.
+    const upstreamDead = proof.sourcesCount < 2 || proof.playStatus !== 200 || !proof.hasUrl;
     test.skip(
       upstreamDead,
-      `aucune source affichée par le player et amont résolveur HS aujourd'hui (preuve : ${proof.detail}) — échec amont, pas un bug PWA`,
+      `audit impossible aujourd'hui : le catalogue amont n'expose pas assez de sources (preuve : ${proof.detail}) — échec amont, pas un bug PWA`,
     );
   }
 }
