@@ -47,7 +47,9 @@ export const BUILTIN_REPOS: Array<Omit<ExtRepo, 'enabled' | 'builtin'> & { defau
   { url: 'https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json', name: 'Phisher', note: 'Anime + IPTV + Films (remplace AnimeX, devenu indonésien)', defaultEnabled: true },
   { url: 'https://raw.githubusercontent.com/zzikozz/frenchCS/main/repo.json', name: 'frenchCS (zzikozz)', note: 'Contenu FR', defaultEnabled: true },
   { url: 'https://raw.githubusercontent.com/self-similarity/MegaRepo/builds/repo.json', name: 'MegaRepo', note: 'Le plus gros', defaultEnabled: false },
-  { url: 'https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json', name: 'Phisher', note: 'Anime + IPTV + Films', defaultEnabled: true },
+  // FIX doublon (CHANTIER 12, 2026-12-18) : Phisher était listé DEUX FOIS (même
+  // URL, deux entrées) — la liste des dépôts affichait 2 lignes identiques et
+  // reconcile/install pouvait tourner deux fois. Entrée unique désormais.
   { url: 'https://raw.githubusercontent.com/Sushan64/NetMirror-Extension/builds/Netflix.json', name: 'NetMirror', note: 'Miroirs OTT', defaultEnabled: true },
   { url: 'https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/refs/heads/builds/CNC.json', name: 'CNC Verse', note: 'OTT + MovieBox (branche builds)', defaultEnabled: false },
   { url: 'https://raw.githubusercontent.com/SaurabhKaperwan/CSX/builds/CS.json', name: 'CSX', note: 'CineStream', defaultEnabled: false },

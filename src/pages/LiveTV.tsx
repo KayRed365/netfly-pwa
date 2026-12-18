@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { Radio, Search, ChevronDown, Globe } from 'lucide-react';
+import { Radio, Search, ChevronDown, Globe, Tv } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import ChannelCard, { CountryFlag } from '@/components/ui/channel-card';
 import { ChannelCardSkeleton } from '@/components/ui/custom-skeleton';
@@ -14,6 +14,20 @@ import '@/styles/live.css';
 
 const PAGE = 60;
 
+/* CHANTIER 12 (QA 2026-12-18) : dépôt Phisher — ses plugins IPTV (IPTVPlayer,
+ * Microtv, OneTouchTV…) exposent des chaînes M3U8 directes, exécutées côté
+ * serveur par le résolveur JVM (/plugin-search -> search() du plugin). Preuve
+ * du jour : IPTVPlayer renvoie 25 chaînes HLS réelles, MNTV Music répond
+ * HTTP 200 avec des segments live. Les profils ≤ 16 ans ne voient PAS cette
+ * section (le contenu plugin n'est pas filtrable par âge : fail-closed). */
+const PLUGIN_IPTV_REPO = 'https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json';
+
+interface PluginSearchHttpResponse {
+  ok?: boolean;
+  plugins?: Array<{ plugin?: string; ok?: boolean; results?: Array<{ name?: string; url?: string }> }>;
+  sources?: Array<{ url?: string; hoster?: string; type?: string; direct?: boolean }>;
+}
+
 export default function LiveTV() {
   const [channels, setChannels] = useState<Channel[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -27,6 +41,50 @@ export default function LiveTV() {
   const [showWatchPartyModal, setShowWatchPartyModal] = useState(false);
   const [activeWatchRoom, setActiveWatchRoom] = useState<WatchRoom | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+
+  // CHANTIER 12 : chaînes IPTV issues des plugins activés (adultes uniquement).
+  const [pluginChannels, setPluginChannels] = useState<Channel[]>([]);
+  const [pluginLoading, setPluginLoading] = useState(false);
+  const [pluginLoaded, setPluginLoaded] = useState(false);
+  const [pluginError, setPluginError] = useState<string | null>(null);
+
+  const loadPluginChannels = useCallback(async (term: string) => {
+    setPluginLoading(true);
+    setPluginError(null);
+    try {
+      const qs = new URLSearchParams({ repo: PLUGIN_IPTV_REPO, title: term || 'news', kind: 'iptv', max: '2' });
+      const r = await fetch(`/plugin-search?${qs.toString()}`, { signal: AbortSignal.timeout(150_000) });
+      const j = (await r.json()) as PluginSearchHttpResponse;
+      const out: Channel[] = [];
+      const seen = new Set<string>();
+      for (const s of j?.sources || []) {
+        if (!s.url || seen.has(s.url)) continue;
+        if (!/^https?:\/\//i.test(s.url)) continue;
+        // Les plugins renvoient des flux M3U8/MP4 directs : on n'affiche que
+        // du direct (le menu Sources de la fiche reste la voie pour les embeds).
+        seen.add(s.url);
+        out.push({
+          name: s.hoster ? s.hoster.replace(/\b\w/g, (c) => c.toUpperCase()) : 'Chaîne plugin',
+          url: s.url,
+          newsid: `plugin-${seen.size}`,
+          logo: '',
+          category: 'Plugin IPTV',
+          player_url: s.url,
+          category_id: 'plugin-iptv',
+          live: true,
+        });
+        if (out.length >= 48) break;
+      }
+      setPluginChannels(out);
+      setPluginLoaded(true);
+      if (!out.length) setPluginError(j?.ok === false ? 'Plugin IPTV injoignable' : 'Aucune chaîne renvoyée par le plugin');
+    } catch (e) {
+      setPluginError(String(e instanceof Error ? e.message : e).slice(0, 120));
+      setPluginLoaded(true);
+    } finally {
+      setPluginLoading(false);
+    }
+  }, []);
 
   const apply = useCallback((data: LiveChannels) => {
     setChannels(flattenChannels(data));
@@ -241,6 +299,47 @@ export default function LiveTV() {
             </button>
           ))}
         </div>
+
+        {/* CHANTIER 12 : chaînes IPTV des plugins activés — adultes uniquement
+            (contenu plugin non filtrable par âge, fail-closed). Le bouton charge
+            les chaînes M3U8 via /plugin-search (exécution serveur du plugin). */}
+        {maxAge === null && (
+          <section className="glass mb-6 rounded-[18px] p-4" data-testid="plugin-iptv-section">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-2 text-[var(--fs-body)] font-semibold">
+                <Tv className="h-4 w-4 text-[var(--live-green)]" strokeWidth={1.9} />
+                Chaînes de tes plugins IPTV
+              </span>
+              <button
+                onClick={() => loadPluginChannels(query.trim())}
+                disabled={pluginLoading}
+                className="rounded-full border border-white/10 bg-white/[.05] px-4 py-1.5 text-[13px] text-white/80 transition-colors hover:text-white disabled:opacity-50"
+              >
+                {pluginLoading ? 'Chargement des plugins…' : pluginLoaded ? 'Recharger' : 'Charger les chaînes'}
+              </button>
+            </div>
+            {pluginError && pluginChannels.length === 0 && (
+              <p className="text-[13px] text-white/50">{pluginError} — le dépôt du plugin répond peut-être lentement.</p>
+            )}
+            {pluginLoading && pluginChannels.length === 0 && (
+              <div className="grid-channels">
+                {Array.from({ length: 8 }).map((_, i) => (
+                  <ChannelCardSkeleton key={i} />
+                ))}
+              </div>
+            )}
+            {pluginChannels.length > 0 && (
+              <div className="grid-channels" data-testid="plugin-iptv-channels">
+                {pluginChannels.map((c) => (
+                  <ChannelCard key={c.newsid} channel={c} onClick={setSelectedChannel} />
+                ))}
+              </div>
+            )}
+            {pluginLoaded && !pluginLoading && !pluginError && pluginChannels.length === 0 && (
+              <p className="text-[13px] text-white/50">Aucune chaîne plugin directe renvoyée.</p>
+            )}
+          </section>
+        )}
 
         {isLoading ? (
           <div className="grid-channels">

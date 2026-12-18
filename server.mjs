@@ -808,11 +808,18 @@ async function repoPlugins(repoUrl) {
   return out;
 }
 
-/** Priorité mission : Senpai Stream en tête, ensuite les autres (ordre stable). */
-function orderPlugins(plugins, queryLower) {
+/** Priorité mission : Senpai Stream en tête, ensuite les autres (ordre stable).
+ * CHANTIER 12 : `kind=iptv` — priorité aux plugins IPTV/M3U8 (IPTVPlayer,
+ * Microtv, OneTouchTV, QuickIPTV…) pour la TV en direct de la PWA. */
+function orderPlugins(plugins, queryLower, kind) {
   const score = (p) => {
     const n = p.name.toLowerCase();
     let s = 0;
+    if (kind === 'iptv') {
+      if (/iptv/.test(n)) s += 100;
+      if (/m3u|tv$|tvplayer|microtv|onetouch/.test(n)) s += 60;
+      return s;
+    }
     if (n.includes('senpai')) s += 100;
     if (queryLower && (queryLower.includes('black clover') || queryLower.includes('one piece') || queryLower.includes('naruto')) && (n.includes('anime') || n.includes('nebryx') || n.includes('papadu'))) s += 20;
     return s;
@@ -838,6 +845,8 @@ async function handlePluginSearch(req, res) {
   const title = (q.get('title') || '').slice(0, 120);
   const singlePlugin = (q.get('plugin') || '').slice(0, 500);
   const repoUrl = (q.get('repo') || '').slice(0, 500);
+  // CHANTIER 12 : kind=iptv -> priorité aux plugins IPTV/M3U8 (Live TV).
+  const kind = (q.get('kind') || '').slice(0, 12) === 'iptv' ? 'iptv' : null;
   const maxPlugins = Math.min(Number(q.get('max') || 4) || 4, 8);
   const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || '?';
   const now = Date.now();
@@ -852,7 +861,7 @@ async function handlePluginSearch(req, res) {
     else if (repoUrl) {
       const all = await repoPlugins(repoUrl);
       const needle = title.toLowerCase();
-      targets = orderPlugins(all, needle).slice(0, maxPlugins);
+      targets = orderPlugins(all, needle, kind).slice(0, maxPlugins);
     }
     if (!targets.length) return send(res, 200, JSON.stringify({ ok: true, plugins: [], sources: [] }), cors);
     const jobs = targets.map(async (p) => {
@@ -878,7 +887,9 @@ async function handlePluginSearch(req, res) {
           const m = d.match(/https?:\/\/[^\s"']+\.(?:m3u8|mp4)(?:\?[^\s"']*)?/i);
           if (m) direct = m[0];
         } catch { /* pas un JSON-URL */ }
-        if (direct) sources.push({ url: direct, hoster: p.plugin, provider: p.plugin, lang: 'VO', quality: null, type: /\.m3u8/i.test(direct) ? 'hls' : 'mp4', direct: true, via: 'plugin' });
+        // CHANTIER 12 : le NOM de la chaîne (IPTV) est dans r.name — sans lui
+        // le Live TV afficherait « IPTVPlayer » pour chaque chaîne.
+        if (direct) sources.push({ url: direct, hoster: r.name || p.plugin, provider: p.plugin, lang: 'VO', quality: null, type: /\.m3u8/i.test(direct) ? 'hls' : 'mp4', direct: true, via: 'plugin' });
       }
     }
     return send(res, 200, JSON.stringify({ ok: true, title, plugins, sources }), cors);
