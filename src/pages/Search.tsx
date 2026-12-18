@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Search as SearchIcon, X, Clock, Film, Tv, Layers } from 'lucide-react';
+import { Search as SearchIcon, X, Clock, Film, Tv, Layers, Magnet } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import TitleCard from '@/components/ui/title-card';
 import FlameIcon from '@/components/ui/flame-icon';
 import { MediaCardSkeleton } from '@/components/ui/custom-skeleton';
+import PlayerBridge from '@/components/player/PlayerBridge';
+import { isTorrentUrl } from '@/lib/native-torrent';
 import { clearSearchHistory } from '@/lib/api';
 import { searchTitles, type TitleCard as Card } from '@/lib/catalog';
 import { getSuggestions } from '@/lib/catalog-extra';
@@ -33,6 +35,12 @@ export default function Search() {
   const [recent, setRecent] = useState<Card[]>([]);
   const [hasSearched, setHasSearched] = useState(false);
   const [hot, setHot] = useState<string[]>([]);
+  const [torrentOpen, setTorrentOpen] = useState(false);
+
+  // CHANTIER 15 : un magnet / .torrent collé dans la recherche est reconnu
+  // automatiquement — une carte dédiée propose de lancer le stream natif
+  // (librqbit côté EXE, moteur Rust embarqué côté APK ; sur PWA pure le
+  // lecteur affiche « App native requise » avec le lien APK).
 
   useEffect(() => {
     setRecent(getRecentTitles());
@@ -68,6 +76,9 @@ export default function Search() {
   }, [query, run]);
 
   const remember = useCallback((item: Card) => setRecent(addRecentTitle(item)), []);
+
+  const magnetQuery = isTorrentUrl(query.trim()) ? query.trim() : '';
+  const openTorrent = useCallback(() => setTorrentOpen(true), []);
 
   const visible = results.filter((item) => activeTab === 'all' || item.kind === activeTab);
   const counts = {
@@ -106,6 +117,26 @@ export default function Search() {
             )}
           </div>
         </div>
+
+        {magnetQuery && (
+          <div className="page-x mt-6">
+            <button
+              type="button"
+              data-testid="torrent-card"
+              onClick={openTorrent}
+              className="glass flex w-full items-center gap-4 rounded-2xl p-4 text-left transition-colors hover:border-[rgba(210,174,109,.45)]"
+            >
+              <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl" style={{ background: 'rgba(139,92,246,.18)' }}>
+                <Magnet className="h-6 w-6 text-purple-400" strokeWidth={1.75} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium" style={{ color: 'var(--gold-bright,#e8b64c)' }}>Torrent détecté</span>
+                <span className="block truncate text-[var(--fs-meta)] text-muted-foreground" data-testid="torrent-name">{magnetQuery.slice(0, 80)}</span>
+              </span>
+              <span className="pb-badge pb-badge-torrent shrink-0">Torrent · stream natif</span>
+            </button>
+          </div>
+        )}
 
         {!hasSearched && (
           <>
@@ -201,6 +232,14 @@ export default function Search() {
               )}
             </section>
           </>
+        )}
+        {torrentOpen && (
+          <PlayerBridge
+            sources={[{ url: magnetQuery, label: 'Torrent', lang: '' }]}
+            title="Torrent"
+            kind="movie"
+            onClose={() => setTorrentOpen(false)}
+          />
         )}
       </div>
     </div>
