@@ -38,21 +38,25 @@ async function cwOrder(page: Page): Promise<string[]> {
   });
 }
 
-/** La progression du titre est-elle réellement enregistrée (lecture réelle) ? */
-async function progressSaved(page: Page, titleId: string, budgetMs = 25_000): Promise<boolean> {
+/** La progression du titre est-elle réellement enregistrée APRÈS `since` ? */
+async function progressSavedAfter(page: Page, titleId: string, since: number, budgetMs = 40_000): Promise<boolean> {
   const t0 = Date.now();
   while (Date.now() - t0 < budgetMs) {
-    const ok = await page.evaluate((id) => {
+    const ok = await page.evaluate(({ id, min }) => {
       try {
         const keys = Object.keys(localStorage).filter((k) => k.startsWith('continueWatching::'));
         for (const k of keys) {
-          const v = JSON.parse(localStorage.getItem(k) || '[]') as Array<{ url?: string; title?: string }>;
-          if (Array.isArray(v) && v.some((i) => i.url === `/t/${id}`)) return true;
+          const v = JSON.parse(localStorage.getItem(k) || '[]') as Array<{ url?: string; lastWatched?: number }>;
+          if (Array.isArray(v)) {
+            const hit = v.find((i) => i.url === `/t/${id}`);
+            if (hit && (hit.lastWatched || 0) > min) return true;
+          }
         }
-        const legacy = JSON.parse(localStorage.getItem('continueWatching') || '[]') as Array<{ url?: string }>;
-        return Array.isArray(legacy) && legacy.some((i) => i.url === `/t/${id}`);
+        const legacy = JSON.parse(localStorage.getItem('continueWatching') || '[]') as Array<{ url?: string; lastWatched?: number }>;
+        const hit = Array.isArray(legacy) ? legacy.find((i) => i.url === `/t/${id}`) : null;
+        return !!(hit && (hit.lastWatched || 0) > min);
       } catch { return false; }
-    }, titleId);
+    }, { id: titleId, min: since });
     if (ok) return true;
     await page.waitForTimeout(1500);
   }
@@ -68,10 +72,12 @@ async function watchEpisode(page: Page, t: PairTitle): Promise<'played' | 'no-so
   const watch = page.getByRole('button', { name: /Regarder S1\s*É1\b/ }).first();
   await expect(watch).toBeVisible({ timeout: 60_000 });
   if (!(await watch.isEnabled())) return 'no-source';
+  const openedAt = Date.now();
   await watch.click();
   await expect(page.locator('.pb-backdrop')).toBeVisible({ timeout: 90_000 });
-  // Lecture réelle : la progression doit s'écrire (progress/track -> localStorage).
-  const saved = await progressSaved(page, t.id, 30_000);
+  // Lecture réelle : la progression doit s'écrire APRÈS l'ouverture
+  // (bump d'ouverture + progress/track -> localStorage).
+  const saved = await progressSavedAfter(page, t.id, openedAt, 40_000);
   await page.waitForTimeout(4000); // laisse la lecture réelle avancer
   const close = page.locator('button[aria-label="Fermer"]').first();
   await close.click();
@@ -175,6 +181,7 @@ test('CHANTIER 6 : regarder A puis B -> B en tête ; relancer A -> A en 1er (SPA
   //    session, sans recharger ni naviguer).
   const resumeBtn = page.locator(`button[aria-label="Reprendre ${A.name}"]`).first();
   await expect(resumeBtn).toBeVisible({ timeout: 30_000 });
+  const resumedAt = Date.now();
   await resumeBtn.click();
   // La reprise peut échouer silencieusement si aucune source ne répond
   // aujourd'hui (toast « Aucune source ne répond ») — SKIP MOTIVÉ, pas un bug.
@@ -184,9 +191,9 @@ test('CHANTIER 6 : regarder A puis B -> B en tête ; relancer A -> A en 1er (SPA
     test.skip(true, `reprise de « ${A.name} » sans lecteur ouvert (aucune source ne répond — amont) — SKIP MOTIVÉ`);
     return;
   }
-  const saved2 = await progressSaved(page, A.id, 30_000);
-  await page.waitForTimeout(4000);
-  // La rangée sous la modale doit DÉJÀ être re-trie (événement temps réel).
+  // Bump d'ouverture : la progression doit être réellement RAfraîchie.
+  const saved2 = await progressSavedAfter(page, A.id, resumedAt, 40_000);
+  // La rangée sous la modale doit être re-trie (événement temps réel).
   const liveOrder = await cwOrder(page);
   log('ordre live sous la modale (relance A) :', JSON.stringify(liveOrder));
   await page.locator('button[aria-label="Fermer"]').first().click();

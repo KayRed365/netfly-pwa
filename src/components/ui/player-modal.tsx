@@ -134,10 +134,11 @@ export default function PlayerModal({ isOpen, onClose, title, streamingOptions, 
   // CHANTIER 6 (QA 2026-12) : DÈS LE DÉMARRAGE de la lecture, le titre
   // remonte en tête de « Continuer à regarder » (lastWatched = maintenant,
   // progression conservée) — pas seulement au bout de 5 s de lecture.
+  // AUCUN garde de fraîcheur : relancer immédiatement la série qu'on vient
+  // de fermer DOIT la faire remonter (c'est le bug utilisateur).
   useEffect(() => {
     if (!isOpen || !key || live || isTrailer) return;
     const prev = getContinueWatching().find((i) => i.url === key);
-    if (prev && Date.now() - (prev.lastWatched || 0) < 60_000) return; // déjà tout frais
     saveProgress({
       type: ep ? 'series' : 'movie',
       url: key,
