@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch } from './helpers-real';
+import { prodStatus, createRealAccount, installRealSession, realSearch, skipIfUpstreamDead } from './helpers-real';
 import fs from 'node:fs';
 
 /**
@@ -105,6 +105,11 @@ test('PHASE 2.5 : Cowboy Bebop S1E1 — chaque source joue ou bascule, échecs l
   test.skip(!(await watch.isEnabled()), 'S1E1 non lançable dans le vrai catalogue aujourd\'hui');
   await watch.click();
   await expect(page.locator('.pb-backdrop')).toBeVisible({ timeout: 90_000 });
+  // Garde standard (QA 2026-12-18) : catalogue amont < 2 sources -> SKIP MOTIVÉ
+  // avec preuve HTTP (le menu Sources est masqué sous 2 entrées).
+  await skipIfUpstreamDead(page, titleId, {
+    season: 1, episode: 1, title: 'Cowboy Bebop', original: 'Cowboy Bebop', year: 1998,
+  });
   await expect(page.locator('.pb-srcbtn')).toBeVisible({ timeout: 60_000 });
 
   // Compteur stabilisé (extraction live pendant la lecture).
