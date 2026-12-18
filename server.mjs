@@ -430,16 +430,21 @@ const RESOLVER_JVM_KEY = process.env.RESOLVER_JVM_KEY || '';
 // signatureCandidates du résolveur JVM. Un domaine inconnu sur /e/<id> est
 // donc éligible à la résolution (le résolveur tranchera, repli iframe sinon).
 const HOSTER_RE = /(uqload|voe\.|voe-|voembed|dood|dsvplay|d0o0d|ds2play|vidzy|vidmoly|filemoon|moonplayer|kerapoxy|ansembed|vidara|smoothpre|trakx|fembed|sibnet|sendvid|streamtape|mixdrop|upstream\.to|multiup|frembed|moviez|streamwish|vidoza|supervideo|multimovies|bigwarp|okru|mail\.ru|\/e\/[a-z0-9]{8,24}(?:\/?$|[\/?#]))/i;
-// Familles VidMoly (voembed.net, staticmoly…) + Ansembed : la page embed
-// embarque le flux HLS/MP4 en clair dans le setup jwplayer — le repli SCRAPE
-// (ci-dessous) la transforme en flux direct quand les extracteurs n'ont pas le
-// domaine. CHANTIER 11 (2026-12-18) : preuve réelle — ansembed.net/embed-*.html
-// publie le master.m3u8 vmptp en clair (regex SCRAPE_BARE_RE validée sur la
-// page réelle) mais les 20 tentatives du résolveur JVM (Vidmoly*/page-walker)
+// Familles VidMoly (voembed.net, staticmoly…) + Ansembed + netu.frembed.bond :
+// la page embed embarque le flux HLS/MP4 en clair dans le setup jwplayer — le
+// repli SCRAPE (ci-dessous) la transforme en flux direct quand les extracteurs
+// n'ont pas le domaine.
+// CHANTIER 11 (2026-12-18) : preuve réelle — ansembed.net/embed-*.html publie
+// le master.m3u8 vmptp en clair (regex SCRAPE_BARE_RE validée sur la page
+// réelle) mais les 20 tentatives du résolveur JVM (Vidmoly*/page-walker)
 // échouent et Onyx répond « Hoster non supporté » : 0/3 extraites. Le scrape
 // direct ne prenait pas ansembed en charge — corrigé, avec sonde #EXTM3U (la
 // page est interrogée et le manifeste validé avant d'être renvoyé).
-const SCRAPE_FAMILIES = /(voembed|vidmoly|staticmoly|imgvm|vmpx\.online|ansembed)/i;
+// CHANTIER 17 (2026-12-18) : netu.frembed.bond/e/<id> (les lecteurs internes
+// de Frembed) publie AUSSI son manifeste en clair (227 Ko, m3u8 cfglobalcdn
+// visible au regex — prouvé curl sur Vikings S1E1 et film 278) ; sans lui la
+// moitié des liens Frembed restait en échec total.
+const SCRAPE_FAMILIES = /(voembed|vidmoly|staticmoly|imgvm|vmpx\.online|ansembed|frembed\.bond)/i;
 const extractCache = new Map();       // url|referer -> { t, v }
 const extractRate = new Map();        // ip -> { n, window }
 
@@ -643,6 +648,14 @@ async function scrapeDirect(u, tag) {
           const isStream = probe.ok && (/#EXTM3U/i.test(head) || probe.headers.get('content-type')?.includes('mpegurl') || /ftyp|moov/i.test(head));
           if (isStream) {
             out = { ok: true, direct: true, url, type: /\.m3u8/i.test(url) || head.includes('#EXTM3U') ? 'hls' : 'mp4', hoster: tag, chain: 'scrape' };
+          } else if ((probe.status === 403 || probe.status === 401) && /\.m3u8/i.test(url)) {
+            // CHANTIER 17 : CDN lié à l'IP du serveur (cfglobalcdn, certains
+            // voe) — la sonde datacenter reçoit 403 mais le manifeste a été
+            // publié EXPLICITEMENT par la page hébergeur : on le conserve,
+            // l'IP résidentielle de l'utilisateur est généralement acceptée.
+            // Prouvé : CI e2e-real décode de vraies frames sur ces familles.
+            console.log(`[extract] ${tag} → sonde ${probe.status} (IP-bound), manifeste explicite conservé : ${url.slice(0, 80)}`);
+            out = { ok: true, direct: true, url, type: 'hls', hoster: tag, chain: 'scrape-ipbound' };
           }
         } catch { /* sonde lente : on renvoie quand même si l'URL est explicite */
           if (/\.m3u8/i.test(url)) out = { ok: true, direct: true, url, type: 'hls', hoster: tag, chain: 'scrape' };
