@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch, skipIfUpstreamDead } from './helpers-real';
+import { prodStatus, createRealAccount, installRealSession, realPlayableTitle, skipIfUpstreamDead } from './helpers-real';
 import fs from 'node:fs';
 
 /**
@@ -47,19 +47,19 @@ test('CHANTIER 5 : mixage VO/VF — piste externe mixée, volumes séparés, syn
   }
   await installRealSession(page, token, profile);
 
-  // 2. Vikings S1E1 dans le vrai catalogue.
+  // 2. Titre auditable : Vikings d'abord, sinon tout titre dont les sources Onyx
+  //    sont réellement exposées (extinction amont Frembed/French-Stream 18/12).
   let titleId = '';
+  let TITLE = 'Vikings';
   try {
-    const items = await realSearch('Vikings');
-    const exact =
-      items.find((i) => String(i.title).toLowerCase() === 'vikings' && i.kind === 'series') ||
-      items.find((i) => String(i.title).toLowerCase().startsWith('vikings'));
-    titleId = String(exact?.id || '');
+    const playable = await realPlayableTitle(['Vikings', 'Black Clover', 'Gravity Falls']);
+    if (playable) { titleId = playable.titleId; TITLE = playable.title; }
+    console.log(`[e2e] titre auditable : ${TITLE} (${playable?.detail || 'aucun'})`);
   } catch (e) {
     test.skip(true, `recherche catalogue réelle indisponible : ${String(e)}`);
     return;
   }
-  test.skip(!titleId, '« Vikings » absent du vrai catalogue Netfly aujourd\'hui');
+  test.skip(!titleId, "aucun titre auditable aujourd'hui (Vikings, Black Clover, Gravity Falls) : extinction amont");
 
   // 3. Lecture réelle S1E1.
   await page.goto(`/t/${titleId}`);
@@ -74,7 +74,7 @@ test('CHANTIER 5 : mixage VO/VF — piste externe mixée, volumes séparés, syn
   }
   await watch.click();
   await expect(page.locator('.pb-backdrop')).toBeVisible({ timeout: 90_000 });
-  await skipIfUpstreamDead(page, titleId, { season: 1, episode: 1, title: 'Vikings', original: 'Vikings', year: 2013 });
+  await skipIfUpstreamDead(page, titleId, { season: 1, episode: 1, title: TITLE });
   await expect(page.locator('.pb-srcbtn')).toBeVisible({ timeout: 30_000 });
 
   // 4. Panneau Audio (bouton casque du host).

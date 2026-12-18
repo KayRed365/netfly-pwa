@@ -391,6 +391,12 @@ export async function raceSourceButtonOrFailCard(
  *   amont HS    -> SKIP MOTIVÉ (échec amont, jamais un échec faux de la PWA) ;
  *   amont sain  -> pas de skip : le test continue et restera rouge si la PWA
  *                  n'affiche rien (vrai bug PWA).
+ *
+ * MISSION 2026-12-18 : le catalogue BFF (/api/v2/...) n'est PAS la seule source
+ * du lecteur — le « bras rapide » Onyx (catalog search + sources) alimente le
+ * menu directement (Black Clover : 13 sources réelles affichées alors que le
+ * catalogue BFF expose 0 jeton). Le skip ne se déclenche donc que si LES DEUX
+ * voies sont mortes, preuve HTTP à l'appui.
  */
 export async function skipIfUpstreamDead(
   page: Page,
@@ -402,14 +408,96 @@ export async function skipIfUpstreamDead(
   if (raced === false || raced === null) {
     const proof = await episodeSourcesProof(titleId, opts);
     console.log('[e2e] preuve HTTP du résolveur :', proof.detail);
-    // CHANTIER 4 (QA 2026-12-18) : un catalogue qui expose MOINS DE 2 sources
-    // rend toute audit de menu impossible — 0 jeton (effondrement amont) ou
-    // 1 seule source (le menu Sources est masqué par design sous 2 entrées).
-    // SKIP MOTIVÉ avec la preuve HTTP — jamais un échec faux de la PWA.
-    const upstreamDead = proof.sourcesCount < 2 || proof.playStatus !== 200 || !proof.hasUrl;
+    const fast = await fastArmSources(opts);
+    console.log('[e2e] preuve HTTP du bras rapide Onyx :', fast.detail);
+    // CHANTIER 4 (QA 2026-12-18) : le lecteur est auditable dès qu'UNE voie
+    // expose au moins 2 sources. Skip MOTIVÉ seulement si les deux sont mortes.
+    const upstreamDead = (proof.sourcesCount < 2 || proof.playStatus !== 200 || !proof.hasUrl) && !fast.ok;
     test.skip(
       upstreamDead,
-      `audit impossible aujourd'hui : le catalogue amont n'expose pas assez de sources (preuve : ${proof.detail}) — échec amont, pas un bug PWA`,
+      `audit impossible aujourd'hui : aucune source jouable ni côté catalogue (preuve : ${proof.detail}) ni côté bras rapide Onyx (preuve : ${fast.detail}) — échec amont, pas un bug PWA`,
     );
   }
+}
+
+/**
+ * Sources exposées par le « bras rapide » du lecteur : Onyx /api/catalog/search
+ * puis /api/catalog/sources (le chemin exact utilisé par src/lib/extractors.ts).
+ * C'est cette voie qui alimente le menu quand le catalogue BFF est sec.
+ */
+export async function fastArmSources(
+  opts: { season: number; episode: number; title: string; original?: string | null; year?: number | null },
+): Promise<{ ok: boolean; count: number; detail: string }> {
+  const PLAYER_URL = 'https://netfly-player-production.up.railway.app';
+  const variants = [opts.title, ...(opts.original ? [opts.original] : [])];
+  const norm = (x: string) => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  try {
+    for (const q of variants) {
+      // Comme src/lib/extractors.ts (extractedSources) : le lecteur interroge
+      // le groupe VOD (frembed...) ET le groupe anime (Anime-Sama, VoirAnime).
+      // Sans group=anime, Black Clover ne renvoie que le film Frembed (mort) —
+      // les 12 sources réelles viennent du groupe anime.
+      for (const group of [undefined, 'anime']) {
+        const sq = new URLSearchParams({ q });
+        if (group) sq.set('group', group);
+        const s = await fetch(`${PLAYER_URL}/api/catalog/search?${sq}`, { signal: AbortSignal.timeout(20_000) });
+        if (!s.ok) continue;
+        const sj = (await s.json().catch(() => null)) as { entries?: Array<{ title?: string; refs?: unknown[] }> } | null;
+        const entries = sj?.entries || [];
+        const wanted = norm(opts.title);
+        const pick =
+          entries.find((e) => norm(String(e.title || '')) === wanted && Array.isArray(e.refs) && e.refs.length) ||
+          entries.find((e) => Array.isArray(e.refs) && e.refs.length);
+        if (!pick?.refs?.length) continue;
+        const params = new URLSearchParams({ refs: JSON.stringify(pick.refs), sa: String(opts.season || 1), epi: String(opts.episode || 1) });
+        const r = await fetch(`${PLAYER_URL}/api/catalog/sources?${params}`, { signal: AbortSignal.timeout(40_000) });
+        if (!r.ok) continue;
+        const rj = (await r.json().catch(() => null)) as { sources?: Array<{ url?: string; success?: boolean }> } | null;
+        const list = (rj?.sources || []).filter((x) => x?.url && x?.success !== false);
+        if (list.length >= 2) {
+          return { ok: true, count: list.length, detail: `${list.length} source(s) Onyx pour « ${pick.title} »${group ? ` [${group}]` : ''}` };
+        }
+        // 0 ou 1 source : on continue — le groupe suivant (anime) peut faire
+        // mieux, et 1 source seule n'est pas auditable (menu masqué sous 2).
+      }
+    }
+    return { ok: false, count: 0, detail: 'aucune entrée Onyx avec sources (groupes vod + anime)' };
+  } catch (e) {
+    return { ok: false, count: 0, detail: `bras rapide injoignable : ${String(e).slice(0, 100)}` };
+  }
+}
+
+/**
+ * MISSION 2026-12-18 : choix du titre auditable. Les specs historiques
+ * épinglées sur « Vikings » sautaient à chaque extinction amont (Frembed mort,
+ * French-Stream 403) — or le lecteur est audit sur N'IMPORTE QUEL titre dont
+ * les sources sont réellement exposées (Black Clover : 13 sources aujourd'hui).
+ * La liste suit l'ordre historique : Vikings d'abord (non-régression), puis
+ * les titres connus jouables aujourd'hui, preuve Onyx à l'appui.
+ */
+export async function realPlayableTitle(candidates: Array<string>): Promise<{
+  titleId: string;
+  title: string;
+  detail: string;
+} | null> {
+  for (const wanted of candidates) {
+    try {
+      const items = await realSearch(wanted);
+      const norm = (x: string) => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const needle = norm(wanted);
+      const exact =
+        items.find((i) => norm(i.title) === needle && i.kind === 'series') ||
+        items.find((i) => norm(i.title) === needle) ||
+        items.find((i) => norm(i.title).startsWith(needle) && i.kind === 'series');
+      const titleId = String(exact?.id || '');
+      if (!titleId) continue;
+      const fast = await fastArmSources({ season: 1, episode: 1, title: String(exact.title) });
+      if (fast.ok) {
+        return { titleId, title: String(exact.title), detail: fast.detail };
+      }
+    } catch {
+      /* candidat suivant */
+    }
+  }
+  return null;
 }

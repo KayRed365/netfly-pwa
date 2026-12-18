@@ -1,5 +1,5 @@
 import { test, expect, type Frame, type Page } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch, skipIfUpstreamDead, isRealPlayerFrame } from './helpers-real';
+import { prodStatus, createRealAccount, installRealSession, realPlayableTitle, skipIfUpstreamDead, isRealPlayerFrame } from './helpers-real';
 
 /**
  * PHASE 2.1 (QA réelle 2026-12-17) — refonte des PARAMÈTRES.
@@ -93,13 +93,13 @@ test('PHASE 2.1 : taille des sous-titres réglée dans /settings → appliquée 
     }, { timeout: 25_000, message: 'subSize/subPosX jamais persistés dans Supabase' })
     .toEqual([150, 70]);
 
-  // 5. Vikings : le lecteur reçoit la NOUVELLE taille et la nouvelle position.
-  const items = await realSearch('Vikings');
-  const exact =
-    items.find((i) => String(i.title).toLowerCase() === 'vikings' && i.kind === 'series') ||
-    items.find((i) => String(i.title).toLowerCase().startsWith('vikings'));
-  const titleId = String(exact?.id || '');
-  test.skip(!titleId, '« Vikings » absent du vrai catalogue Netfly aujourd\'hui');
+  // 5. Titre auditable : Vikings d'abord, sinon tout titre dont les sources Onyx
+  //    sont réellement exposées (extinction amont Frembed/French-Stream 18/12).
+  const playable = await realPlayableTitle(['Vikings', 'Black Clover', 'Gravity Falls']);
+  test.skip(!playable, "aucun titre auditable aujourd'hui (Vikings, Black Clover, Gravity Falls) : extinction amont");
+  const titleId = playable!.titleId;
+  const TITLE = playable!.title;
+  console.log(`[e2e] titre auditable : ${TITLE} (${playable!.detail})`);
   await page.goto(`/t/${titleId}`);
   await expect(page.locator('[data-testid="app-root"]')).toBeVisible({ timeout: 45_000 });
   const season1 = page.getByRole('button', { name: /^Saison 1\b/ }).first();
@@ -110,7 +110,7 @@ test('PHASE 2.1 : taille des sous-titres réglée dans /settings → appliquée 
   await watch.click();
   await expect(page.locator('.pb-backdrop')).toBeVisible({ timeout: 90_000 });
   await skipIfUpstreamDead(page, titleId, {
-    season: 1, episode: 1, title: 'Vikings', original: 'Vikings', year: 2013,
+    season: 1, episode: 1, title: TITLE,
   });
   const frame = await playerFrame(page);
 

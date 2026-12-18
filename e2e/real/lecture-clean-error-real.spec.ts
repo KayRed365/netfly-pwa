@@ -1,5 +1,5 @@
 import { test, expect, type Frame } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch, skipIfUpstreamDead, isRealPlayerFrame } from './helpers-real';
+import { prodStatus, createRealAccount, installRealSession, realPlayableTitle, skipIfUpstreamDead, isRealPlayerFrame } from './helpers-real';
 
 /**
  * BUG 1.2 (QA réelle 2026-12) — au clic « Lecture », une erreur de type
@@ -87,17 +87,16 @@ test('BUG 1.2 : Vikings S1E1 — aucun message technique pendant les échecs de 
   await installRealSession(page, account.token, account.profile);
 
   let titleId = '';
+  let TITLE = 'Vikings';
   try {
-    const items = await realSearch('Vikings');
-    const exact =
-      items.find((i) => String(i.title).toLowerCase() === 'vikings' && i.kind === 'series') ||
-      items.find((i) => String(i.title).toLowerCase().startsWith('vikings'));
-    titleId = String(exact?.id || '');
+    const playable = await realPlayableTitle(['Vikings', 'Black Clover', 'Gravity Falls']);
+    if (playable) { titleId = playable.titleId; TITLE = playable.title; }
+    console.log(`[e2e] titre auditable : ${TITLE} (${playable?.detail || 'aucun'})`);
   } catch (e) {
     test.skip(true, `recherche catalogue réelle indisponible : ${String(e)}`);
     return;
   }
-  test.skip(!titleId, '« Vikings » absent du vrai catalogue Netfly aujourd\'hui');
+  test.skip(!titleId, "aucun titre auditable aujourd'hui (Vikings, Black Clover, Gravity Falls) : extinction amont");
 
   await page.goto(`/t/${titleId}`);
   await expect(page.locator('[data-testid="app-root"]')).toBeVisible({ timeout: 45_000 });
@@ -115,7 +114,7 @@ test('BUG 1.2 : Vikings S1E1 — aucun message technique pendant les échecs de 
   // n'existe et l'audit UX d'échec n'a pas de cadre à auditer — preuve HTTP
   // puis SKIP MOTIVÉ quand l'amont est HS (échec amont, pas un bug PWA).
   await skipIfUpstreamDead(page, titleId, {
-    season: 1, episode: 1, title: 'Vikings', original: 'Vikings', year: 2013,
+    season: 1, episode: 1, title: TITLE,
   });
 
   const pf = await playerFrame(page);

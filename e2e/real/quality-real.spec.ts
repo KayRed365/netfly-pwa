@@ -1,5 +1,5 @@
 import { test, expect, type Frame, type Page } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch, skipIfUpstreamDead, isRealPlayerFrame } from './helpers-real';
+import { prodStatus, createRealAccount, installRealSession, realPlayableTitle, skipIfUpstreamDead, isRealPlayerFrame } from './helpers-real';
 
 /**
  * PHASE 2.2 (QA réelle 2026-12-17) — la qualité AFFICHÉE est la qualité JOUÉE.
@@ -46,12 +46,15 @@ test('PHASE 2.2 : le badge « Qualité réelle » affiche la hauteur réellement
   }
   await installRealSession(page, account.token, account.profile as never);
 
-  const items = await realSearch('Vikings');
-  const exact =
-    items.find((i) => String(i.title).toLowerCase() === 'vikings' && i.kind === 'series') ||
-    items.find((i) => String(i.title).toLowerCase().startsWith('vikings'));
-  const titleId = String(exact?.id || '');
-  test.skip(!titleId, '« Vikings » absent du vrai catalogue Netfly aujourd\'hui');
+  // MISSION 2026-12-18 : Vikings d'abord (non-régression), puis les titres dont
+  // les sources sont réellement exposées aujourd'hui (extinction amont Frembed
+  // + French-Stream documentée). Le badge qualité s'audite sur TOUT titre jouable.
+  const playable = await realPlayableTitle(['Vikings', 'Black Clover', 'Gravity Falls']);
+  test.skip(!playable, "aucun titre auditable aujourd'hui (Vikings, Black Clover, Gravity Falls) : extinction amont, preuves HTTP dans les logs");
+  const titleId = playable!.titleId;
+  const TITLE = playable!.title;
+  console.log(`[e2e] titre auditable : ${TITLE} (${playable!.detail})`);
+  test.skip(!titleId, 'aucun titre jouable dans le vrai catalogue Netfly aujourd\'hui');
 
   await page.goto(`/t/${titleId}`);
   await expect(page.locator('[data-testid="app-root"]')).toBeVisible({ timeout: 45_000 });
@@ -63,7 +66,7 @@ test('PHASE 2.2 : le badge « Qualité réelle » affiche la hauteur réellement
   await watch.click();
   await expect(page.locator('.pb-backdrop')).toBeVisible({ timeout: 90_000 });
   await skipIfUpstreamDead(page, titleId, {
-    season: 1, episode: 1, title: 'Vikings', original: 'Vikings', year: 2013,
+    season: 1, episode: 1, title: TITLE,
   });
   const frame = await playerFrame(page);
 
@@ -80,36 +83,55 @@ test('PHASE 2.2 : le badge « Qualité réelle » affiche la hauteur réellement
   // scénario « label vs réel ». La hauteur du MENU peut venir de la sonde
   // (probed) et non du label : on lit le TEXTE DU LABEL seul pour savoir si
   // l'amont DECLARE une résolution (c'est lui que [quality-mismatch] juge).
+  //
+  // MISSION 2026-12-18 : certaines sources annoncées sont MORTES en amont
+  // (Uqload 403 aujourd'hui) — un utilisateur réel clique la suivante. Le test
+  // suit le même chemin : parcourir les directes de la plus haute annoncée à
+  // la plus basse, et s'arrêter à la première qui décode réellement (≥3 s).
   await page.locator('.pb-srcbtn').click();
   const itemsMenu = page.locator('[data-testid="source-item"][data-source-kind="direct"]');
   await expect(itemsMenu.first()).toBeVisible({ timeout: 10_000 });
   const n = await itemsMenu.count();
-  let pick = 0;
-  let best = -1;
-  let labelDeclared = 0;
+  const ranked: Array<{ i: number; label: string; declared: number; menuH: number }> = [];
   for (let i = 0; i < n; i++) {
     const el = itemsMenu.nth(i);
     const info = await el.evaluate((node) => {
       const span = node.querySelector('span');
-      const small = span?.querySelector('small');
       const label = (span?.childNodes[0]?.textContent || '').trim();
       return { label, menu: (node.textContent || '').replace(/\s+/g, ' ') };
     }).catch(() => ({ label: '', menu: '' }));
-    const menuH = (info.menu.match(/(\d{3,4})p/) || [])[1];
-    const labelH = (info.label.match(/(2160|1440|1080|720|576|480|360|240)\s*p/i) || [])[1];
-    const h = menuH ? parseInt(menuH, 10) : 0;
-    if (h > best) { best = h; pick = i; labelDeclared = labelH ? parseInt(labelH, 10) : 0; }
+    const menuH = parseInt((info.menu.match(/(\d{3,4})p/) || [])[1] || '0', 10);
+    const labelH = parseInt((info.label.match(/(2160|1440|1080|720|576|480|360|240)\s*p/i) || [])[1] || '0', 10);
+    ranked.push({ i, label: info.label, declared: labelH, menuH: menuH || labelH });
   }
-  const pickedText = ((await itemsMenu.nth(pick).textContent().catch(() => '')) || '').replace(/\s+/g, ' ');
-  const declared = labelDeclared;
-  await itemsMenu.nth(pick).click();
+  ranked.sort((a, b) => (b.menuH || 0) - (a.menuH || 0));
 
-  // ≥ 3 s de lecture sur la source choisie, puis mesure réelle.
-  await page.waitForTimeout(3_500);
-  const realHeight = await frame.evaluate(() => (document.querySelector('video') as HTMLVideoElement | null)?.videoHeight || 0);
+  let realHeight = 0;
+  let pickedText = '';
+  let declared = 0;
+  for (const cand of ranked.slice(0, 5)) {
+    // Le menu se RECONSTRUIT après chaque clic (les flux extraits remplacent
+    // les iframes mortes) : les indices deviennent obsolètes — on reclique par
+    // LIBELLÉ, comme un utilisateur relit le menu.
+    await page.locator('.pb-srcbtn').click();
+    const target = itemsMenu.filter({ hasText: cand.label }).first();
+    if (!(await target.isVisible().catch(() => false))) continue;
+    await target.click();
+    await page.waitForTimeout(3_500);
+    const h = await frame.evaluate(() => (document.querySelector('video') as HTMLVideoElement | null)?.videoHeight || 0);
+    console.log(`[e2e] source « ${cand.label} » annoncée=${cand.declared || '?'}p décodée=${h}p`);
+    if (h > 0) {
+      realHeight = h;
+      pickedText = cand.label;
+      declared = cand.declared;
+      break;
+    }
+    // Source morte : le pont re-sélectionne ou l'utilisateur passe à la
+    // suivante — on rouvre le menu et on essaie la candidate suivante.
+  }
   expect(
     realHeight,
-    `aucune hauteur réellement décodée après 3 s sur « ${pickedText} »`,
+    `aucune source directe ne décode après essai de ${Math.min(5, ranked.length)} candidates (menu : ${ranked.map((r) => r.label).join(' | ')})`,
   ).toBeGreaterThan(0);
   test.info().annotations.push({ type: 'measure', description: `source annoncée=${declared || '?'}p · réel=${realHeight}p` });
 

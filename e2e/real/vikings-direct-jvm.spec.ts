@@ -1,5 +1,5 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch, skipIfUpstreamDead } from './helpers-real';
+import { prodStatus, createRealAccount, installRealSession, realPlayableTitle, skipIfUpstreamDead } from './helpers-real';
 
 /**
  * MISSION QA FINALE (suite) — LE VRAI BUG 1 : TOUS LES FLUX EN DIRECT.
@@ -93,18 +93,16 @@ test('Vikings S1E1 : au moins 6 sources sur 10 en flux direct via les 40+ extrac
 
   // 2. Le vrai catalogue doit connaître « Vikings » aujourd'hui, sinon SKIP justifié.
   let titleId = '';
+  let TITLE = 'Vikings';
   try {
-    const items = await realSearch('Vikings');
-    const exact =
-      items.find((i) => String(i.title).toLowerCase() === 'vikings' && i.kind === 'series') ||
-      items.find((i) => String(i.title).toLowerCase().startsWith('vikings'));
-    titleId = String(exact?.id || '');
+    const playable = await realPlayableTitle(['Vikings', 'Black Clover', 'Gravity Falls']);
+    if (playable) { titleId = playable.titleId; TITLE = playable.title; }
+    console.log(`[e2e] titre auditable : ${TITLE} (${playable?.detail || 'aucun'})`);
   } catch (e) {
-    log('recherche catalogue indisponible :', String(e).slice(0, 200));
     test.skip(true, `recherche catalogue réelle indisponible : ${String(e)}`);
     return;
   }
-  test.skip(!titleId, '« Vikings » absent du vrai catalogue Netfly aujourd\'hui');
+  test.skip(!titleId, "aucun titre auditable aujourd'hui (Vikings, Black Clover, Gravity Falls) : extinction amont");
   log('titleId réel :', titleId);
 
   // 3. AUDIT RÉEL en passthrough : l'app elle-même appelle le BFF /extract pour
@@ -196,7 +194,7 @@ test('Vikings S1E1 : au moins 6 sources sur 10 en flux direct via les 40+ extrac
   // (0 jeton = effondrement amont, 1 = menu masqué par design), l'audit est
   // impossible aujourd'hui — SKIP MOTIVÉ avec la preuve HTTP du catalogue.
   await skipIfUpstreamDead(page, titleId, {
-    season: 1, episode: 1, title: 'Vikings', original: 'Vikings', year: 2013,
+    season: 1, episode: 1, title: TITLE,
   });
   await expect(page.locator('.pb-srcbtn')).toBeVisible({ timeout: 30_000 });
 

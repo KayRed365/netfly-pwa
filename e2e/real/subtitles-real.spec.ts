@@ -1,5 +1,5 @@
 import { test, expect, type Frame } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch, skipIfUpstreamDead, isRealPlayerFrame } from './helpers-real';
+import { prodStatus, createRealAccount, installRealSession, realPlayableTitle, skipIfUpstreamDead, isRealPlayerFrame } from './helpers-real';
 
 /**
  * BUG 2 (QA réelle 2026-12) — « cliquer sur un sous-titre ne l'active pas ».
@@ -55,19 +55,19 @@ test('Vikings S1E1 : cliquer sur un sous-titre l\'active réellement', async ({ 
   }
   await installRealSession(page, account.token, account.profile);
 
-  // 2. Le vrai catalogue doit connaître « Vikings » aujourd'hui, sinon SKIP.
+  // 2. Titre auditable : Vikings d'abord, puis tout titre dont les sources
+  //    Onyx sont réellement exposées (extinction amont documentée 18/12).
   let titleId = '';
+  let TITLE = 'Vikings';
   try {
-    const items = await realSearch('Vikings');
-    const exact =
-      items.find((i) => String(i.title).toLowerCase() === 'vikings' && i.kind === 'series') ||
-      items.find((i) => String(i.title).toLowerCase().startsWith('vikings'));
-    titleId = String(exact?.id || '');
+    const playable = await realPlayableTitle(['Vikings', 'Black Clover', 'Gravity Falls']);
+    if (playable) { titleId = playable.titleId; TITLE = playable.title; }
+    console.log(`[e2e] titre auditable : ${TITLE} (${playable?.detail || 'aucun'})`);
   } catch (e) {
     test.skip(true, `recherche catalogue réelle indisponible : ${String(e)}`);
     return;
   }
-  test.skip(!titleId, '« Vikings » absent du vrai catalogue Netfly aujourd\'hui');
+  test.skip(!titleId, "aucun titre auditable aujourd'hui (Vikings, Black Clover, Gravity Falls) : extinction amont");
 
   // 3. Fiche -> Saison 1 -> Épisode 1, comme un utilisateur.
   await page.goto(`/t/${titleId}`);
@@ -88,7 +88,7 @@ test('Vikings S1E1 : cliquer sur un sous-titre l\'active réellement', async ({ 
   // n'existe et le clic sous-titre est impossible — preuve HTTP puis SKIP
   // MOTIVÉ quand l'amont est HS (échec amont, pas un bug PWA).
   await skipIfUpstreamDead(page, titleId, {
-    season: 1, episode: 1, title: 'Vikings', original: 'Vikings', year: 2013,
+    season: 1, episode: 1, title: TITLE,
   });
 
   // 4. La vraie <video> du lecteur doit jouer (HLS réel, pas de mock).

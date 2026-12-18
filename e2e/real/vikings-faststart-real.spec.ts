@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch, episodeSourcesProof, waitForRealPlayerFrame } from './helpers-real';
+import { prodStatus, createRealAccount, installRealSession, realSearch, realPlayableTitle, episodeSourcesProof, waitForRealPlayerFrame } from './helpers-real';
 
 /**
  * PHASE 2.1 RÉÉVALUÉE (recadrage 17/12 — « Vikings S1E1 met 20+ s à démarrer »).
@@ -88,17 +88,21 @@ test.describe('PHASE 2.1 réelle — Vikings : première image décodée < 8 s s
     let titleId = '';
     let titleMeta = { title: 'Vikings', original: null as string | null, year: null as number | null };
     try {
-      const items = await realSearch('Vikings');
-      const exact =
-        items.find((i) => String(i.title).toLowerCase() === 'vikings' && i.kind === 'series') ||
-        items.find((i) => String(i.title).toLowerCase().startsWith('vikings'));
-      titleId = String(exact?.id || '');
-      if (exact) titleMeta = { title: String(exact.title || 'Vikings'), original: (exact.original_title as string) || null, year: (exact.year as number) || null };
+      // Vikings d'abord, puis tout titre dont les sources Onyx sont réellement
+      // exposées (extinction amont Frembed/French-Stream documentée 18/12).
+      const playable = await realPlayableTitle(['Vikings', 'Black Clover', 'Gravity Falls']);
+      if (playable) titleId = playable.titleId;
+      if (titleId) {
+        const items = await realSearch(titleMeta.title === 'Vikings' && playable?.title !== 'Vikings' ? (playable!.title) : 'Vikings');
+        const exact = items.find((i) => String(i.id) === titleId);
+        if (exact) titleMeta = { title: String(exact.title || 'Vikings'), original: (exact.original_title as string) || null, year: (exact.year as number) || null };
+      }
+      console.log(`[e2e] titre auditable : ${titleMeta.title} (${playable?.detail || 'aucun'})`);
     } catch (e) {
       test.skip(true, `recherche catalogue réelle indisponible : ${String(e)}`);
       return;
     }
-    test.skip(!titleId, '« Vikings » absent du vrai catalogue Netfly aujourd\'hui');
+    test.skip(!titleId, "aucun titre auditable aujourd'hui (Vikings, Black Clover, Gravity Falls) : extinction amont");
 
     await page.goto(`/t/${titleId}`);
     await expect(page.locator('[data-testid="app-root"]')).toBeVisible({ timeout: 45_000 });

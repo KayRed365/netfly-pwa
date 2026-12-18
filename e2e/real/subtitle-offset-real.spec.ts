@@ -1,5 +1,5 @@
 import { test, expect, type Frame } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch, skipIfUpstreamDead, isRealPlayerFrame } from './helpers-real';
+import { prodStatus, createRealAccount, installRealSession, realPlayableTitle, skipIfUpstreamDead, isRealPlayerFrame } from './helpers-real';
 
 /**
  * PHASE 2 (QA réelle 2026-12) — sous-titres :
@@ -34,12 +34,16 @@ async function openVikingsPlayer(
 ): Promise<{ frame: Frame; titleId: string }> {
   await installRealSession(page, token, profile as never);
   let titleId = '';
-  const items = await realSearch('Vikings');
-  const exact =
-    items.find((i) => String(i.title).toLowerCase() === 'vikings' && i.kind === 'series') ||
-    items.find((i) => String(i.title).toLowerCase().startsWith('vikings'));
-  titleId = String(exact?.id || '');
-  test.skip(!titleId, '« Vikings » absent du vrai catalogue Netfly aujourd\'hui');
+  let TITLE = 'Vikings';
+  try {
+    const playable = await realPlayableTitle(['Vikings', 'Black Clover', 'Gravity Falls']);
+    if (playable) { titleId = playable.titleId; TITLE = playable.title; }
+    console.log(`[e2e] titre auditable : ${TITLE} (${playable?.detail || 'aucun'})`);
+  } catch (e) {
+    test.skip(true, `recherche catalogue réelle indisponible : ${String(e)}`);
+    return;
+  }
+  test.skip(!titleId, "aucun titre auditable aujourd'hui (Vikings, Black Clover, Gravity Falls) : extinction amont");
   await page.goto(`/t/${titleId}`);
   await expect(page.locator('[data-testid="app-root"]')).toBeVisible({ timeout: 45_000 });
   const season1 = page.getByRole('button', { name: /^Saison 1\b/ }).first();
@@ -53,7 +57,7 @@ async function openVikingsPlayer(
   // n'existe et le réglage d'offset n'a pas de cadre — preuve HTTP puis SKIP
   // MOTIVÉ quand l'amont est HS (échec amont, pas un bug PWA).
   await skipIfUpstreamDead(page, titleId, {
-    season: 1, episode: 1, title: 'Vikings', original: 'Vikings', year: 2013,
+    season: 1, episode: 1, title: TITLE,
   });
   const frame = await playerFrame(page);
   await expect

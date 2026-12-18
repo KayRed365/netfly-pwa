@@ -1,5 +1,5 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch, skipIfUpstreamDead } from './helpers-real';
+import { prodStatus, createRealAccount, installRealSession, realPlayableTitle, skipIfUpstreamDead } from './helpers-real';
 
 /**
  * BUG 1 (QA réelle 2026-12) — PERTE DE SOURCES sur Vikings S1E1 (10 -> 2).
@@ -58,17 +58,16 @@ test('Vikings S1E1 : le menu Sources affiche TOUTES les sources, pas seulement c
 
   // 2. Le vrai catalogue doit connaître « Vikings » aujourd'hui, sinon SKIP justifié.
   let titleId = '';
+  let TITLE = 'Vikings';
   try {
-    const items = await realSearch('Vikings');
-    const exact =
-      items.find((i) => String(i.title).toLowerCase() === 'vikings' && i.kind === 'series') ||
-      items.find((i) => String(i.title).toLowerCase().startsWith('vikings'));
-    titleId = String(exact?.id || '');
+    const playable = await realPlayableTitle(['Vikings', 'Black Clover', 'Gravity Falls']);
+    if (playable) { titleId = playable.titleId; TITLE = playable.title; }
+    console.log(`[e2e] titre auditable : ${TITLE} (${playable?.detail || 'aucun'})`);
   } catch (e) {
     test.skip(true, `recherche catalogue réelle indisponible : ${String(e)}`);
     return;
   }
-  test.skip(!titleId, '« Vikings » absent du vrai catalogue Netfly aujourd\'hui');
+  test.skip(!titleId, "aucun titre auditable aujourd'hui (Vikings, Black Clover, Gravity Falls) : extinction amont");
 
   // 3. Capture EN PASSTHROUGH des sources brutes du Player (trafic réel inchangé).
   let rawCount = 0;
@@ -116,7 +115,7 @@ test('Vikings S1E1 : le menu Sources affiche TOUTES les sources, pas seulement c
   // de run -> aucune source affichée. Preuve HTTP d'abord, SKIP MOTIVÉ si
   // l'amont est HS, échec strict si l'amont est sain (vrai bug PWA).
   await skipIfUpstreamDead(page, titleId, {
-    season: 1, episode: 1, title: 'Vikings', original: 'Vikings', year: 2013,
+    season: 1, episode: 1, title: TITLE,
   });
   await expect(page.locator('.pb-srcbtn')).toBeVisible({ timeout: 30_000 });
   await page.locator('.pb-srcbtn').click();
