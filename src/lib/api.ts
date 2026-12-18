@@ -323,6 +323,14 @@ export interface WatchingItem {
 // profil actif (voir profile-storage.ts). Chaque profil a sa propre liste ;
 // le mode invité retombe sur la clé historique partagée.
 
+/** Événement de rafraîchissement « Continuer à regarder » (retri temps réel). */
+export const CONTINUE_WATCHING_EVENT = 'netfly:cw-changed';
+
+/** Notifie les vues ouvertes (Index, fiche) que « Continuer à regarder » a changé. */
+function notifyContinueWatching(): void {
+  try { window.dispatchEvent(new CustomEvent(CONTINUE_WATCHING_EVENT)); } catch { /* SSR */ }
+}
+
 export function getContinueWatching(): WatchingItem[] {
   const v = readScopedJson<WatchingItem[]>(SCOPED.continueWatching, []);
   return Array.isArray(v) ? v : [];
@@ -339,13 +347,15 @@ export function saveProgress(item: Omit<WatchingItem, 'lastWatched'>) {
 
   const updatedItem = { ...item, progress, lastWatched: Date.now() };
 
+  // CHANTIER 6 (QA 2026-12) : le titre relancé remonte EN TÊTE de la liste
+  // (dernier regard d'abord) — plus « le titre reste derrière ».
   if (existing > -1) {
-    continueWatching[existing] = updatedItem;
-  } else {
-    continueWatching.unshift(updatedItem);
+    continueWatching.splice(existing, 1);
   }
+  continueWatching.unshift(updatedItem);
 
   writeScopedJson(SCOPED.continueWatching, continueWatching.slice(0, 20));
+  notifyContinueWatching();
 }
 
 export function updateWatchProgress(url: string, currentTime: number, duration: number) {
@@ -353,15 +363,18 @@ export function updateWatchProgress(url: string, currentTime: number, duration: 
   const existing = continueWatching.findIndex((i) => i.url === url);
 
   if (existing > -1) {
+    const prev = continueWatching[existing];
     const progress = duration > 0 ? Math.min(100, Math.round((currentTime / duration) * 100)) : 0;
-    continueWatching[existing] = {
-      ...continueWatching[existing],
+    continueWatching.splice(existing, 1);
+    continueWatching.unshift({
+      ...prev,
       progress,
       currentTime,
       duration,
       lastWatched: Date.now(),
-    };
+    });
     writeScopedJson(SCOPED.continueWatching, continueWatching);
+    notifyContinueWatching();
   }
 }
 

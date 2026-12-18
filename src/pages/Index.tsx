@@ -32,6 +32,7 @@ import { cardsAllowedForKid, isAgeRestricted, kidMaxAge } from '@/lib/kids-filte
 import {
   getLiveChannels,
   getContinueWatching,
+  CONTINUE_WATCHING_EVENT,
   getMovieDetails,
   type Channel,
   type WatchingItem,
@@ -295,6 +296,15 @@ export default function Index() {
   const closeResume = useCallback(() => {
     setResumePlayer(null);
     setContinueWatching(getContinueWatching());
+  }, []);
+
+  // CHANTIER 6 (QA 2026-12) : le titre relancé remonte en 1re position
+  // IMMÉDIATEMENT (même session, sans recharger) — chaque écriture de
+  // progression (saveProgress) déclenche l'événement, la rangée se re-trie.
+  useEffect(() => {
+    const refresh = () => setContinueWatching(getContinueWatching());
+    window.addEventListener(CONTINUE_WATCHING_EVENT, refresh);
+    return () => window.removeEventListener(CONTINUE_WATCHING_EVENT, refresh);
   }, []);
 
   // Phase 4.1 (QA 2026-12) : une œuvre ne peut apparaître qu'UNE fois sur

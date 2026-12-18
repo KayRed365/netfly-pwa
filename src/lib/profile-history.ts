@@ -47,7 +47,9 @@ export async function syncContinueUpsert(item: WatchingItem): Promise<boolean> {
     p_poster_url: item.cover || null,
     p_backdrop_url: null,
   });
-  return Boolean(result?.ok === true);
+  // CHANTIER 6 : la fonction SQL RETURNS TABLE — PostgREST renvoie la LIGNE
+  // écrite (pas {ok:true}). La présence d'un id/title_id prouve la réussite.
+  return Boolean(result && (result.ok === true || result.id || result.title_id));
 }
 
 export async function syncHistoryUpsert(item: WatchingItem): Promise<boolean> {
@@ -66,7 +68,8 @@ export async function syncHistoryUpsert(item: WatchingItem): Promise<boolean> {
     p_source_url: item.url,
     p_poster_url: item.cover || null,
   });
-  return Boolean(result?.ok === true);
+  // CHANTIER 6 : même convention RETURNS TABLE que profile_continue_upsert.
+  return Boolean(result && (result.ok === true || result.id || result.title_id));
 }
 
 export async function syncContinueRemove(url: string): Promise<boolean> {
@@ -90,8 +93,13 @@ export async function fetchContinueWatching(limit = 20): Promise<WatchingItem[] 
     p_profile_id: ctx.profileId,
     p_limit: limit,
   });
-  if (!result || result.ok !== true || !Array.isArray(result.items)) return null;
-  return result.items.map((row: any) => ({
+  // CHANTIER 6 : RETURNS TABLE -> PostgREST renvoie un TABLEAU NU. L'ancien
+  // test `result.ok === true && Array.isArray(result.items)` ne pouvait JAMAIS
+  // être vrai : l'hydratation depuis le nuage était muette (le miroir écrivait
+  // côté base mais la liste n'était jamais relue).
+  const items = Array.isArray(result) ? result : Array.isArray(result?.items) ? result.items : null;
+  if (!items) return null;
+  return items.map((row: any) => ({
     type: row.media_type === 'series' ? 'series' : 'movie',
     url: String(row.title_id || ''),
     title: String(row.title_name || ''),

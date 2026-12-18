@@ -143,7 +143,10 @@ function mirrorContinueWatching(value: unknown): void {
   }, null);
   if (!newest || !newest.url) return;
 
-  const fingerprint = `${newest.url}|${Math.floor(newest.currentTime || 0)}|${Math.floor(newest.progress || 0)}`;
+  // CHANTIER 6 : le fingerprint inclut lastWatched — un simple (re)démarrage
+  // de lecture (même position) doit rafraîchir last_watched_at côté nuage,
+  // sinon le titre relancé reste derrière sur les autres appareils.
+  const fingerprint = `${newest.url}|${Math.floor(newest.currentTime || 0)}|${Math.floor(newest.progress || 0)}|${Math.floor((newest.lastWatched || 0) / 60000)}`;
   const seenKey = `${profileId}:${newest.url}`;
   if (lastSent.get(seenKey) === fingerprint) return;
   lastSent.set(seenKey, fingerprint);
