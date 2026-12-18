@@ -430,10 +430,16 @@ const RESOLVER_JVM_KEY = process.env.RESOLVER_JVM_KEY || '';
 // signatureCandidates du résolveur JVM. Un domaine inconnu sur /e/<id> est
 // donc éligible à la résolution (le résolveur tranchera, repli iframe sinon).
 const HOSTER_RE = /(uqload|voe\.|voe-|voembed|dood|dsvplay|d0o0d|ds2play|vidzy|vidmoly|filemoon|moonplayer|kerapoxy|ansembed|vidara|smoothpre|trakx|fembed|sibnet|sendvid|streamtape|mixdrop|upstream\.to|multiup|frembed|moviez|streamwish|vidoza|supervideo|multimovies|bigwarp|okru|mail\.ru|\/e\/[a-z0-9]{8,24}(?:\/?$|[\/?#]))/i;
-// Familles VidMoly (voembed.net, staticmoly…) : la page embed embarque le flux
-// HLS/MP4 en clair dans le setup jwplayer — le repli SCRAPE (ci-dessous) la
-// transforme en flux direct quand les extracteurs n'ont pas le domaine.
-const SCRAPE_FAMILIES = /(voembed|vidmoly|staticmoly|imgvm|vmpx\.online)/i;
+// Familles VidMoly (voembed.net, staticmoly…) + Ansembed : la page embed
+// embarque le flux HLS/MP4 en clair dans le setup jwplayer — le repli SCRAPE
+// (ci-dessous) la transforme en flux direct quand les extracteurs n'ont pas le
+// domaine. CHANTIER 11 (2026-12-18) : preuve réelle — ansembed.net/embed-*.html
+// publie le master.m3u8 vmptp en clair (regex SCRAPE_BARE_RE validée sur la
+// page réelle) mais les 20 tentatives du résolveur JVM (Vidmoly*/page-walker)
+// échouent et Onyx répond « Hoster non supporté » : 0/3 extraites. Le scrape
+// direct ne prenait pas ansembed en charge — corrigé, avec sonde #EXTM3U (la
+// page est interrogée et le manifeste validé avant d'être renvoyé).
+const SCRAPE_FAMILIES = /(voembed|vidmoly|staticmoly|imgvm|vmpx\.online|ansembed)/i;
 const extractCache = new Map();       // url|referer -> { t, v }
 const extractRate = new Map();        // ip -> { n, window }
 
