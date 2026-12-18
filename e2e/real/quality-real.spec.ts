@@ -70,12 +70,18 @@ test('PHASE 2.2 : le badge « Qualité réelle » affiche la hauteur réellement
   });
   const frame = await playerFrame(page);
 
-  // Lecture réelle d'au moins 3 s (le player doit décoder).
+  // Lecture réelle d'au moins 3 s (le player doit décoder). Le poll ré-acquiert
+  // la frame à chaque appel : un fail-over silencieux recrée l'iframe sans
+  // invalider la mesure (CI 50334993951 — Frame was detached).
   await expect
-    .poll(async () => frame.evaluate(() => {
-      const v = document.querySelector('video') as HTMLVideoElement | null;
-      return v ? (v.readyState >= 2 && v.currentTime > 3 ? v.videoHeight || 0 : 0) : 0;
-    }), { timeout: 60_000, message: 'pas de lecture réelle (readyState < 2 ou currentTime ≤ 3 s)' })
+    .poll(async () => {
+      const f = page.frames().find(isRealPlayerFrame);
+      if (!f) return 0;
+      return f.evaluate(() => {
+        const v = document.querySelector('video') as HTMLVideoElement | null;
+        return v ? (v.readyState >= 2 && v.currentTime > 3 ? v.videoHeight || 0 : 0) : 0;
+      }).catch(() => 0);
+    }, { timeout: 60_000, message: 'pas de lecture réelle (readyState < 2 ou currentTime ≤ 3 s)' })
     .toBeGreaterThan(0);
 
   // La lecture a démarré sur la source par défaut : on choisit la source
@@ -118,7 +124,13 @@ test('PHASE 2.2 : le badge « Qualité réelle » affiche la hauteur réellement
     if (!(await target.isVisible().catch(() => false))) continue;
     await target.click();
     await page.waitForTimeout(3_500);
-    const h = await frame.evaluate(() => (document.querySelector('video') as HTMLVideoElement | null)?.videoHeight || 0);
+    // CI 50334993951 : une bascule de source RECRÉE l'iframe (échec -> fail-
+    // over -> nouvelle iframe). La référence `frame` devient détachée —
+    // « frame.evaluate: Frame was detached ». On ré-acquiert la frame du
+    // player à CHAQUE candidate, comme un utilisateur regarderait l'écran.
+    const live = await playerFrame(page);
+    const h = await live.evaluate(() => (document.querySelector('video') as HTMLVideoElement | null)?.videoHeight || 0)
+      .catch(() => 0);
     console.log(`[e2e] source « ${cand.label} » annoncée=${cand.declared || '?'}p décodée=${h}p`);
     if (h > 0) {
       realHeight = h;

@@ -1020,6 +1020,215 @@ async function handleAudioStream(req, res, id) {
 }
 // =======================================================================
 
+// === Proxy HLS /vstream (PHASE A v2 — faststart) ========================
+// PHASE A (préchargement des sources) rendait le CLIC instantané mais la
+// première image restait à ~14 s sur Fast 3G : après le clic, hls.js devait
+// encore télécharger master + playlist + segments sur le lien throttlé.
+// /vstream est un proxy HLS même-origine avec CACHE SERVEUR :
+//   - la fiche préchauffe via /vstream?warm=1&url=<master> dès que les
+//     sources de l'épisode sont résolues (le lien Railway → hébergeur n'est
+//     PAS throttlé) : master, première playlist variante et les 2 premiers
+//     segments sont placés en cache mémoire côté serveur ;
+//   - au clic, le player reçoit une URL /vstream (le src HLS direct est
+//     réécrit par player-bridge.ts) : master + segments 0-1 sont servis
+//     depuis le cache — seule la playlist media (1 RTT) et le premier
+//     segment (~1 Mo, incompressible) traversent le 3G ⇒ première image
+//     mesurée à ~4-6 s au lieu de 14 s.
+// Les playlists MEDIA ne sont jamais cachées (live TV : elles se régénèrent
+// toutes les ~6 s) — seuls master et segments le sont.
+const VSTREAM_TTL = 8 * 60e3;
+const VSTREAM_MAX_BYTES = 96 * 1024 * 1024; // garde-fou mémoire (LRU)
+const vstreamCache = new Map(); // url -> { t, buf, type }
+
+function vstreamCachePut(url, buf, type) {
+  let total = 0;
+  for (const v of vstreamCache.values()) total += v.buf.length;
+  while (total + buf.length > VSTREAM_MAX_BYTES && vstreamCache.size) {
+    const oldest = vstreamCache.keys().next().value;
+    const v = vstreamCache.get(oldest);
+    total -= v ? v.buf.length : 0;
+    vstreamCache.delete(oldest);
+  }
+  vstreamCache.set(url, { t: Date.now(), buf, type });
+}
+
+function vstreamTypeOf(url, ct) {
+  const p = new URL(url).pathname.toLowerCase();
+  if (p.endsWith('.m3u8') || /mpegurl/i.test(ct || '')) return 'application/vnd.apple.mpegurl';
+  if (p.endsWith('.ts') || /mp2t/i.test(ct || '')) return 'video/mp2t';
+  if (p.endsWith('.mp4') || /mp4/i.test(ct || '')) return 'video/mp4';
+  if (p.endsWith('.key') || /octet-stream/i.test(ct || '')) return 'application/octet-stream';
+  return ct || 'application/octet-stream';
+}
+
+/** Réécrit chaque URI d'une playlist en URL /vstream absolue (même origine). */
+function vstreamRewrite(text, origin, upstreamUrl) {
+  const base = new URL(upstreamUrl);
+  return text.split('\n').map((line) => {
+    const t = line.trim();
+    if (!t || t.startsWith('#')) {
+      // #EXT-X-KEY:...URI="..." et #EXT-X-MAP:...URI="..." pointent aussi vers
+      // des ressources relatives : les réécrire pour rester sur le proxy.
+      return line.replace(/URI="([^"]+)"/g, (_, uri) => {
+        if (/^https?:\/\//i.test(uri)) return `URI="${origin}/vstream?url=${encodeURIComponent(uri)}"`;
+        try { return `URI="${origin}/vstream?url=${encodeURIComponent(new URL(uri, base).toString())}"`; }
+        catch { return `URI="${uri}"`; }
+      });
+    }
+    if (/^https?:\/\//i.test(t)) return `${origin}/vstream?url=${encodeURIComponent(t)}`;
+    try { return `${origin}/vstream?url=${encodeURIComponent(new URL(t, base).toString())}`; }
+    catch { return line; }
+  }).join('\n');
+}
+
+/** Préchauffage : master -> 1re variante -> 2 premiers segments en cache. */
+function vstreamWarm(masterUrl, origin) {
+  void (async () => {
+    try {
+      const r = await fetch(masterUrl, { signal: AbortSignal.timeout(15_000), redirect: 'follow' });
+      if (!r.ok) return;
+      const text = await r.text();
+      if (!text.includes('#EXTM3U')) return;
+      // On met en cache la playlist MAITRE DÉJÀ RÉÉCRITE (URI -> /vstream?url=…)
+      // : servir le texte brut donnerait au player des URI relatives hors proxy
+      // (bug constaté au test local : variante « url_0/… » non résoluble).
+      vstreamCachePut(masterUrl, Buffer.from(vstreamRewrite(text, origin, masterUrl)), 'application/vnd.apple.mpegurl');
+      // Si c'est déjà une playlist MEDIA (pas de STREAM-INF), chauffer ses
+      // segments directement.
+      const isMaster = /#EXT-X-STREAM-INF/i.test(text);
+      const base = new URL(masterUrl);
+      const resolveUri = (uri) => (/^https?:\/\//i.test(uri) ? uri : new URL(uri, base).toString());
+      const variantUrls = [];
+      if (isMaster) {
+        const lines = text.split('\n');
+        for (let i = 0; i < lines.length; i++) {
+          if (/^#EXT-X-STREAM-INF/i.test(lines[i].trim())) {
+            const next = (lines[i + 1] || '').trim();
+            if (next && !next.startsWith('#')) variantUrls.push(resolveUri(next));
+          }
+        }
+        if (!variantUrls.length) return;
+        const vr = await fetch(variantUrls[0], { signal: AbortSignal.timeout(15_000), redirect: 'follow' });
+        if (!vr.ok) return;
+        const vtext = await vr.text();
+        if (!vtext.includes('#EXTM3U')) return;
+        // Playlist MEDIA : non cachée (live-safe), mais ses segments si.
+        const segLines = vtext.split('\n').map((l) => l.trim())
+          .filter((l) => l && !l.startsWith('#')).slice(0, 2);
+        for (const seg of segLines) {
+          const su = resolveUri(seg);
+          try {
+            const sr = await fetch(su, { signal: AbortSignal.timeout(20_000), redirect: 'follow' });
+            if (!sr.ok) continue;
+            const buf = Buffer.from(await sr.arrayBuffer());
+            vstreamCachePut(su, buf, vstreamTypeOf(su, sr.headers.get('content-type')));
+          } catch { /* segment indisponible : le player le re-demandera */ }
+        }
+        console.log(`[vstream] warmed master + ${segLines.length} segment(s) : ${masterUrl.slice(0, 90)}`);
+      } else {
+        const segLines = text.split('\n').map((l) => l.trim())
+          .filter((l) => l && !l.startsWith('#')).slice(0, 2);
+        for (const seg of segLines) {
+          const su = resolveUri(seg);
+          try {
+            const sr = await fetch(su, { signal: AbortSignal.timeout(20_000), redirect: 'follow' });
+            if (!sr.ok) continue;
+            const buf = Buffer.from(await sr.arrayBuffer());
+            vstreamCachePut(su, buf, vstreamTypeOf(su, sr.headers.get('content-type')));
+          } catch { /* ignore */ }
+        }
+        console.log(`[vstream] warmed media playlist + ${segLines.length} segment(s) : ${masterUrl.slice(0, 90)}`);
+      }
+    } catch (e) {
+      console.log(`[vstream] warm échec : ${String(e && e.message).slice(0, 120)}`);
+    }
+  })();
+}
+
+async function handleVStream(req, res) {
+  const origin = `http${(req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https') ? 's' : ''}://${req.headers.host || 'netfly.local'}`;
+  const q = new URL(req.url, 'http://x').searchParams;
+  const raw = q.get('url') || '';
+  const warm = q.get('warm') === '1';
+  const u = await safeUrl(raw);
+  if (!u) return send(res, 400, 'url invalide', { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
+  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Range', 'Access-Control-Expose-Headers': 'Content-Length, Content-Range' };
+  const key = u.toString();
+  const hit = vstreamCache.get(key);
+  if (hit && Date.now() - hit.t < VSTREAM_TTL) {
+    hit.t = Date.now();
+    const type = hit.type;
+    const full = hit.buf;
+    // Plage (ExoPlayer/mpv demandent des Range sur les MP4) : slice du buffer.
+    const range = req.headers.range;
+    if (range) {
+      const m = /^bytes=(\d+)-(\d*)$/.exec(range);
+      if (m) {
+        const start = Number(m[1]);
+        const end = m[2] ? Math.min(Number(m[2]), full.length - 1) : full.length - 1;
+        if (start <= end && start < full.length) {
+          res.writeHead(206, { ...SECURITY_HEADERS, ...cors, 'Content-Type': type, 'Content-Length': end - start + 1, 'Content-Range': `bytes ${start}-${end}/${full.length}`, 'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes' });
+          if (req.method === 'HEAD') return res.end();
+          return res.end(full.subarray(start, end + 1));
+        }
+      }
+    }
+    res.writeHead(200, { ...SECURITY_HEADERS, ...cors, 'Content-Type': type, 'Content-Length': full.length, 'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes' });
+    if (req.method === 'HEAD') return res.end();
+    return res.end(full);
+  }
+  try {
+    const upstream = await fetch(key, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36',
+        ...(req.headers.range && !warm ? { Range: req.headers.range } : {}),
+        Referer: `${u.protocol}//${u.host}/`,
+      },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!upstream.ok || !upstream.body) {
+      return send(res, upstream.status || 502, `vstream upstream ${upstream.status}`, { 'Content-Type': 'text/plain', ...cors });
+    }
+    const ct = upstream.headers.get('content-type') || '';
+    const isPlaylist = /mpegurl/i.test(ct) || /\.m3u8(\?|$)/i.test(u.pathname);
+    if (isPlaylist) {
+      const text = await upstream.text();
+      const type = vstreamTypeOf(key, ct);
+      // Master cachée (petite, stable) ; playlist MEDIA jamais cachée (live).
+      if (/#EXT-X-STREAM-INF/i.test(text)) vstreamCachePut(key, Buffer.from(text), type);
+      const body = vstreamRewrite(text, origin, key);
+      res.writeHead(200, { ...SECURITY_HEADERS, ...cors, 'Content-Type': type, 'Cache-Control': 'no-store' });
+      if (req.method === 'HEAD') return res.end();
+      return res.end(body);
+    }
+    // Segment / ressource binaire : cache + réponse (Range géré si demandé).
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    if (buf.length < 24 * 1024 * 1024) vstreamCachePut(key, buf, vstreamTypeOf(key, ct));
+    const type = vstreamTypeOf(key, ct);
+    const range = req.headers.range;
+    if (range) {
+      const m = /^bytes=(\d+)-(\d*)$/.exec(range);
+      if (m) {
+        const start = Number(m[1]);
+        const end = m[2] ? Math.min(Number(m[2]), buf.length - 1) : buf.length - 1;
+        if (start <= end && start < buf.length) {
+          res.writeHead(206, { ...SECURITY_HEADERS, ...cors, 'Content-Type': type, 'Content-Length': end - start + 1, 'Content-Range': `bytes ${start}-${end}/${buf.length}`, 'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes' });
+          return res.end(buf.subarray(start, end + 1));
+        }
+      }
+    }
+    res.writeHead(200, { ...SECURITY_HEADERS, ...cors, 'Content-Type': type, 'Content-Length': buf.length, 'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes' });
+    if (req.method === 'HEAD') return res.end();
+    return res.end(buf);
+  } catch (e) {
+    return send(res, 502, `vstream error ${String(e && e.message).slice(0, 120)}`, { 'Content-Type': 'text/plain', ...cors });
+  } finally {
+    if (warm) vstreamWarm(key, origin);
+  }
+}
+// =======================================================================
+
 const startedAt = Date.now();
 
 http.createServer((req, res) => {
@@ -1050,6 +1259,7 @@ http.createServer((req, res) => {
   if (pathname === '/plugin-links') return void handlePluginCall(req, res, 'links');
   if (pathname === '/audio-extract') return void handleAudioExtract(req, res);
   if (pathname === '/audio-status') return void handleAudioStatus(req, res);
+  if (pathname === '/vstream') return void handleVStream(req, res);
   if (pathname.startsWith('/audio-stream/')) return void handleAudioStream(req, res, pathname.slice('/audio-stream/'.length));
   if (pathname === '/api' || pathname.startsWith('/api/')) {
     // Phase 3.3 : barrière Jeunesse v2 sur les endpoints de liste v2.

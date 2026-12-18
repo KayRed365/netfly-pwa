@@ -82,8 +82,13 @@
   content: '';
   position: fixed;
   inset: 0 0 auto 0;
-  height: 160px;
-  background: linear-gradient(to bottom, rgba(7, 7, 7, 0.92) 0%, rgba(7, 7, 7, 0.45) 45%, rgba(7, 7, 7, 0) 100%);
+  height: 120px;
+  /* CI 50334993951 : le voile 0.92 → 0.45 plongeait la zone de mesure du
+   * décor sous le seuil de luminosité (moyenne 16 < 18) — la navbar porte
+   * déjà son propre dégradé (nav-top) : ce fondu ne sert qu'à AMORTIR la
+   * transition décor ⇄ navbar. Il reste un fondu (aucune coupure nette)
+   * mais il ne masque plus le dessin. */
+  background: linear-gradient(to bottom, rgba(7, 7, 7, 0.42) 0%, rgba(7, 7, 7, 0.16) 45%, rgba(7, 7, 7, 0) 100%);
   pointer-events: none;
   z-index: 0;
 }
@@ -100,6 +105,18 @@
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   [data-kids] .glass { background: rgba(40, 34, 30, 0.9); }
   [data-kids] .glass-strong { background: rgba(40, 34, 30, 0.95); }
+}
+/* CI 50334993951 : sur Enfant, l'illustration du titre en hero peignait la
+ * zone haute en opaque (parfois très sombre) : le décor disparaissait. Le
+ * hero se FOND maintenant dans le décor (image à 18 %) et le scrim droit est
+ * allégé — la lisibilité du titre reste assurée par les dégradés bas/gauche,
+ * et la zone haute laisse voir ciel + nuages + collines. */
+[data-kids] .hero-media img,
+[data-kids] .hero-media video { opacity: 0.18; }
+[data-kids] .hero-scrim {
+  background:
+    linear-gradient(to top, hsl(var(--background)) 0%, hsl(var(--background) / .4) 22%, transparent 48%),
+    linear-gradient(to right, hsl(var(--background) / .55) 0%, hsl(var(--background) / .22) 30%, transparent 52%);
 }
 [data-kids] div.bg-background:not(.min-h-screen) { background: transparent !important; }
 [data-kids] section.bg-background { background: transparent !important; }

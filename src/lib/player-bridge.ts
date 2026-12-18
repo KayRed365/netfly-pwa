@@ -6,7 +6,21 @@ export const PLAYER_ORIGIN=(()=>{try{return new URL(PLAYER_URL).origin}catch{ret
 export type BridgeKind='movie'|'episode'|'live'|'trailer'; export interface BridgeSource{url:string;label?:string;lang?:string;quality?:string}
 export interface SkipIds{titleToken?:string;imdb?:string;mal?:string|number;anime?:boolean;season?:number;episode?:number;hasNext?:boolean}
 export function buildPlayerUrl(p:{src:string;title?:string;sub?:string;t?:number;kind?:BridgeKind}&SkipIds){
-  const q=new URLSearchParams({embed:'player',src:p.src,kind:p.kind==='trailer'?'movie':(p.kind||'movie')});
+  // PHASE A v2 (CI 50334993951, faststart 14,3 s > 8 s sur Fast 3G) : les
+  // flux HLS directs passent par le proxy même-origine /vstream (cache
+  // serveur + préchauffage du master et des premiers segments dès la fiche).
+  // La fiche a déjà placé master + segments 0-1 dans le cache serveur via
+  // /vstream?warm=1 — au clic, seul le premier segment (~1 Mo) traverse le
+  // réseau au lieu de toute la chaîne manifeste. Les MP4 gardent leur URL
+  // d'origine (Range natif, moov frontal). Live TV inclus (les playlists
+  // media ne sont pas cachées côté serveur : aucun impact live).
+  let src=p.src;
+  try{
+    if(/^https?:\/\/[^\s]+\.m3u8(\?|#|$)/i.test(src)){
+      src=`${window.location.origin}/vstream?url=${encodeURIComponent(src)}`;
+    }
+  }catch{/* origine indisponible (SSR/tests) : URL d'origine */}
+  const q=new URLSearchParams({embed:'player',src,kind:p.kind==='trailer'?'movie':(p.kind||'movie')});
   if(p.title)q.set('title',p.title);if(p.sub)q.set('sub',p.sub);if(p.t&&p.t>5)q.set('t',String(Math.floor(p.t)));if(p.titleToken){q.set('skip','1');q.set('subs','1')}if(p.imdb)q.set('imdb',p.imdb);if(p.mal){q.set('mal',String(p.mal));if(p.anime!==false)q.set('anime','1')}if(p.season)q.set('season',String(p.season));if(p.episode)q.set('episode',String(p.episode));if(p.hasNext)q.set('next','1');
   // Réglages du profil actif : uniquement des préférences non sensibles dans l'URL.
   const s=settingsOf(readActive());

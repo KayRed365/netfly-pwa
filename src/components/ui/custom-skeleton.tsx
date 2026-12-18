@@ -41,7 +41,10 @@ export function WideCardSkeleton() {
 
 export function ChannelCardSkeleton() {
   return (
-    <div>
+    // is-skeleton : marqueur pour les tests E2E (et l'audit DOM) — un
+    // .channel-card.squelette ne doit JAMAIS être compté comme une chaîne
+    // réelle (CI 50334993951 : 24 squelettes comptés « 24 chaînes Enfants »).
+    <div className="is-skeleton">
       <div className="channel-card !p-0">
         <Skeleton className="absolute inset-0" />
       </div>

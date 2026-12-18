@@ -43,8 +43,22 @@ test('PHASE 1.4 : un profil 12 ans voit les chaînes live Enfants (au moins 5)',
   await expect(page.locator('[data-testid="live-kids-note"]')).toBeVisible({ timeout: 150_000 });
   await expect(page.locator('[data-testid="live-kids-note"]')).toContainText('12 ans');
 
-  const cards = page.locator('.channel-card');
-  await expect(cards.first()).toBeVisible({ timeout: 60_000 });
+  // CI 50334993951 : compter uniquement les VRAIES cartes. Les squelettes de
+  // chargement rendent aussi un .channel-card (dans un wrapper .is-skeleton)
+  // : 24 squelettes avaient été comptés « 24 chaînes Enfants ». Seules les
+  // cartes enfants directs de .grid-channels sont de vraies chaînes ; on
+  // attend aussi la disparition des squelettes (catalogue 3,4 Mo).
+  const cards = page.locator('.grid-channels > .channel-card');
+  await page.waitForFunction(
+    () => {
+      const grid = document.querySelector('.grid-channels');
+      return !!grid && grid.querySelectorAll(':scope > .channel-card').length > 0
+        && !grid.querySelector('.is-skeleton');
+    },
+    undefined,
+    { timeout: 180_000 },
+  );
+  await expect(cards.first()).toBeVisible({ timeout: 30_000 });
   const count = await cards.count();
   expect(count).toBeGreaterThanOrEqual(5);
   console.log(`[PHASE 1.4] profil 12 ans → ${count} chaînes live Enfants visibles`);

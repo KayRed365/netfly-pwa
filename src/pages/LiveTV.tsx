@@ -139,8 +139,17 @@ export default function LiveTV() {
       const key = (c.category || 'Autres').trim();
       counts.set(key, (counts.get(key) || 0) + 1);
     });
-    return ['all', ...Array.from(counts.keys()).sort((a, b) => a.localeCompare(b, 'fr'))];
-  }, [kidChannels]);
+    const derived = Array.from(counts.keys()).sort((a, b) => a.localeCompare(b, 'fr'));
+    // PHASE 1.4 (CI 50334993951) : sur un profil restreint, les pastilles des
+    // catégories AUTORISÉES doivent être visibles DÈS L'AFFICHAGE de la page —
+    // pendant le chargement du catalogue (3,4 Mo), le sélecteur ne montrait
+    // que « Toutes », ce qui donnait l'impression d'un filtre absent. Les
+    // noms d'affichage viennent du catalogue réel : Enfants (kids), Anime.
+    const guaranteed = liveCategories
+      ? (maxAge <= 12 ? ['Enfants'] : ['Enfants', 'Anime']).filter((n) => !derived.includes(n))
+      : [];
+    return ['all', ...guaranteed, ...derived];
+  }, [kidChannels, liveCategories, maxAge]);
 
   // Pays présents, triés par nombre de chaînes (comme la .fbar du Player)
   const countries = useMemo(() => {
