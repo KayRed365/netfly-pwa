@@ -429,7 +429,11 @@ const RESOLVER_JVM_KEY = process.env.RESOLVER_JVM_KEY || '';
 // stable est le CHEMIN /e/<id> (8-24 alphanumériques), qui rejoint la
 // signatureCandidates du résolveur JVM. Un domaine inconnu sur /e/<id> est
 // donc éligible à la résolution (le résolveur tranchera, repli iframe sinon).
-const HOSTER_RE = /(uqload|voe\.|voe-|dood|dsvplay|d0o0d|ds2play|vidzy|vidmoly|filemoon|moonplayer|kerapoxy|ansembed|vidara|smoothpre|trakx|fembed|sibnet|sendvid|streamtape|mixdrop|upstream\.to|multiup|frembed|moviez|streamwish|vidoza|supervideo|multimovies|bigwarp|okru|mail\.ru|\/e\/[a-z0-9]{8,24}(?:\/?$|[\/?#]))/i;
+const HOSTER_RE = /(uqload|voe\.|voe-|voembed|dood|dsvplay|d0o0d|ds2play|vidzy|vidmoly|filemoon|moonplayer|kerapoxy|ansembed|vidara|smoothpre|trakx|fembed|sibnet|sendvid|streamtape|mixdrop|upstream\.to|multiup|frembed|moviez|streamwish|vidoza|supervideo|multimovies|bigwarp|okru|mail\.ru|\/e\/[a-z0-9]{8,24}(?:\/?$|[\/?#]))/i;
+// Familles VidMoly (voembed.net, staticmoly…) : la page embed embarque le flux
+// HLS/MP4 en clair dans le setup jwplayer — le repli SCRAPE (ci-dessous) la
+// transforme en flux direct quand les extracteurs n'ont pas le domaine.
+const SCRAPE_FAMILIES = /(voembed|vidmoly|staticmoly|imgvm|vmpx\.online)/i;
 const extractCache = new Map();       // url|referer -> { t, v }
 const extractRate = new Map();        // ip -> { n, window }
 
@@ -587,6 +591,64 @@ function hosterTag(u) {
   } catch { return '?'; }
 }
 
+// === Repli SCRAPE (MISSION P2, 2026-12-18) ==============================
+// Les familles VidMoly (voembed.net…) servent désormais les liens de
+// Frembed ; leurs pages embed embarquent le flux HLS/MP4 EN CLAIR dans le
+// setup jwplayer (`sources: [{ file: 'https://…/master.m3u8?…' }]`). Le
+// résolveur JVM n'a pas encore de domaine voembed : sans ce repli, une
+// source parfaitement vivante était renvoyée en iframe externe (compteur
+// « 4 sources, 0 directes » sur Black Clover S1E1 — preuve curl du
+// 2026-12-18). Ce pass lit la page (UA navigateur, 256 Ko max) et renvoie
+// la PREMIÈRE URL directe prouvée. Aucune évaluation de JS : ce n'est pas
+// un contournement, c'est l'extraction du manifeste publié par l'hébergeur.
+const SCRAPE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const SCRAPE_FILE_RE = /(?:sources|files)\s*:\s*\[\s*\{[^}]{0,600}?file\s*:\s*["']([^"']+\.(?:m3u8|mp4)(?:\?[^"']*)?)["']/i;
+const SCRAPE_BARE_RE = /["'](https?:\/\/[^"']{20,}?\.(?:m3u8|mp4)(?:\?[^"']{0,300})?)["']/i;
+const scrapeCache = new Map(); // url -> { t, v }
+
+async function scrapeDirect(u, tag) {
+  const hit = scrapeCache.get(u);
+  if (hit && Date.now() - hit.t < 300e3) return hit.v;
+  let out = null;
+  try {
+    const r = await fetch(u, {
+      headers: {
+        'User-Agent': SCRAPE_UA,
+        'Accept': 'text/html,application/xhtml+xml',
+        'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.8',
+        'Referer': new URL(u).origin + '/',
+      },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (r.ok) {
+      const html = (await r.text()).slice(0, 262_144);
+      let m = html.match(SCRAPE_FILE_RE) || html.match(SCRAPE_BARE_RE);
+      if (m && /^https?:\/\//i.test(m[1])) {
+        const url = m[1].replace(/\\/g, '');
+        // Le manifeste est-il réellement servi (et pas une 403/404 decoy) ?
+        try {
+          const probe = await fetch(url, {
+            headers: { 'User-Agent': SCRAPE_UA, Referer: new URL(u).origin + '/' },
+            redirect: 'follow',
+            signal: AbortSignal.timeout(8_000),
+          });
+          const head = probe.ok ? (await probe.text()).slice(0, 120) : '';
+          const isStream = probe.ok && (/#EXTM3U/i.test(head) || probe.headers.get('content-type')?.includes('mpegurl') || /ftyp|moov/i.test(head));
+          if (isStream) {
+            out = { ok: true, direct: true, url, type: /\.m3u8/i.test(url) || head.includes('#EXTM3U') ? 'hls' : 'mp4', hoster: tag, chain: 'scrape' };
+          }
+        } catch { /* sonde lente : on renvoie quand même si l'URL est explicite */
+          if (/\.m3u8/i.test(url)) out = { ok: true, direct: true, url, type: 'hls', hoster: tag, chain: 'scrape' };
+        }
+      }
+    }
+  } catch { /* page injoignable : repli iframe */ }
+  scrapeCache.set(u, { t: Date.now(), v: out });
+  if (scrapeCache.size > 300) scrapeCache.delete(scrapeCache.keys().next().value);
+  return out;
+}
+
 async function handleExtract(req, res) {
   const cors = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'private, max-age=300' };
   if (!RESOLVER_JVM_URL && !(ONYX_UPSTREAM && ONYX_RESOLVE_KEY)) {
@@ -611,6 +673,22 @@ async function handleExtract(req, res) {
   if (hit && now - hit.t < hit.ttlMs) out = hit.v;
   else {
     const tag = label || hosterTag(u);
+    // 0. MISSION P2 : scrape DIRECT pour les familles VidMoly (voembed.net…) —
+    // la page embed publie le manifeste en clair (setup jwplayer). Lecture
+    // directe ~2 s contre ~40 s de tentatives extracteurs inutiles. Pass
+    // PRINCIPAL pour ces domaines ; les autres vont à la chaîne JVM → Onyx.
+    if (SCRAPE_FAMILIES.test(u) || SCRAPE_FAMILIES.test(tag)) {
+      try {
+        const scraped = await scrapeDirect(u, tag);
+        if (scraped && scraped.ok) {
+          console.log(`[extract] ${tag} → tenté scrape jwplayer → status: success type=${scraped.type}`);
+          console.log(`[extract-attempt] source=${tag} extractor=page-scrape status=success title=${titleCtx || '?'} type=${scraped.type}`);
+          extractCache.set(key, { t: now, v: scraped, ttlMs: 5 * 60e3 });
+          return send(res, 200, JSON.stringify(scraped), cors);
+        }
+        console.log(`[extract-attempt] source=${tag} extractor=page-scrape status=fail title=${titleCtx || '?'}`);
+      } catch { /* scrape indisponible : chaînes normales */ }
+    }
     // 1. Résolveur JVM CloudStream — source principale.
     let jvm = null;
     if (RESOLVER_JVM_URL) {
@@ -655,6 +733,24 @@ async function handleExtract(req, res) {
       out = onyx;
     } else {
       if (onyx.error) console.log(`[extract] ${tag} → tenté Onyx /resolve/one → status: fail (${String(onyx.error).slice(0, 100)})`);
+      // MISSION P2 : repli SCRAPE des familles VidMoly avant l'iframe — la
+      // page embed publie son manifeste en clair (setup jwplayer).
+      let scraped = null;
+      if (SCRAPE_FAMILIES.test(u) || SCRAPE_FAMILIES.test(tag || '')) {
+        try {
+          scraped = await scrapeDirect(u, tag);
+        } catch (e) {
+          scraped = null;
+        }
+        if (scraped && scraped.ok) {
+          console.log(`[extract] ${tag} → tenté repli scrape jwplayer → status: success type=${scraped.type}`);
+          console.log(`[extract-attempt] source=${tag} extractor=page-scrape status=success title=${titleCtx || '?'} type=${scraped.type}`);
+          out = scraped;
+          extractCache.set(key, { t: now, v: out, ttlMs: 5 * 60e3 });
+          return send(res, 200, JSON.stringify(out), cors);
+        }
+        console.log(`[extract-attempt] source=${tag} extractor=page-scrape status=fail title=${titleCtx || '?'}`);
+      }
       console.log(`[extract] ${tag} → toutes chaînes en échec → repli iframe (règle : dernier recours)`);
       console.log(`[extract-attempt] source=${tag} extractor=chain-final status=fail title=${titleCtx || '?'}`);
       out = { ok: false, error: 'toutes les chaînes d\'extraction ont échoué', attempts: (jvm && jvm.attempts) || [], onyx: onyx.error || undefined };

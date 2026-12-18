@@ -15,6 +15,7 @@
  */
 
 import { extractEmbed } from '@/lib/native-sources';
+import { nativeExtensionsAvailable } from '@/lib/native-extensions';
 import { dedupeProviderPanels, type ExtractedSource } from '@/lib/extractors';
 
 export type PlayOption = { url: string; player: string; version: string };
@@ -60,8 +61,41 @@ export function dedupePanels(options: PlayOption[]): PlayOption[] {
  * Ticket test Android #2 : chaque option « hosted » (embed/iframe) passe par
  * les extracteurs natifs (Uqload, Dood, Voe, ...) — les flux directs trouvés
  * passent en tête, l'embed reste en repli si l'extraction échoue.
+ *
+ * MISSION P2 (QA 2026-12-18) : sur la PWA WEB, le pont natif n'existe pas —
+ * chaque embed passe par le BFF `/extract` (chaîne résolveur JVM -> Onyx ->
+ * scrape jwplayer). Preuve du jour : les liens voembed.net de Frembed
+ * (Black Clover S1E1) étaient renvoyés « lecteur externe » alors que la
+ * chaîne BFF extrait un master HLS 1080p en ~2 s. Sans ce pass, le compteur
+ * « 4 sources, 0 directes » ; avec, les mêmes liens deviennent « Flux direct ».
  */
-export async function withExtractedDirect(hosted: PlayOption[], limit = 3): Promise<PlayOption[]> {
+const WEB_EXTRACT_TTL = 10 * 60 * 1000;
+const webExtractCache = new Map<string, { at: number; url?: string; type?: string; hoster?: string }>();
+
+async function webExtractDirect(url: string): Promise<{ url?: string; type?: string; hoster?: string } | null> {
+  if (!url || !/^https?:\/\//i.test(url)) return null;
+  const hit = webExtractCache.get(url);
+  if (hit && Date.now() - hit.at < WEB_EXTRACT_TTL) return hit.url ? hit : null;
+  let out: { url?: string; type?: string; hoster?: string } | null = null;
+  try {
+    const base = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+    // Le BFF sert /extract à la racine du même domaine (server.mjs).
+    const endpoint = base && !base.endsWith('/api') ? base : (base || '');
+    const res = await fetch(`${endpoint}/extract?url=${encodeURIComponent(url)}&label=`, {
+      signal: AbortSignal.timeout(90_000),
+    });
+    if (res.ok) {
+      const j = (await res.json()) as { ok?: boolean; direct?: boolean; url?: string; type?: string; hoster?: string };
+      if (j?.ok && j?.direct && j.url && /^https?:\/\//i.test(j.url)) {
+        out = { url: j.url, type: j.type, hoster: j.hoster };
+      }
+    }
+  } catch { /* extraction lente/échouée : l'embed reste en repli */ }
+  webExtractCache.set(url, { at: Date.now(), url: out?.url, type: out?.type, hoster: out?.hoster });
+  return out;
+}
+
+export async function withExtractedDirect(hosted: PlayOption[], limit = 6): Promise<PlayOption[]> {
   if (hosted.length === 0) return hosted;
   const targets = hosted.slice(0, limit);
   const results = await Promise.allSettled(targets.map((o) => extractEmbed(o.url)));
@@ -79,6 +113,21 @@ export async function withExtractedDirect(hosted: PlayOption[], limit = 3): Prom
       });
     }
   });
+  // MISSION P2 : chemin WEB — le pont natif est absent du navigateur ; les
+  // embeds encore non couverts sont extraits par la chaîne BFF (/extract).
+  if (!nativeExtensionsAvailable()) {
+    const rest = targets.filter((o) => !seen.has(o.url));
+    const webResults = await Promise.allSettled(rest.map((o) => webExtractDirect(o.url)));
+    webResults.forEach((r, i) => {
+      if (r.status !== 'fulfilled' || !r.value?.url || seen.has(r.value.url)) return;
+      seen.add(r.value.url);
+      direct.push({
+        url: r.value.url,
+        player: `${r.value.hoster || targets[i].player.split('·')[0].trim()} · Flux direct`,
+        version: targets[i].version,
+      });
+    });
+  }
   return [...direct, ...hosted.filter((o) => !seen.has(o.url))];
 }
 
