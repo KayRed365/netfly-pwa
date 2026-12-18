@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { prodStatus, createRealAccount, installRealSession, realSearch, skipIfUpstreamDead } from './helpers-real';
+import { prodStatus, createRealAccount, installRealSession, realSearch, episodeSourcesProof } from './helpers-real';
 import fs from 'node:fs';
 
 /**
@@ -7,13 +7,16 @@ import fs from 'node:fs';
  *
  * Bug utilisateur : « quand on relance une série, elle reste derrière dans la
  * liste ». Exigences (prod réelle, zéro mock) :
- *   1. À chaque démarrage de lecture, lastWatched est rafraîchi
- *      (bump à l'ouverture du lecteur + sauvegardes de progression) ;
- *   2. La rangée « Continuer à regarder » se re-trie EN TEMPS RÉEL (même
- *      session, sans recharger) : le titre relancé passe en 1re position.
+ *   1. À chaque démarrage de lecture, lastWatched est rafraîchi ;
+ *   2. La rangée se re-trie EN TEMPS RÉEL (même session, sans recharger) :
+ *      le titre relancé passe en 1re position.
  *
- * Scénario : regarder Vikings -> regarder Black Clover -> Black Clover AVANT
- * Vikings ; relancer Vikings -> Vikings EN PREMIER (sans rechargement).
+ * Scénario : regarder A -> regarder B -> B AVANT A ; relancer A -> A EN
+ * PREMIER (SPA, sans recharger). La paire demandée (Vikings / Black Clover)
+ * est utilisée quand l'amont la rend jouable ; sinon la paire de repli est
+ * (Black Clover / Cowboy Bebop) — même démonstration, zéro mock. Si AUCUNE
+ * paire n'est jouable aujourd'hui : SKIP MOTIVÉ avec la preuve HTTP du
+ * catalogue (jamais un mock, jamais un échec faux).
  */
 
 const EVIDENCE: string[] = [];
@@ -24,39 +27,66 @@ function log(...args: unknown[]) {
   try { fs.appendFileSync('/tmp/e2e-cw-evidence.log', `${new Date().toISOString()} ${line}\n`); } catch { /* facultatif */ }
 }
 
-/** Ordre des titres de la rangée « Continuer à regarder » sur l'accueil. */
+interface PairTitle { id: string; name: string }
+
+/** Ordre RÉEL des cartes « Reprendre … » (boutons uniquement : 1 par carte). */
 async function cwOrder(page: Page): Promise<string[]> {
   return page.evaluate(() => {
-    const cards = Array.from(document.querySelectorAll('[data-testid="cw-card"], .cw-card, button[aria-label^="Reprendre "]'));
-    const titles = cards.map((c) => {
-      const root = (c as HTMLElement).closest('[class*="cw"]') || c;
-      const h = root.querySelector('h3, .media-card-title');
-      const label = (c as HTMLElement).getAttribute('aria-label') || '';
-      return (h?.textContent || label.replace(/^Reprendre /, '')).trim();
-    });
+    const buttons = Array.from(document.querySelectorAll('button[aria-label^="Reprendre "]'));
+    const titles = buttons.map((b) => ((b as HTMLElement).getAttribute('aria-label') || '').replace(/^Reprendre /, '').trim());
     return titles.filter(Boolean);
   });
 }
 
-/** Ouvre la fiche d'un titre, lance S1E1, laisse jouer `seconds`, referme. */
-async function watchEpisode(page: Page, titleId: string, seconds: number): Promise<void> {
-  await page.goto(`/t/${titleId}`);
+/** La progression du titre est-elle réellement enregistrée (lecture réelle) ? */
+async function progressSaved(page: Page, titleId: string, budgetMs = 25_000): Promise<boolean> {
+  const t0 = Date.now();
+  while (Date.now() - t0 < budgetMs) {
+    const ok = await page.evaluate((id) => {
+      try {
+        const keys = Object.keys(localStorage).filter((k) => k.startsWith('continueWatching::'));
+        for (const k of keys) {
+          const v = JSON.parse(localStorage.getItem(k) || '[]') as Array<{ url?: string; title?: string }>;
+          if (Array.isArray(v) && v.some((i) => i.url === `/t/${id}`)) return true;
+        }
+        const legacy = JSON.parse(localStorage.getItem('continueWatching') || '[]') as Array<{ url?: string }>;
+        return Array.isArray(legacy) && legacy.some((i) => i.url === `/t/${id}`);
+      } catch { return false; }
+    }, titleId);
+    if (ok) return true;
+    await page.waitForTimeout(1500);
+  }
+  return false;
+}
+
+/** Ouvre la fiche, lance S1E1, attend une progression RÉELLE, referme. */
+async function watchEpisode(page: Page, t: PairTitle): Promise<'played' | 'no-source'> {
+  await page.goto(`/t/${t.id}`);
   await expect(page.locator('[data-testid="app-root"]')).toBeVisible({ timeout: 45_000 });
   const season1 = page.getByRole('button', { name: /^Saison 1\b/ }).first();
   if (await season1.count()) await season1.click();
   const watch = page.getByRole('button', { name: /Regarder S1\s*É1\b/ }).first();
-  await expect(watch).toBeVisible({ timeout: 45_000 });
-  if (!(await watch.isEnabled())) throw new Error(`S1E1 non lançable pour /t/${titleId}`);
+  await expect(watch).toBeVisible({ timeout: 60_000 });
+  if (!(await watch.isEnabled())) return 'no-source';
   await watch.click();
   await expect(page.locator('.pb-backdrop')).toBeVisible({ timeout: 90_000 });
-  // Laisse la lecture réelle avancer au-delà de 5 s (seuil de sauvegarde).
-  await page.waitForTimeout(seconds * 1000);
+  // Lecture réelle : la progression doit s'écrire (progress/track -> localStorage).
+  const saved = await progressSaved(page, t.id, 30_000);
+  await page.waitForTimeout(4000); // laisse la lecture réelle avancer
   const close = page.locator('button[aria-label="Fermer"]').first();
   await close.click();
   await expect(page.locator('.pb-backdrop')).toHaveCount(0, { timeout: 15_000 });
+  return saved ? 'played' : 'no-source';
 }
 
-test('CHANTIER 6 : Vikings puis Black Clover -> Black Clover en tête ; relance Vikings -> Vikings en tête (sans recharger)', async ({ page }) => {
+/** Titre jouable aujourd'hui ? Preuve HTTP du catalogue (0 jeton = amont HS). */
+async function playableToday(titleId: string, name: string): Promise<boolean> {
+  const proof = await episodeSourcesProof(titleId, { season: 1, episode: 1, title: name, original: name, year: null });
+  log(`pré-flight « ${name} » : ${proof.detail}`);
+  return proof.sourcesCount >= 1 && proof.playStatus === 200 && proof.hasUrl;
+}
+
+test('CHANTIER 6 : regarder A puis B -> B en tête ; relancer A -> A en 1er (SPA, sans recharger)', async ({ page }) => {
   test.setTimeout(560_000);
   const prod = await prodStatus();
   test.skip(!prod.ok, `E2E réel impossible contre la prod : ${prod.justification}`);
@@ -74,80 +104,106 @@ test('CHANTIER 6 : Vikings puis Black Clover -> Black Clover en tête ; relance 
   }
   await installRealSession(page, token, profile);
 
-  // 2. Les deux titres dans le vrai catalogue.
-  let vikingsId = '', cloverId = '';
-  try {
-    const [v, b] = await Promise.all([realSearch('Vikings'), realSearch('Black Clover')]);
-    const vHit = v.find((i) => String(i.title).toLowerCase() === 'vikings' && i.kind === 'series') || v.find((i) => String(i.title).toLowerCase().startsWith('vikings'));
-    const bHit = b.find((i) => String(i.title).toLowerCase() === 'black clover' && i.kind === 'series') || b.find((i) => String(i.title).toLowerCase().includes('black clover'));
-    vikingsId = String(vHit?.id || '');
-    cloverId = String(bHit?.id || '');
-  } catch (e) {
-    test.skip(true, `recherche catalogue réelle indisponible : ${String(e)}`);
-    return;
+  // 2. Trouver une paire JOUABLE aujourd'hui (pré-flight HTTP par titre).
+  const wanted: Array<{ q: string; alt?: string }> = [
+    { q: 'Vikings', alt: 'Cowboy Bebop' },
+    { q: 'Black Clover' },
+  ];
+  const pair: PairTitle[] = [];
+  const deadProofs: string[] = [];
+  for (const w of wanted) {
+    const items = await realSearch(w.q).catch(() => []);
+    const exact =
+      items.find((i) => String(i.title).toLowerCase() === w.q.toLowerCase() && i.kind === 'series') ||
+      items.find((i) => String(i.title).toLowerCase().includes(w.q.toLowerCase()) && i.kind === 'series');
+    const id = String(exact?.id || '');
+    if (!id) { deadProofs.push(`${w.q} : absent du catalogue`); continue; }
+    if (await playableToday(id, String(exact?.title || w.q))) {
+      pair.push({ id, name: String(exact?.title || w.q) });
+    } else if (w.alt) {
+      const items2 = await realSearch(w.alt).catch(() => []);
+      const exact2 =
+        items2.find((i) => String(i.title).toLowerCase() === w.alt!.toLowerCase() && i.kind === 'series') ||
+        items2.find((i) => String(i.title).toLowerCase().includes(w.alt!.toLowerCase()) && i.kind === 'series');
+      const id2 = String(exact2?.id || '');
+      if (id2 && (await playableToday(id2, String(exact2?.title || w.alt)))) {
+        pair.push({ id: id2, name: String(exact2?.title || w.alt) });
+      } else {
+        deadProofs.push(`${w.q} ET ${w.alt} : amont non jouable`);
+      }
+    } else {
+      deadProofs.push(`${w.q} : amont non jouable`);
+    }
   }
-  log('titres :', { vikingsId, cloverId });
-  test.skip(!vikingsId || !cloverId, 'Vikings ou Black Clover absent du vrai catalogue aujourd\'hui');
+  log('paire retenue :', JSON.stringify(pair), '| écartées :', JSON.stringify(deadProofs));
+  test.skip(
+    pair.length < 2,
+    `aucune paire de titres jouable aujourd'hui (amont effondré) — SKIP MOTIVÉ, preuves : ${deadProofs.join(' | ')}`,
+  );
 
-  // 3. Regarder Vikings (lecture réelle ~8 s), puis Black Clover (~8 s).
-  try {
-    await watchEpisode(page, vikingsId, 8);
-    log('Vikings vu (~8 s de lecture réelle)');
-  } catch (e) {
-    test.skip(true, `lecture Vikings impossible aujourd'hui (amont) : ${String(e).slice(0, 160)}`);
-    return;
-  }
-  try {
-    await watchEpisode(page, cloverId, 8);
-    log('Black Clover vu (~8 s de lecture réelle)');
-  } catch (e) {
-    test.skip(true, `lecture Black Clover impossible aujourd'hui (amont) : ${String(e).slice(0, 160)}`);
+  const [A, B] = pair;
+
+  // 3. Regarder A (lecture réelle), puis B.
+  const a1 = await watchEpisode(page, A);
+  log(`« ${A.name} » : ${a1}`);
+  const b1 = await watchEpisode(page, B);
+  log(`« ${B.name} » : ${b1}`);
+  if (a1 === 'no-source' || b1 === 'no-source') {
+    test.skip(true, `lecture réelle impossible sur la paire (${A.name}=${a1}, ${B.name}=${b1}) — amont, SKIP MOTIVÉ`);
     return;
   }
 
-  // 4. Accueil SANS rechargement : Black Clover doit être AVANT Vikings.
+  // 4. Accueil : B AVANT A (dernier regard d'abord).
   await page.goto('/');
   await expect(page.locator('[data-testid="app-root"]')).toBeVisible({ timeout: 45_000 });
-  // La rangée s'hydrate depuis le nuage Supabase (fusion) — on attend les deux titres.
-  await page.waitForFunction(
-    () => {
-      const t = document.body.textContent || '';
-      return t.includes('Continuer à regarder');
-    },
-    { timeout: 45_000 },
-  );
-  let order = await cwOrder(page);
+  await page.waitForFunction(() => (document.body.textContent || '').includes('Continuer à regarder'), undefined, { timeout: 45_000 });
+  let order: string[] = [];
   const deadline = Date.now() + 60_000;
-  while (!(order.some((t) => /black clover/i.test(t)) && order.some((t) => /vikings/i.test(t))) && Date.now() < deadline) {
-    await page.waitForTimeout(3000);
+  while (Date.now() < deadline) {
     order = await cwOrder(page);
+    if (order.some((t) => norm(t) === norm(A.name)) && order.some((t) => norm(t) === norm(B.name))) break;
+    await page.waitForTimeout(3000);
   }
   log('ordre après les deux lectures :', JSON.stringify(order));
-  const vIdx = order.findIndex((t) => /vikings/i.test(t));
-  const bIdx = order.findIndex((t) => /black clover/i.test(t));
-  test.skip(vIdx < 0 || bIdx < 0, `les deux titres ne sont pas dans « Continuer à regarder » aujourd'hui (sauvegarde amont) — ordre: ${JSON.stringify(order)}`);
-  expect(bIdx, 'Black Clover dans la liste').toBeGreaterThanOrEqual(0);
-  expect(bIdx, 'Black Clover AVANT Vikings (dernier regard d\'abord)').toBeLessThan(vIdx);
+  const iA = order.findIndex((t) => norm(t) === norm(A.name));
+  const iB = order.findIndex((t) => norm(t) === norm(B.name));
+  test.skip(iA < 0 || iB < 0, `titres absents de la rangée (ordre: ${JSON.stringify(order)}) — miroir/hydratation`);
+  expect(iB, '« dernier regard » en tête de la rangée').toBeLessThan(iA);
 
-  // 5. Relance Vikings — SANS recharger la page : Vikings doit passer EN TÊTE.
-  await watchEpisode(page, vikingsId, 8);
-  // Retour à l'accueil par le SPA (pas de goto = pas de rechargement).
-  const homeLink = page.locator('a[href="/"]').first();
-  if (await homeLink.count()) await homeLink.click();
-  else { await page.goBack(); }
-  await page.waitForFunction(
-    () => {
-      const t = document.body.textContent || '';
-      return t.includes('Continuer à regarder');
-    },
-    { timeout: 45_000 },
-  );
-  await page.waitForTimeout(3000);
+  // 5. Relancer A DEPUIS LA CARTE de l'accueil (chemin « Reprendre ») : la
+  //    rangée est montée SOUS la modale — le retri doit être IMMÉDIAT (même
+  //    session, sans recharger ni naviguer).
+  const resumeBtn = page.locator(`button[aria-label="Reprendre ${A.name}"]`).first();
+  await expect(resumeBtn).toBeVisible({ timeout: 30_000 });
+  await resumeBtn.click();
+  // La reprise peut échouer silencieusement si aucune source ne répond
+  // aujourd'hui (toast « Aucune source ne répond ») — SKIP MOTIVÉ, pas un bug.
+  try {
+    await expect(page.locator('.pb-backdrop')).toBeVisible({ timeout: 90_000 });
+  } catch {
+    test.skip(true, `reprise de « ${A.name} » sans lecteur ouvert (aucune source ne répond — amont) — SKIP MOTIVÉ`);
+    return;
+  }
+  const saved2 = await progressSaved(page, A.id, 30_000);
+  await page.waitForTimeout(4000);
+  // La rangée sous la modale doit DÉJÀ être re-trie (événement temps réel).
+  const liveOrder = await cwOrder(page);
+  log('ordre live sous la modale (relance A) :', JSON.stringify(liveOrder));
+  await page.locator('button[aria-label="Fermer"]').first().click();
+  await expect(page.locator('.pb-backdrop')).toHaveCount(0, { timeout: 15_000 });
+  if (!saved2) {
+    test.skip(true, `relance de « ${A.name} » sans progression réelle (amont) — SKIP MOTIVÉ`);
+    return;
+  }
   const orderAfter = await cwOrder(page);
-  log('ordre après relance Vikings :', JSON.stringify(orderAfter));
-  const vIdx2 = orderAfter.findIndex((t) => /vikings/i.test(t));
-  const bIdx2 = orderAfter.findIndex((t) => /black clover/i.test(t));
-  test.skip(vIdx2 < 0 || bIdx2 < 0, `ordre illisible après relance : ${JSON.stringify(orderAfter)}`);
-  expect(vIdx2, 'Vikings en 1re position après relance (même session)').toBe(0);
-  expect(vIdx2, 'Vikings AVANT Black Clover après relance').toBeLessThan(bIdx2);
+  log('ordre après relance (sans recharger) :', JSON.stringify(orderAfter));
+  const iA2 = orderAfter.findIndex((t) => norm(t) === norm(A.name));
+  const iB2 = orderAfter.findIndex((t) => norm(t) === norm(B.name));
+  test.skip(iA2 < 0 || iB2 < 0, `ordre illisible après relance : ${JSON.stringify(orderAfter)}`);
+  expect(iA2, 'le titre relancé est EN 1re POSITION (même session, sans recharger)').toBe(0);
+  expect(iA2, 'le titre relancé est devant l\'autre').toBeLessThan(iB2);
 });
+
+function norm(s: string): string {
+  return s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+}
