@@ -993,16 +993,28 @@ async function handleAudioStream(req, res, id) {
   if (!RESOLVER_JVM_URL) return send(res, 503, 'résolveur non configuré', { 'Content-Type': 'text/plain', ...cors });
   if (!id || !/^a[a-z0-9]+-[a-z0-9]+$/.test(id)) return send(res, 400, 'id invalide', { 'Content-Type': 'text/plain', ...cors });
   try {
+    // CHANTIER 13 (mission 19/12) : HTTP Range transparent — le lecteur PWA
+    // sert la piste externe en streaming (même pendant l'extraction : le
+    // résolveur livre le .part.aac) et peut seeking via bytes=X-Y (206).
     const upstream = await fetch(`${RESOLVER_JVM_URL}/audio/file/${encodeURIComponent(id)}`, {
-      headers: RESOLVER_JVM_KEY ? { 'x-api-key': RESOLVER_JVM_KEY } : {},
+      headers: {
+        ...(RESOLVER_JVM_KEY ? { 'x-api-key': RESOLVER_JVM_KEY } : {}),
+        ...(req.headers.range ? { Range: req.headers.range } : {}),
+      },
       signal: AbortSignal.timeout(120_000),
     });
-    if (!upstream.ok) {
+    if (!upstream.ok && upstream.status !== 206) {
       return send(res, upstream.status, `audio upstream ${upstream.status}`, { 'Content-Type': 'text/plain', ...cors });
     }
-    const headers = { ...cors, 'Content-Type': 'audio/aac' };
-    if (upstream.headers.get('content-length')) headers['Content-Length'] = upstream.headers.get('content-length');
-    res.writeHead(200, headers);
+    const headers = { ...cors, 'Content-Type': 'audio/aac', 'Accept-Ranges': 'bytes' };
+    const cr = upstream.headers.get('content-range');
+    if (upstream.status === 206 || cr) {
+      headers['Content-Range'] = cr || '';
+      res.writeHead(206, headers);
+    } else {
+      if (upstream.headers.get('content-length')) headers['Content-Length'] = upstream.headers.get('content-length');
+      res.writeHead(200, headers);
+    }
     if (req.method === 'HEAD') return res.end();
     const reader = upstream.body.getReader();
     const out = res;
