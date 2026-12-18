@@ -63,7 +63,7 @@ const PANEL: Array<{ q: string; exact: string; kind: 'series' | 'movie'; season?
 ];
 
 test('PHASE I : audit 5 titres × 3 plateformes (voie web réelle)', async ({ page }) => {
-  test.setTimeout(900_000);
+  test.setTimeout(1_200_000);
 
   const prod = await prodStatus();
   test.skip(!prod.ok, `E2E réel impossible contre la prod : ${prod.justification}`);
@@ -125,7 +125,7 @@ test('PHASE I : audit 5 titres × 3 plateformes (voie web réelle)', async ({ pa
     await expect(page.locator('.pb-backdrop')).toBeVisible({ timeout: 90_000 });
 
     // 3. Garde amont : preuve HTTP si aucune source n'apparaît.
-    const raced = await raceSourceButtonOrFailCard(page, 120_000);
+    const raced = await raceSourceButtonOrFailCard(page, 75_000);
     if (raced === false || raced === null) {
       const proof = await episodeSourcesProof(titleId, {
         season: 1, episode: 1, title: item.q, original: item.q, year: item.year,

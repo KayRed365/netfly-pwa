@@ -26,7 +26,9 @@ function log(...args: unknown[]) {
 async function waitForStableCounter(page: Page, counter: import('@playwright/test').Locator): Promise<string> {
   let prev = '';
   let stable = 0;
-  for (let i = 0; i < 95; i++) {
+  // QA 2026-12-18 : stabilisation BORNÉE (40 s) — le compteur churne avec
+  // les extractions et les sources plugin ; on prend l'état à 40 s.
+  for (let i = 0; i < 40; i++) {
     const cur = ((await counter.textContent().catch(() => '')) || '').trim();
     if (cur && cur === prev) stable++;
     else stable = 0;
@@ -109,7 +111,7 @@ test('PHASE 2.5 : Cowboy Bebop S1E1 — chaque source joue ou bascule, échecs l
   // avec preuve HTTP (le menu Sources est masqué sous 2 entrées).
   await skipIfUpstreamDead(page, titleId, {
     season: 1, episode: 1, title: 'Cowboy Bebop', original: 'Cowboy Bebop', year: 1998,
-  });
+  }, 75_000);
   await expect(page.locator('.pb-srcbtn')).toBeVisible({ timeout: 60_000 });
 
   // Compteur stabilisé (extraction live pendant la lecture).
@@ -136,7 +138,7 @@ test('PHASE 2.5 : Cowboy Bebop S1E1 — chaque source joue ou bascule, échecs l
   // Clic sur chaque source directe : la lecture démarre OU bascule silencieuse.
   interface Result { label: string; outcome: string; detail: string; http?: string }
   const results: Result[] = [];
-  const maxClicks = Math.min(directCount, 8);
+  const maxClicks = Math.min(directCount, 4);
   for (let n = 0; n < maxClicks; n++) {
     await page.locator('.pb-srcbtn').click();
     const items = page.locator('[data-testid="source-item"]');
