@@ -93,11 +93,23 @@ export default function LiveTV() {
   const fetchChannels = useCallback(async () => {
     setIsLoading(true);
     setHasError(false);
-    try {
+    // CI 50399087754 : un hoquet réseau (catalogue 2,7 Mo via le BFF) laissait
+    // l'écran d'erreur en place sans fin — surtout pour un profil Enfant qui
+    // ne comprend pas le « Réessayer ». Une 2e tentative automatique (3 s)
+    // absorbe les échecs transitoires avant d'afficher l'erreur.
+    const attempt = async () => {
       const { data } = await loadChannels(apply);
       apply(data);
+    };
+    try {
+      await attempt();
     } catch {
-      setHasError(true);
+      await new Promise((r) => setTimeout(r, 3000));
+      try {
+        await attempt();
+      } catch {
+        setHasError(true);
+      }
     } finally {
       setIsLoading(false);
     }

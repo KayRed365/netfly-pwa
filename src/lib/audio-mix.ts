@@ -122,14 +122,19 @@ export async function extractServerAudio(url: string, referer?: string, budgetMs
       const st = await fetch(`/audio-status?id=${encodeURIComponent(job.audioId)}`, { signal: AbortSignal.timeout(20_000) });
       if (!st.ok) return null;
       const s = (await st.json()) as AudioJobResponse;
-      if (s.status === 'done') return s.audioUrl || `/audio-stream/${job.audioId}`;
+      // CI 50399087754 : le résolveur renvoie son chemin INTERNE
+      // (/audio/file/<id>) dans audioUrl — résolu par le navigateur contre le
+      // domaine PWA, il servait index.html au <audio> (paused=true, aucun
+      // son). Le seul point d'entrée client valable est le BFF :
+      // /audio-stream/<id> (Range + CORS + streaming du .part.aac).
+      if (s.status === 'done') return `/audio-stream/${job.audioId}`;
       // CHANTIER 13 : STREAMING PUR — on ne attend PAS la fin du téléchargement.
       // Dès que le resolver a écrit >= 16 Ko de frames ADTS valides dans le
       // .part.aac, /audio-stream bascule en mode chunked « tail -f » : le
       // <audio> lit en direct pendant que FFmpeg continue d'extraire.
       if (s.status === 'running' && typeof s.bytes === 'number' && s.bytes >= 16_384) {
         console.info(`[audio-mix] streaming progressif démarré à ${s.bytes} o (extraction toujours en cours)`);
-        return s.audioUrl || `/audio-stream/${job.audioId}`;
+        return `/audio-stream/${job.audioId}`;
       }
       if (s.status === 'error') { console.warn(`[audio-mix] extraction serveur échouée : ${s.error || '?'}`); return null; }
     }

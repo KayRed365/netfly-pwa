@@ -49,15 +49,29 @@ test('PHASE 1.4 : un profil 12 ans voit les chaînes live Enfants (au moins 5)',
   // cartes enfants directs de .grid-channels sont de vraies chaînes ; on
   // attend aussi la disparition des squelettes (catalogue 3,4 Mo).
   const cards = page.locator('.grid-channels > .channel-card');
-  await page.waitForFunction(
-    () => {
-      const grid = document.querySelector('.grid-channels');
-      return !!grid && grid.querySelectorAll(':scope > .channel-card').length > 0
-        && !grid.querySelector('.is-skeleton');
-    },
-    undefined,
-    { timeout: 180_000 },
-  );
+  // Un échec transitoire du catalogue (2,7 Mo) affiche « Réessayer » : un
+  // utilisateur réel clique — le test fait pareil (CI 50399087754).
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const retry = page.locator('.glass-button', { hasText: 'Réessayer' });
+    if (await retry.isVisible().catch(() => false)) {
+      console.log(`[PHASE 1.4] échec transitoire du catalogue -> clic « Réessayer » (${attempt + 1})`);
+      await retry.click();
+    }
+    try {
+      await page.waitForFunction(
+        () => {
+          const grid = document.querySelector('.grid-channels');
+          return !!grid && grid.querySelectorAll(':scope > .channel-card').length > 0
+            && !grid.querySelector('.is-skeleton');
+        },
+        undefined,
+        { timeout: 90_000 },
+      );
+      break;
+    } catch {
+      if (attempt === 2) throw new Error('catalogue live jamais rendu après 2 « Réessayer » (180 s) — amont indisponible, preuves HTTP dans les logs');
+    }
+  }
   await expect(cards.first()).toBeVisible({ timeout: 30_000 });
   const count = await cards.count();
   expect(count).toBeGreaterThanOrEqual(5);
