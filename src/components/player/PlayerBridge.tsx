@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X, Maximize2, Minimize2, CalendarClock, ListVideo, Check, Loader2, PlayCircle, PictureInPicture2, ChevronDown, ChevronUp, Headphones } from 'lucide-react';
-import { buildPlayerUrl, isPlayerMessage, postToPlayer, extractDirectStream, isExtractableHoster, type BridgeKind, type BridgeSource } from '@/lib/player-bridge';
+import { buildPlayerUrl, isPlayerMessage, postToPlayer, extractDirectStream, isExtractableHoster, proxyMediaUrl, type BridgeKind, type BridgeSource } from '@/lib/player-bridge';
 import { launchNativePlayer, isAndroidShell } from '@/lib/native-player-launch';
 import { toggleNativePip, requestAndroidPip, setShellFullscreen, nativePipDragStart } from '@/lib/native-fullscreen';
 import { getSkipSegments } from '@/lib/skip-segments';
@@ -25,9 +25,15 @@ import {
 } from '@/lib/source-meta';
 import { pipSession, exitPip } from '@/lib/pip-store';
 import '@/styles/player-bridge.css';
+import '@/styles/player-live.css';
 import { APK_URL } from '@/lib/native-download';
 import { resolveTorrentStream, isTorrentUrl } from '@/lib/native-torrent';
 import { isNativeShell } from '@/lib/native-shell';
+// P0-REG (mission 19/12) : état SYNCHRONE de la cascade plugin (registre
+// module). Lu au rendu : si la recherche est encore en cours, la carte
+// « Bientôt disponible » est INTERDITE — c'est elle qui mentait sur Vikings
+// (modal dès t+4,8 s alors que Movix livrait 10 sources à t+40 s).
+import { liveCascadeState } from '@/lib/plugin-sources';
 
 /**
  * Pont unique vers le Netfly Player (service séparé). Utilisé partout :
@@ -53,6 +59,10 @@ function stripRelay(url: string): string {
       const u = new URL(out, window.location.href);
       const inner = u.searchParams.get('url');
       if (/\/player\/stream\/?$/i.test(u.pathname) && inner) out = inner;
+      // P0-REG : déballer aussi nos relais /vstream et /relay — les badges du
+      // menu Sources (hébergeur, type hls/mp4) montrent l'hébergeur RÉEL
+      // (Wiflix, Uqload…) jamais « Railway ».
+      else if (/^\/vstream$|^\/relay$/i.test(u.pathname) && inner) out = inner;
       else break;
     } catch { break; }
   }
@@ -73,12 +83,14 @@ function heightOf(s: BridgeSource): number | undefined {
 function describe(list: BridgeSource[]) {
   return list.map(s => {
     const quality = (s as { quality?: string }).quality;
+    // P0-REG : hébergeur/type calculés sur l'URL RÉELLE (relais déballés).
+    const real = stripRelay(s.url);
     return {
       label: s.label,
       lang: s.lang,
       quality,
-      type: /\.m3u8|mpegurl/i.test(s.url) ? 'hls' : /\.mp4/i.test(s.url) ? 'mp4' : 'embed',
-      hoster: hosterOf(s.url),
+      type: /\.m3u8|mpegurl/i.test(real) ? 'hls' : /\.mp4/i.test(real) ? 'mp4' : 'embed',
+      hoster: hosterOf(real),
       height: heightOf(s),
       heights: probedHeights(s.url),
       ok: knownAlive(s.url),
@@ -148,6 +160,8 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         // Mission 19/12 (PREUVE 1) : TOUS les dépôts activés sont passés — la
         // priorisation (Senpai -> Movix -> Phisher -> autres) et la limite à
         // 4 dépôts vivent dans plugin-sources.
+        // P0-REG : le registre module rejoue l'instantané — une réouverture
+        // ne repart JAMAIS de zéro (règle « Fermer ne tue pas la recherche »).
         repoStatesRef.current={};
         setPluginProg({total:Math.min(4,enabled.length),done:0});
         let appended=0;
@@ -155,7 +169,9 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
           onSource:(p)=>{
             if(!alive)return;
             appended++;
-            const src:BridgeSource={url:p.url,label:`${p.hoster} · plugin${p.direct?'':' · lecteur'}`,lang:p.lang||undefined,quality:p.quality||undefined};
+            // P0-REG : le referer exigé par l'hébergeur voyage AVEC la source
+            // (routage relais décidé dans la memo `base` ci-dessous).
+            const src:BridgeSource={url:p.url,label:`${p.hoster} · plugin${p.direct?'':' · lecteur'}`,lang:p.lang||undefined,quality:p.quality||undefined,referer:p.referer};
             setPluginList(prev=>{
               // Dedup vs plugins déjà appendés : jamais deux lignes identiques
               // dans le menu pendant la cascade (le dedup global vit dans base).
@@ -177,7 +193,14 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     },3_000);
     return()=>{alive=false;window.clearTimeout(t);};
   },[title,kind,season,episode]);
-  const base=useMemo(()=>{const seen=new Set<string>();const out:BridgeSource[]=[];for(const s of [...expand(sources.filter(s=>s&&/^https?:\/\//i.test(s.url))),...pluginList]){if(seen.has(s.url))continue;seen.add(s.url);out.push(s);}return out;},[sources,pluginList]);
+  const base=useMemo(()=>{const seen=new Set<string>();const out:BridgeSource[]=[];for(const s of [...expand(sources.filter(s=>s&&/^https?:\/\//i.test(s.url))),...pluginList]){if(seen.has(s.url))continue;seen.add(s.url);
+    // P0-REG (mission 19/12) : routage par source — une source dont l'hébergeur
+    // exige un Referer est réécrite vers le relais même-origine (HLS ->
+    // /vstream?ref=, MP4 -> /relay?ref= Range pipé). Preuve mesurée : sans lui,
+    // 403 / playlist promo / CORS ERR_FAILED — d'où la cascade d'échecs.
+    const proxied=proxyMediaUrl(s.url,(s as {referer?:string}).referer);
+    out.push(proxied!==s.url?{...s,url:proxied}:s);
+  }return out;},[sources,pluginList]);
   // Règle d'or « flux directs par défaut » : chaque source hébergeur (iframe)
   // est résolue côté BFF (/extract -> extracteurs Onyx). Quand un flux direct
   // arrive, elle REMPLACE l'iframe dans la liste — le lecteur d'un site
@@ -681,16 +704,41 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       if(j>=listRef.current.length){let k=0;while(k<listRef.current.length&&(skipped.has(k)||!playable(listRef.current[k].url)))k++;j=k;}
       if(j>=0&&j<listRef.current.length&&!skipped.has(j)&&j!==i){i=j;continue;}
       // Toutes les sources directes sont muettes : repli sur le premier lecteur
-      // externe restant (dernier recours documenté), sinon échec affiché.
+      // externe restant (dernier recours documenté), puis retour au dernier
+      // bon refuge, sinon échec affiché.
       const extIdx=listRef.current.findIndex((x,xi)=>!skipped.has(xi)&&!playable(x.url));
       if(extIdx>=0){idxRef.current=extIdx;setIdx(extIdx);setViewBoth('embed');return;}
+      const lg=lastGoodIdx.current;
+      if(lg!==null&&lg>=0&&lg<listRef.current.length&&lg!==i&&playable(listRef.current[lg].url)){
+        console.warn(`[play-fail] exhausted -> retour à la dernière source qui jouait (${lg+1})`);
+        setFailed(false);playerAlive.current=false;
+        idxRef.current=lg;setIdx(lg);setPlayerIdx(lg);
+        setFrameSrc(computeFrameSrc(lg));setNonce(n=>n+1);setViewBoth('player');armWatchdog();
+        return;
+      }
       console.warn(`[play-fail] exhausted après ${skipped.size} source(s) testée(s) — aucune ne répond, carte d'échec affichée`);
       setFailed(true);setViewBoth('player');
       return;
     }
   },[base,playable,startDirect]);
   const go=useCallback((i:number)=>{const s=list[i];if(!s)return;setFailed(false);setMenu(false);if(!playable(s.url)){idxRef.current=i;setIdx(i);clearWatchdog();setViewBoth(extractPendingRef.current.has(s.url)?'extract':'embed');return;}void launchDirect(i);},[list,playable,launchDirect]);
-  const next=useCallback(()=>{clearWatchdog();const cur=list[idxRef.current];if(cur){markDead(cur.url);console.warn(`[play-fail] source=${cur.label||'Source '+(idxRef.current+1)} url=${cur.url} status=0 reason=start-timeout`);}const i=idxRef.current+1;if(i<list.length){go(i);}else{console.warn(`[play-fail] exhausted après ${list.length} source(s) — carte d'échec affichée`);setFailed(true);}},[go,list]);
+  // P0-REG — DERNIER BON REFUGE : la source qui a réellement joué (message
+  // ready/playing). Si l'utilisateur clique une source morte et que TOUTES
+  // les suivantes sont mortes aussi, on revient à la dernière qui jouait au
+  // lieu d'une carte « Aucune source ne répond » alors qu'une source
+  // fonctionnait à l'instant (cascade mesurée sur Vikings : 11/12 sources
+  // mortes upstream — sans ce retour, un clic = écran d'échec garanti).
+  const lastGoodIdx=useRef<number|null>(null);
+  const next=useCallback(()=>{clearWatchdog();const cur=list[idxRef.current];if(cur){markDead(cur.url);console.warn(`[play-fail] source=${cur.label||'Source '+(idxRef.current+1)} url=${cur.url} status=0 reason=start-timeout`);}const i=idxRef.current+1;if(i<list.length){go(i);}else{
+    const lg=lastGoodIdx.current;
+    if(lg!==null&&lg>=0&&lg<list.length&&lg!==idxRef.current&&playable(list[lg].url)){
+      console.warn(`[play-fail] exhausted -> retour à la dernière source qui jouait (${lg+1})`);
+      setFailed(false);playerAlive.current=false;
+      idxRef.current=lg;setIdx(lg);setPlayerIdx(lg);
+      setFrameSrc(computeFrameSrc(lg));setNonce(n=>n+1);setViewBoth('player');armWatchdog();
+      return;
+    }
+    console.warn(`[play-fail] exhausted après ${list.length} source(s) — carte d'échec affichée`);setFailed(true);}},[go,list,playable,computeFrameSrc,armWatchdog]);
   useEffect(()=>{nextRef.current=next;},[next]);
   // BUG 1 (QA réelle 2026-12) : l'initialisation ne rejoue qu'au CHANGEMENT du
   // set de sources (baseSig). Quand une extraction BFF remplace une iframe en
@@ -722,7 +770,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     const i0=firstPlayable>=0?firstPlayable:0;
     idxRef.current=i0;setIdx(i0);
     const first=list[i0];
-    if(first&&!playable(first.url))setViewBoth(extractTried.current.has(i0)&&!extractPendingRef.current.has(i0)?'embed':'extract');
+    if(first&&!playable(first.url))setViewBoth(extractTried.current.has(String(i0))&&!extractPendingRef.current.has(String(i0))?'embed':'extract');
     else if(first)void launchDirect(i0);
     return clearWatchdog;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -738,7 +786,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // jamais (runs 49991058361 / 50000806037).
   const msgDepsRef=useRef({go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,probeThenPush,answerSkip,answerSubtitles,answerAudio,persistSubPrefs,onNextEpisode,ref});
   msgDepsRef.current={go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,probeThenPush,answerSkip,answerSubtitles,answerAudio,persistSubPrefs,onNextEpisode,ref};
-  useEffect(()=>{const onMsg=(e:MessageEvent)=>{if(!isPlayerMessage(e))return;const m=e.data as unknown as Record<string,unknown>&{netfly:string};const D=msgDepsRef.current;const {go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,probeThenPush,answerSkip,answerSubtitles,answerAudio,persistSubPrefs,onNextEpisode,ref}=D;onMessage?.(m);switch(m.netfly){case'mounted':case'ui-ready':playerAlive.current=true;pushSources();probeThenPush();postToPlayer(ref.current,{netfly:'host-chrome',top:cinemaRef.current});break;case'ready':case'playing':playerAlive.current=true;clearWatchdog();pausedRef.current=false;keepTime(m.t);{const cur=list[idxRef.current];if(cur)markAlive(cur.url);}if(m.netfly==='ready')pushSources();audioCtlRef.current?.resume();break;case'source-resolution':{const mi=Number((m as {i?:unknown}).i);const j=(Number.isFinite(mi)&&mi>=0&&mi<list.length)?mi:idxRef.current;const cur=list[j];const h=Number(m.height);if(cur&&h>0){recordMeasuredHeight(cur.url,h);markAlive(cur.url);setRealHeight(h);
+  useEffect(()=>{const onMsg=(e:MessageEvent)=>{if(!isPlayerMessage(e))return;const m=e.data as unknown as Record<string,unknown>&{netfly:string};const D=msgDepsRef.current;const {go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,probeThenPush,answerSkip,answerSubtitles,answerAudio,persistSubPrefs,onNextEpisode,ref}=D;onMessage?.(m);switch(m.netfly){case'mounted':case'ui-ready':playerAlive.current=true;pushSources();probeThenPush();postToPlayer(ref.current,{netfly:'host-chrome',top:cinemaRef.current});break;case'ready':case'playing':playerAlive.current=true;clearWatchdog();pausedRef.current=false;keepTime(m.t);{const cur=list[idxRef.current];if(cur)markAlive(cur.url);}lastGoodIdx.current=idxRef.current;if(m.netfly==='ready')pushSources();audioCtlRef.current?.resume();break;case'source-resolution':{const mi=Number((m as {i?:unknown}).i);const j=(Number.isFinite(mi)&&mi>=0&&mi<list.length)?mi:idxRef.current;const cur=list[j];const h=Number(m.height);if(cur&&h>0){recordMeasuredHeight(cur.url,h);markAlive(cur.url);setRealHeight(h);
         // PHASE 2.2 (QA réelle 2026-12) — LE LABEL NE DOIT PLUS MENTIR. La
         // résolution annoncée vient du manifeste (RESOLUTION=WxH), qui peut
         // déclarer 1080p pour un flux encodé en 360p. On compare la hauteur
@@ -755,6 +803,12 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // d'Escape — la page derrière reste scrollable, la vignette ne se ferme que
   // par son bouton « Fermer » ou la fin de la vidéo.
   useEffect(()=>{if(inline||pipActive)return;const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!document.fullscreenElement){if(menu)setMenu(false);else onClose();}};window.addEventListener('keydown',onKey);const prev=document.body.style.overflow;document.body.style.overflow='hidden';return()=>{window.removeEventListener('keydown',onKey);document.body.style.overflow=prev;};},[inline,pipActive,onClose,menu]);
+  // P0-REG — ÉTAT DE RECHERCHE RÉEL. cascadeNow lit le registre module des
+  // plugins (synchrone, à chaque rendu — les setState des hooks cascade
+  // déclenchent les rendus). Tant que running=true, AUCUNE carte « Bientôt
+  // disponible » : c'est le mensonge n°1 (modal à t+4,8 s, sources à t+40 s).
+  const cascadeNow=(kind==='live'||kind==='trailer')?null:liveCascadeState(title,kind==='episode'?season:undefined,kind==='episode'?episode:undefined);
+  const cascadeRunning=Boolean(cascadeNow&&cascadeNow.running&&cascadeNow.total>0);
   const cur=list[idx],windowed=!inline&&!cinema,hosterMode=view==='embed'&&!!cur&&!failed;
   useEffect(()=>{if(failed||!cur)setMenu(false);},[failed,cur]);
   const retry=()=>{clearWatchdog();setFailed(false);playerAlive.current=false;extractTried.current.clear();extractPendingRef.current.clear();setExtractPending(new Set());setNativeLaunched(false);const firstPlayable=list.findIndex(s=>playable(s.url));const i0=firstPlayable>=0?firstPlayable:0;idxRef.current=i0;setIdx(i0);const first=list[i0];if(first&&playable(first.url))void launchDirect(i0);else if(first)setViewBoth('embed');else setFailed(true);};
@@ -765,7 +819,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // défaut sur toutes les plateformes, y compris l'APK. Plus jamais masquée
   // par une Activity ExoPlayer automatique.
   const iframeVisible=!failed;
-  const frame=<>{view==='player'&&frameSrc&&iframeVisible&&<iframe key={`${frameSrc}#${nonce}`} ref={ref} src={frameSrc} title={title} className="pb-frame" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="origin"/>}{view==='player'&&isApk&&nativeBusy&&!nativeLaunched&&!failed&&<div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><p>Lancement du lecteur natif (demande explicite)…</p></div>}{view==='player'&&nativeLaunched&&<div className="pb-extract"><PlayCircle className="pb-fail-ico" strokeWidth={1.6}/><h3>Lecture dans le lecteur natif (demandé explicitement)</h3><p>Vous avez choisi d'ouvrir « {title} » avec ExoPlayer. Les menus Sources/Audio de la PWA restent ici — fermez le lecteur natif ou cette fenêtre pour revenir au lecteur intégré.</p><div className="pb-fail-actions"><button className="glass-button" onClick={onClose}>Fermer</button></div></div>}{view==='extract'&&!failed&&<div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Extraction du flux direct…</h3><p>Les extracteurs transforment le lien hébergeur en flux .m3u8/.mp4 — aucune iframe hébergeur ne sera chargée si l'extraction réussit.</p></div>}{/* BUG 4 : prévol au clic — « Vérification du flux… » pendant la sonde fraîche. */}{view==='probe'&&!failed&&<div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Vérification du flux…</h3><p>Le flux direct est testé avant lancement ; une source muette est contournée automatiquement.</p></div>}{hosterMode&&<iframe key={`embed#${idx}`} src={cur.url} title={`${title} · ${cur.label||'lecteur'}`} className="pb-frame" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="no-referrer"/>}{loading&&!list.length&&!failed&&<div className="pb-extract" data-testid="player-loading"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Recherche des sources…</h3><p>Le catalogue réel résout les liens de cet épisode — la lecture démarre dès la première source disponible.</p></div>}{(failed||(!cur&&!loading))&&<div className="pb-fail"><div className="pb-fail-card glass"><CalendarClock className="pb-fail-ico" strokeWidth={1.6}/><h3>{cur?'Aucune source ne répond':'Bientôt disponible sur Netfly'}</h3><p>{cur?`Les ${list.length} sources de ce titre ne répondent pas pour l'instant. Réessaie dans un moment.`:'Ce titre n’a pas encore de source sur Netfly.'}</p><div className="pb-fail-actions">{cur&&<button className="glass-button glass-gold" onClick={retry}>Réessayer</button>}<button className="glass-button" onClick={onClose}>Fermer</button></div></div></div>}</>;
+  const frame=<>{view==='player'&&frameSrc&&iframeVisible&&<iframe key={`${frameSrc}#${nonce}`} ref={ref} src={frameSrc} title={title} className="pb-frame" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="origin"/>}{view==='player'&&isApk&&nativeBusy&&!nativeLaunched&&!failed&&<div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><p>Lancement du lecteur natif (demande explicite)…</p></div>}{view==='player'&&nativeLaunched&&<div className="pb-extract"><PlayCircle className="pb-fail-ico" strokeWidth={1.6}/><h3>Lecture dans le lecteur natif (demandé explicitement)</h3><p>Vous avez choisi d'ouvrir « {title} » avec ExoPlayer. Les menus Sources/Audio de la PWA restent ici — fermez le lecteur natif ou cette fenêtre pour revenir au lecteur intégré.</p><div className="pb-fail-actions"><button className="glass-button" onClick={onClose}>Fermer</button></div></div>}{view==='extract'&&!failed&&<div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Extraction du flux direct…</h3><p>Les extracteurs transforment le lien hébergeur en flux .m3u8/.mp4 — aucune iframe hébergeur ne sera chargée si l'extraction réussit.</p></div>}{/* BUG 4 : prévol au clic — « Vérification du flux… » pendant la sonde fraîche. */}{view==='probe'&&!failed&&<div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Vérification du flux…</h3><p>Le flux direct est testé avant lancement ; une source muette est contournée automatiquement.</p></div>}{hosterMode&&<iframe key={`embed#${idx}`} src={cur.url} title={`${title} · ${cur.label||'lecteur'}`} className="pb-frame" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="no-referrer"/>}{loading&&!list.length&&!failed&&<div className="pb-extract" data-testid="player-loading"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Recherche des sources…</h3><p>Le catalogue réel résout les liens de cet épisode — la lecture démarre dès la première source disponible.</p><p data-testid="sources-live-counter" className="pb-live-counter">Recherche en cours… {list.length} source{list.length>1?'s':''} trouvée{list.length>1?'s':''}{cascadeNow?` · dépôts ${cascadeNow.done}/${cascadeNow.total}`:''}</p></div>}{/* P0-REG : cascade plugin en cours SANS le lot catalogue (loading=false) — même écran, compteur live. Jamais de modal pendant ce créneau. */}{!loading&&cascadeRunning&&!list.length&&!failed&&viewRef.current==='player'&&<div className="pb-extract" data-testid="player-loading"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Recherche des sources…</h3><p>Les dépôts de plugins interrogent leurs hébergeurs en parallèle — les sources arrivent au fil de l'eau.</p><p data-testid="sources-live-counter" className="pb-live-counter">Recherche en cours… 0 source trouvée{cascadeNow?` · dépôts ${cascadeNow.done}/${cascadeNow.total}`:''}</p></div>}{/* P0-REG : badge compteur pendant la lecture — preuve visible du remplissage progressif (menu Sources réellement append-only). */}{view==='player'&&!failed&&list.length>0&&<div className="pb-live-badge" data-testid="sources-live-badge">Sources : {list.length}</div>}{/* P0-REG : la carte d'échec n'est légale QUE si la recherche est VRAIMENT finie (catalogue + extracteurs + cascade plugins) et 0 source résolue. */}{(failed||(!cur&&!loading&&!cascadeRunning))&&<div className="pb-fail"><div className="pb-fail-card glass"><CalendarClock className="pb-fail-ico" strokeWidth={1.6}/><h3>{cur?'Aucune source ne répond':'Bientôt disponible sur Netfly'}</h3><p>{cur?`Les ${list.length} sources de ce titre ne répondent pas pour l'instant. Réessaie dans un moment.`:'Ce titre n'a pas encore de source sur Netfly.'}</p><div className="pb-fail-actions">{cur&&<button className="glass-button glass-gold" onClick={retry}>Réessayer</button>}<button className="glass-button" onClick={onClose}>Fermer</button></div></div></div>}</>;
   // BUG 1 (QA réelle 2026-12) : le menu Sources est TOUJOURS accessible (le
   // bouton ne dépend plus du mode hébergeur) — l'utilisateur peut choisir un
   // lecteur externe même quand un flux direct joue.
