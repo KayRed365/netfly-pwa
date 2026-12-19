@@ -252,3 +252,38 @@
   cursor: pointer;
 }
 .pb-audio-remove:hover { background: rgba(255, 138, 138, .16); }
+
+/* P0-2 (mission régression 19/12) : progression live de la cascade plugins
+ * — barre fine sous le compteur « Sources en cours : X/Y plugins ». */
+.pb-srcprog {
+  height: 3px;
+  width: 100%;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, .10);
+  overflow: hidden;
+  margin: 4px 0 8px;
+}
+.pb-srcprog-bar {
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--gold, #d2ae6d), var(--gold-bright, #e8b64c));
+  transition: width .4s ease;
+}
+
+/* P0-5 : progression réelle de l'extraction audio — le son démarre dès les
+ * premiers Ko (streaming .part.aac) ; la barre montre les octets reçus. */
+.pb-audioprog {
+  height: 4px;
+  width: 100%;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, .12);
+  overflow: hidden;
+  margin-top: 6px;
+}
+.pb-audioprog-bar {
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #54c57a, #7fdca0);
+  transition: width .3s ease;
+}
+.pb-audio-busy small { display: block; opacity: .7; font-size: 11px; margin-top: 2px; }
