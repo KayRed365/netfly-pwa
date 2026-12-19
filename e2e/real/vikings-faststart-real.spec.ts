@@ -52,6 +52,11 @@ const FAST_3G = { latency: 150, downloadThroughput: 200 * 1024, uploadThroughput
 
 test.describe('PHASE 2.1 réelle — Vikings : première image décodée < 8 s sur Fast 3G', () => {
   test('S1E1 : clic Regarder -> première frame RÉELLEMENT décodée (screenshot) en < 8 s', async ({ page }) => {
+    // Budget : compte réel (~10 s) + pré-flight catalogue + attente du signal
+    // PHASE A (150 s) + sonde amont + mesure Fast 3G. Sans ce budget propre,
+    // le timeout GLOBAL de 150 s tuait le test PENDANT l'attente du signal,
+    // avant même que le catch puisse produire son SKIP MOTIVÉ.
+    test.setTimeout(420_000);
     const prod = await prodStatus();
     test.skip(!prod.ok, `E2E réel impossible contre la prod : ${prod.justification}`);
 
