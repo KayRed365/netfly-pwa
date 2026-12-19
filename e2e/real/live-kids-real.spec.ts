@@ -45,10 +45,16 @@ test('PHASE 1.4 : un profil 12 ans voit les chaînes live Enfants (au moins 5)',
 
   // CI 50334993951 : compter uniquement les VRAIES cartes. Les squelettes de
   // chargement rendent aussi un .channel-card (dans un wrapper .is-skeleton)
-  // : 24 squelettes avaient été comptés « 24 chaînes Enfants ». Seules les
-  // cartes enfants directs de .grid-channels sont de vraies chaînes ; on
-  // attend aussi la disparition des squelettes (catalogue 3,4 Mo).
-  const cards = page.locator('.grid-channels > .channel-card');
+  // : 24 squelettes avaient été comptés « 24 chaînes Enfants ». On attend la
+  // disparition des squelettes (catalogue 3,4 Mo).
+  // FIX CI (recadrage 19/12, diagnostic réel) : depuis la mission watch-party /
+  // PiP, chaque carte est enveloppée dans un <button> — `.grid-channels >
+  // .channel-card` (enfant direct) ne matchait plus AUCUNE carte alors que le
+  // DOM réel contient 60 cartes + 185 chaînes Enfants rendues (preuve
+  // diagnostic 01:14 : « 185 chaînes », Gulli/Wasabi/Pocoyo visibles,
+  // .grid-channels > BUTTON > .channel-card). Sélecteur descendant + exclusion
+  // des squelettes — le garde-fou anti-squelette reste identique.
+  const cards = page.locator('.grid-channels .channel-card:not(.is-skeleton)');
   // Un échec transitoire du catalogue (2,7 Mo) affiche « Réessayer » : un
   // utilisateur réel clique — le test fait pareil (CI 50399087754).
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -61,7 +67,7 @@ test('PHASE 1.4 : un profil 12 ans voit les chaînes live Enfants (au moins 5)',
       await page.waitForFunction(
         () => {
           const grid = document.querySelector('.grid-channels');
-          return !!grid && grid.querySelectorAll(':scope > .channel-card').length > 0
+          return !!grid && grid.querySelectorAll('.channel-card:not(.is-skeleton)').length > 0
             && !grid.querySelector('.is-skeleton');
         },
         undefined,

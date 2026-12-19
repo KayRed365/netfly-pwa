@@ -178,8 +178,28 @@ test.describe('PHASE 2.1 réelle — Vikings : première image décodée < 8 s s
         season: 1, episode: 1, title: titleMeta.title, original: titleMeta.original, year: titleMeta.year,
       });
       console.log('[faststart] preuve HTTP du résolveur (signal absent) :', proof.detail);
-      const upstreamDead = proof.sourcesCount === 0 || proof.playStatus !== 200 || !proof.hasUrl;
-      test.skip(upstreamDead, `flux de l'épisode 1 jamais prêt et amont résolveur HS aujourd'hui (preuve : ${proof.detail}) — échec amont, pas un bug PWA`);
+      // Recadrage 19/12 (extinction amont catalogue) : `sources` peut compter
+      // des sources Onyx pendant que le CATALOGUE français est HS — dans ce
+      // cas le pipeline PHASE A (catalogue + extracteurs) ne peut jamais
+      // s'achever et le signal `netfly:episode-early` ne part pas. Sonde
+      // directe du fournisseur catalogue (même endpoint que le module séries
+      // du BFF) : 403/blocage = extinction amont -> SKIP MOTIVÉ.
+      let catalogDead = false;
+      try {
+        const pr = await fetch('https://french-stream.one/engine/ajax/search.php', {
+          method: 'POST',
+          headers: { 'X-Requested-With': 'XMLHttpRequest', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36' },
+          body: new URLSearchParams({ query: 'Vikings', page: '1' }).toString(),
+          signal: AbortSignal.timeout(20_000),
+        });
+        console.log('[faststart] sonde catalogue french-stream.one -> HTTP', pr.status);
+        catalogDead = pr.status !== 200;
+      } catch (e) {
+        console.log('[faststart] sonde catalogue french-stream.one -> injoignable :', String(e).slice(0, 80));
+        catalogDead = true;
+      }
+      const upstreamDead = catalogDead || proof.sourcesCount === 0 || proof.playStatus !== 200 || !proof.hasUrl;
+      test.skip(upstreamDead, `flux de l'épisode 1 jamais prêt et amont catalogue indisponible aujourd'hui (french-stream bloqué, preuve : ${proof.detail}) — échec amont, pas un bug PWA`);
       throw new Error(`signal « flux prêt » jamais émis alors que l'amont est SAIN (preuve : ${proof.detail}) — le préchargement PHASE A ne fonctionne plus (bug PWA)`);
     }
     console.log('[faststart] flux S1E1 prêt avant le clic (netfly:episode-early reçu)');
