@@ -33,14 +33,43 @@ export interface AudioMixState {
   offset: number;
 }
 
+/** P1-7 (mission régression 19/12) : labels EXPLICITES — « Français (VF) »,
+ *  « English (VO) » — et TOUTES les langues audio utilisables (ES, DE, IT,
+ *  PT, RU, JA…), pas juste FR/EN. Les clés sont testées par préfixe : les
+ *  variantes régionales (fr-CA, pt-BR, ja-JP…) tombent dans le bon libellé. */
 const LANG_LABEL: Record<string, string> = {
-  vf: 'VF', fr: 'VF', fra: 'VF', fre: 'VF', vff: 'VF', vfq: 'VFQ',
-  vo: 'VO', en: 'VO', eng: 'VO', vostfr: 'VOSTFR', vl: 'VL', lv: 'VL',
+  vf: 'Français (VF)', fr: 'Français (VF)', fra: 'Français (VF)', fre: 'Français (VF)', vff: 'Français (VF)',
+  vfq: 'Français (VFQ)', 'fr-ca': 'Français (VFQ)',
+  vo: 'Version originale (VO)', en: 'English (VO)', eng: 'English (VO)',
+  es: 'Español', esp: 'Español', 'es-419': 'Español (LatAm)',
+  de: 'Deutsch', deu: 'Deutsch', ger: 'Deutsch',
+  it: 'Italiano', ita: 'Italiano',
+  pt: 'Português', por: 'Português', 'pt-br': 'Português (Brasil)',
+  ru: 'Русский', rus: 'Русский',
+  ja: '日本語', jpn: '日本語', 'ja-jp': '日本語',
+  zh: '中文', zho: '中文', cmn: '中文',
+  ko: '한국어', kor: '한국어',
+  ar: 'العربية', ara: 'العربية',
+  hi: 'हिन्दी', hin: 'हिन्दी',
+  nl: 'Nederlands', nld: 'Nederlands', dut: 'Nederlands',
+  pl: 'Polski', pol: 'Polski',
+  tr: 'Türkçe', tur: 'Türkçe',
+  sv: 'Svenska', swe: 'Svenska',
+  no: 'Norsk', nob: 'Norsk',
+  da: 'Dansk', dan: 'Dansk',
+  fi: 'Suomi', fin: 'Suomi',
+  cs: 'Čeština', ces: 'Čeština',
+  el: 'Ελληνικά', ell: 'Ελληνικά',
+  he: 'עברית', heb: 'עברית',
+  th: 'ไทย', tha: 'ไทย',
+  vostfr: 'VOSTFR', vl: 'VL', lv: 'VL',
+  ad: 'Audiodescription',
 };
 
 export function langLabel(lang?: string): string {
   const k = String(lang || '').trim().toLowerCase();
   if (!k) return 'Audio';
+  if (LANG_LABEL[k]) return LANG_LABEL[k];
   for (const [needle, out] of Object.entries(LANG_LABEL)) {
     if (k.startsWith(needle)) return out;
   }
@@ -104,11 +133,34 @@ interface AudioJobResponse {
   error?: string;
 }
 
+export interface ServerAudioResult {
+  /** URL BFF lisible par le <audio> (/audio-stream/<id>, Range + CORS). */
+  url: string;
+  /** Octets d'AAC déjà produits par le résolveur au moment du retour. */
+  bytes: number;
+  /** true quand l'extraction serveur est terminée (cache complet). */
+  done: boolean;
+}
+
 /**
- * Lance l'extraction serveur d'une piste audio et attend la fin du job
- * (poll /audio-status). Retourne l'URL locale du flux AAC, ou null.
+ * Lance l'extraction serveur d'une piste audio et rend le flux AAC DÈS QUE
+ * LE SON EST DISPONIBLE — pas à la fin du job.
+ *
+ * P0-5 (mission régression 19/12) : l'ancien poll s'exécutait toutes les
+ * 3 SECONDES — même quand le résolveur avait déjà produit 10 Mo à 500 ms
+ * (preuve prod du 19/12 : audioId afff927ed-1s7s, bytes=9 961 472 au 1er
+ * poll, Range 206 vérifié curl), l'attente client ajoutait 3 s à chaque
+ * étape. Désormais : 1er poll à 400 ms, puis 700 ms ; chaque lecture passe
+ * la progression (octets) à `onProgress` pour la barre « Extraction audio :
+ * X% — lecture en cours » ; seuil de bascule inchangé (16 Ko de frames ADTS
+ * valides, « tail -f » du .part.aac côté BFF).
  */
-export async function extractServerAudio(url: string, referer?: string, budgetMs = 210_000): Promise<string | null> {
+export async function extractServerAudio(
+  url: string,
+  referer?: string,
+  budgetMs = 210_000,
+  onProgress?: (bytes: number, done: boolean) => void,
+): Promise<ServerAudioResult | null> {
   const qs = (o: Record<string, string | undefined>) =>
     Object.entries(o).filter(([, v]) => !!v).map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join('&');
   try {
@@ -116,9 +168,13 @@ export async function extractServerAudio(url: string, referer?: string, budgetMs
     if (!start.ok) return null;
     const job = (await start.json()) as AudioJobResponse;
     if (!job?.ok || !job.audioId) return null;
+    const firstPollMs = 400;
+    const pollMs = 700;
     const t0 = Date.now();
+    let first = true;
     while (Date.now() - t0 < budgetMs) {
-      await new Promise((r) => setTimeout(r, 3000));
+      await new Promise((r) => setTimeout(r, first ? firstPollMs : pollMs));
+      first = false;
       const st = await fetch(`/audio-status?id=${encodeURIComponent(job.audioId)}`, { signal: AbortSignal.timeout(20_000) });
       if (!st.ok) return null;
       const s = (await st.json()) as AudioJobResponse;
@@ -127,14 +183,20 @@ export async function extractServerAudio(url: string, referer?: string, budgetMs
       // domaine PWA, il servait index.html au <audio> (paused=true, aucun
       // son). Le seul point d'entrée client valable est le BFF :
       // /audio-stream/<id> (Range + CORS + streaming du .part.aac).
-      if (s.status === 'done') return `/audio-stream/${job.audioId}`;
+      if (s.status === 'done') {
+        onProgress?.(typeof s.bytes === 'number' ? s.bytes : 0, true);
+        return { url: `/audio-stream/${job.audioId}`, bytes: typeof s.bytes === 'number' ? s.bytes : 0, done: true };
+      }
       // CHANTIER 13 : STREAMING PUR — on ne attend PAS la fin du téléchargement.
       // Dès que le resolver a écrit >= 16 Ko de frames ADTS valides dans le
       // .part.aac, /audio-stream bascule en mode chunked « tail -f » : le
       // <audio> lit en direct pendant que FFmpeg continue d'extraire.
-      if (s.status === 'running' && typeof s.bytes === 'number' && s.bytes >= 16_384) {
-        console.info(`[audio-mix] streaming progressif démarré à ${s.bytes} o (extraction toujours en cours)`);
-        return `/audio-stream/${job.audioId}`;
+      if (s.status === 'running' && typeof s.bytes === 'number') {
+        if (s.bytes >= 16_384) {
+          console.info(`[audio-mix] streaming progressif démarré à ${s.bytes} o (extraction toujours en cours)`);
+          return { url: `/audio-stream/${job.audioId}`, bytes: s.bytes, done: false };
+        }
+        onProgress?.(s.bytes, false);
       }
       if (s.status === 'error') { console.warn(`[audio-mix] extraction serveur échouée : ${s.error || '?'}`); return null; }
     }

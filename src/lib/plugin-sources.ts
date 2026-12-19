@@ -11,6 +11,14 @@
  *   3. GET /plugin-links?plugin=<cs3>&data=<épisode> — flux du plugin.
  *
  * Zéro mock : chaque étape est une vraie exécution serveur du plugin.
+ *
+ * P0-2 (mission régression 19/12) : CASCADE RÉELLE. L'ancienne version
+ * attendait le `Promise.allSettled` des 4 dépôts (jusqu'à 3-5 min) avant
+ * d'append le moindre plugin au menu Sources — l'utilisateur voyait « 1 source
+ * (1 directe) » pendant des minutes. Désormais chaque source est livrée AU FIL
+ * DE L'EAU via `onSource` dès qu'un dépôt la produit, et l'état de chaque
+ * dépôt (recherche / liens / terminé / échec) est remonté via `onRepoState`
+ * pour le compteur live « Sources en cours : X/Y plugins ».
  */
 
 export interface PluginSource {
@@ -22,6 +30,13 @@ export interface PluginSource {
   direct: boolean;
   /** Nom du plugin d'origine (Senpai-StreamGF, NebryxGF, IPTVPlayer, …). */
   provider: string;
+}
+
+export type PluginRepoState = 'search' | 'links' | 'done' | 'fail';
+
+export interface PluginRepoProgress {
+  repo: string;
+  state: PluginRepoState;
 }
 
 interface PluginSearchResult { name?: string; url?: string }
@@ -93,16 +108,38 @@ function repoPriority(url: string): number {
   return 3;
 }
 
-/** Chaîne plugin complète pour UN dépôt (search -> load -> loadLinks). */
-async function pluginSourcesForRepo(repo: string, titleNorm: string, opts: { title: string; season?: number; episode?: number }, add: (s: PluginSource) => void): Promise<number> {
-  // CHANTIER 12 (recadrage 19/12) : 6 plugins par dépôt — Senpai Stream
+/** Budgets P0-2 : le menu doit montrer des sources plugin en < 30 s. L'ancien
+ * empilement (search 150 s + load 100 s + links 130 s × 6 plugins séquentiels)
+ * poussait le premier append à 3-5 minutes. Chaque étape reste bornée mais
+ * courte : un dépôt lent n'entraîne plus les autres (chaînes parallèles,
+ * livraisons au fil de l'eau). */
+const SEARCH_TIMEOUT_MS = 60_000;
+const LOAD_TIMEOUT_MS = 45_000;
+const LINKS_TIMEOUT_MS = 60_000;
+
+/** Chaîne plugin complète pour UN dépôt (search -> load -> loadLinks).
+ * Chaque source produite appelle `add` IMMÉDIATEMENT (cascade P0-2) — plus
+ * d'accumulation jusqu'à la fin du dépôt. Les chaînes load->links des plugins
+ * appariés tournent en parallèle (pool 3) : un plugin lent ne retarde plus
+ * les autres. */
+async function pluginSourcesForRepo(
+  repo: string,
+  titleNorm: string,
+  opts: { title: string; season?: number; episode?: number },
+  add: (s: PluginSource) => void,
+  onState: (state: PluginRepoState) => void,
+): Promise<number> {
+  onState('search');
+  // CHANTIER 12 (recadrage 19/12) : plusieurs plugins par dépôt — Senpai Stream
   // prioritaire, mais ses replis (Frenchstream, HDss, Wookafr…) sont
   // également exécutés quand son amont répond vide.
   const search = await getJson<PluginSearchResponse>(
-    `/plugin-search?${qs({ repo, title: opts.title, max: 6 })}`, 150_000);
-  if (!search?.ok) return 0;
+    `/plugin-search?${qs({ repo, title: opts.title, max: 6 })}`, SEARCH_TIMEOUT_MS);
+  if (!search?.ok) { onState('fail'); return 0; }
+  onState('links');
   let emitted = 0;
-  // 1. Flux directs déjà présents dans les résultats (plugins IPTV/M3U8).
+  // 1. Flux directs déjà présents dans les résultats (plugins IPTV/M3U8) —
+  //    disponibles DÈS la réponse du search : livrés tout de suite.
   for (const s of search.sources || []) {
     if (s.url && isDirectUrl(s.url)) {
       add({ url: s.url, hoster: s.hoster || 'Plugin', provider: s.hoster || 'Plugin',
@@ -110,20 +147,21 @@ async function pluginSourcesForRepo(repo: string, titleNorm: string, opts: { tit
       emitted++;
     }
   }
-  // 2. Résultat correspondant au titre -> load -> loadLinks.
-  for (const p of search.plugins || []) {
-    const pluginUrl = p.pluginUrl || '';
-    if (!pluginUrl) continue;
-    const hit = matchResult(p.results || [], titleNorm);
-    if (!hit?.url) continue;
+  // 2. Résultats correspondant au titre -> load -> loadLinks, en parallèle.
+  const chains = (search.plugins || [])
+    .map((p) => ({ pluginUrl: p.pluginUrl || '', p }))
+    .filter((c) => !!c.pluginUrl && !!matchResult(c.p.results || [], titleNorm)?.url);
+  const runChain = async (c: { pluginUrl: string; p: { plugin?: string; pluginUrl?: string; results?: PluginSearchResult[] } }) => {
+    const hit = matchResult(c.p.results || [], titleNorm);
+    if (!hit?.url) return;
     const load = await getJson<PluginLoadResponse>(
-      `/plugin-load?${qs({ plugin: pluginUrl, data: hit.url, title: opts.title })}`, 100_000);
-    if (!load?.ok) continue;
+      `/plugin-load?${qs({ plugin: c.pluginUrl, data: hit.url, title: opts.title })}`, LOAD_TIMEOUT_MS);
+    if (!load?.ok) return;
     const data = load.playableData || pickEpisode(load.episodes || [], opts.season, opts.episode);
-    if (!data) continue;
+    if (!data) return;
     const links = await getJson<PluginLinksResponse>(
-      `/plugin-links?${qs({ plugin: pluginUrl, data, title: opts.title })}`, 130_000);
-    const name = p.plugin || 'Plugin';
+      `/plugin-links?${qs({ plugin: c.pluginUrl, data, title: opts.title })}`, LINKS_TIMEOUT_MS);
+    const name = c.p.plugin || 'Plugin';
     let linkEmitted = false;
     for (const s of links?.sources || []) {
       if (!s.url) continue;
@@ -149,41 +187,73 @@ async function pluginSourcesForRepo(repo: string, titleNorm: string, opts: { tit
         }
       } catch { /* data non JSON : ignoré */ }
     }
-  }
+  };
+  // Pool de 3 : la charge résolveur reste polie, la latence ne s'empile plus.
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(3, chains.length) }, async () => {
+    for (;;) {
+      const next = chains[cursor++];
+      if (!next) return;
+      try { await runChain(next); } catch { /* un plugin qui échoue n'arrête pas les autres */ }
+    }
+  });
+  await Promise.allSettled(workers);
+  onState(emitted > 0 ? 'done' : 'fail');
   return emitted;
 }
 
 /**
- * Chaîne plugin complète pour un titre. `repos` = URLs des dépôts activés du
- * profil (profile_repos). Recadrage mission 19/12 (PREUVE 1) : les dépôts de
- * mission (GramFlix/Senpai, Movix, Phisher) sont exécutés EN PARALLÈLE —
- * l'ancien `slice(0, 2)` empêchait Movix (8ᵉ dépôt intégré) de jamais tourner
- * côté PWA. Budget ~2,5 min (le dépôt le plus lent) ; tout échec est
- * silencieux (les sources du catalogue restent seules), comme pour les
- * hébergeurs morts.
+ * CASCADE TEMPS RÉEL (P0-2) : chaque source plugin est livrée via `onSource`
+ * dès qu'elle existe — l'UI l'append sans attendre les autres dépôts.
+ * `onRepoState` remonte l'avancement de chaque dépôt pour le compteur live.
+ * Retourne le nombre total de sources livrées.
  */
+export async function pluginSourcesForTitleLive(opts: {
+  title: string;
+  season?: number;
+  episode?: number;
+  repos: string[];
+}, hooks: {
+  onSource?: (s: PluginSource) => void;
+  onRepoState?: (p: PluginRepoProgress) => void;
+}): Promise<number> {
+  const titleNorm = norm(opts.title);
+  if (!titleNorm || !opts.repos?.length) return 0;
+  const seen = new Set<string>();
+  let count = 0;
+  const add = (s: PluginSource) => {
+    if (!s.url || seen.has(s.url) || count >= 10) return;
+    seen.add(s.url);
+    count++;
+    hooks.onSource?.(s);
+  };
+  const repos = [...opts.repos].sort((a, b) => repoPriority(a) - repoPriority(b)).slice(0, 4);
+  const perRepo = await Promise.allSettled(
+    repos.map(async (repo) => {
+      try {
+        return await pluginSourcesForRepo(repo, titleNorm, opts, add, (state) => hooks.onRepoState?.({ repo, state }));
+      } catch (e) {
+        hooks.onRepoState?.({ repo, state: 'fail' });
+        console.log(`[plugin-sources] dépôt échec : ${String(e).slice(0, 90)}`);
+        return 0;
+      }
+    }),
+  );
+  perRepo.forEach((r, i) => {
+    if (r.status === 'rejected') console.log(`[plugin-sources] dépôt ${i} échec : ${String(r.reason).slice(0, 90)}`);
+  });
+  return count;
+}
+
+/** Compat : chaîne complète en un seul appel (sources livrées à la fin).
+ * Utilisée par les tests unitaires — l'UI utilise la variante LIVE. */
 export async function pluginSourcesForTitle(opts: {
   title: string;
   season?: number;
   episode?: number;
   repos: string[];
 }): Promise<PluginSource[]> {
-  const titleNorm = norm(opts.title);
-  if (!titleNorm || !opts.repos?.length) return [];
   const out: PluginSource[] = [];
-  const seen = new Set<string>();
-  const add = (s: PluginSource) => {
-    if (!s.url || seen.has(s.url) || out.length >= 10) return;
-    seen.add(s.url);
-    out.push(s);
-  };
-
-  const repos = [...opts.repos].sort((a, b) => repoPriority(a) - repoPriority(b)).slice(0, 4);
-  const perRepo = await Promise.allSettled(
-    repos.map((repo) => pluginSourcesForRepo(repo, titleNorm, opts, add)),
-  );
-  perRepo.forEach((r, i) => {
-    if (r.status === 'rejected') console.log(`[plugin-sources] dépôt ${i} échec : ${String(r.reason).slice(0, 90)}`);
-  });
+  await pluginSourcesForTitleLive(opts, { onSource: (s) => out.push(s) });
   return out;
 }
