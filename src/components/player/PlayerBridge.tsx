@@ -189,6 +189,10 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
           },
         });
         if(alive&&appended)console.log(`[plugin-sources] ${appended} source(s) plugin pour « ${title} »`);
+        // P0-REG (règle B) : cascade finie et 0 source plugin — si la liste est
+        // TOUJOURS vide, c'est le SEUL moment légal pour la carte d'échec
+        // (« Bientôt disponible » après recherche réellement terminée).
+        else if(alive&&!listRef.current.length)window.setTimeout(()=>{if(alive&&nextRef.current)nextRef.current();},800);
       }catch{/* échec plugin silencieux */}
     },3_000);
     return()=>{alive=false;window.clearTimeout(t);};
@@ -716,6 +720,13 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         setFrameSrc(computeFrameSrc(lg));setNonce(n=>n+1);setViewBoth('player');armWatchdog();
         return;
       }
+      // P0-REG (règle B) : même garde dans le prévol au clic — liste vide +
+      // cascade en cours = pas de carte d'échec, la recherche continue.
+      const casc=liveCascadeState(title,season,episode);
+      if(!listRef.current.length&&casc&&casc.running&&casc.total>0){
+        console.warn("[play-fail] exhausted à liste vide (prévol clic) — cascade en cours, carte d'échec interdite");
+        return;
+      }
       console.warn(`[play-fail] exhausted après ${skipped.size} source(s) testée(s) — aucune ne répond, carte d'échec affichée`);
       setFailed(true);setViewBoth('player');
       return;
@@ -730,6 +741,14 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // mortes upstream — sans ce retour, un clic = écran d'échec garanti).
   const lastGoodIdx=useRef<number|null>(null);
   const next=useCallback(()=>{clearWatchdog();const cur=list[idxRef.current];if(cur){markDead(cur.url);console.warn(`[play-fail] source=${cur.label||'Source '+(idxRef.current+1)} url=${cur.url} status=0 reason=start-timeout`);}const i=idxRef.current+1;if(i<list.length){go(i);}else{
+    // P0-REG (règle B) : à liste VIDE, la carte d'échec est illégale tant que
+    // la cascade plugins n'a pas répondu — le watchdog 15 s tirait « Bientôt
+    // disponible » à t+19 s alors que Movix livrait à t+35 s (mesuré réel).
+    const casc=liveCascadeState(title,season,episode);
+    if(!list.length&&casc&&casc.running&&casc.total>0){
+      console.warn("[play-fail] exhausted à liste vide — cascade plugin encore en cours : la recherche continue, carte d'échec interdite");
+      return;
+    }
     const lg=lastGoodIdx.current;
     if(lg!==null&&lg>=0&&lg<list.length&&lg!==idxRef.current&&playable(list[lg].url)){
       console.warn(`[play-fail] exhausted -> retour à la dernière source qui jouait (${lg+1})`);
