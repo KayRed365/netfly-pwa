@@ -1,0 +1,29 @@
+/* P0-REG (mission 19/12) : compteur LIVE « Recherche en cours… N sources ».
+ * Visible pendant TOUTE la résolution (catalogue + extracteurs + cascade
+ * plugins) — l'utilisateur voit le travail, plus jamais un modal mensonger. */
+.pb-live-counter {
+  margin-top: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: .01em;
+  color: var(--gold-bright, #e8b64c);
+  font-variant-numeric: tabular-nums;
+}
+/* Badge discret « Sources : N » pendant la lecture — preuve visible du
+ * remplissage progressif du menu (append-only, iframe jamais rechargée). */
+.pb-live-badge {
+  position: absolute;
+  top: 14px;
+  right: 56px;
+  z-index: 30;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, .92);
+  background: rgba(10, 10, 14, .55);
+  border: 1px solid rgba(255, 255, 255, .14);
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+}

@@ -30,6 +30,14 @@ export interface PluginSource {
   direct: boolean;
   /** Nom du plugin d'origine (Senpai-StreamGF, NebryxGF, IPTVPlayer, …). */
   provider: string;
+  /** P0-REG (mission 19/12) : referer exigé par l'hébergeur pour cette source.
+   * Mesuré réel (curl 19/12, Vikings S01E02) : sans lui, la famille
+   * Dood/Wiflix répond 403 ou 302 vers une playlist « taunt/promo » (piège
+   * anti-hotlink). Le résolveur renvoie ce champ par source ; repli =
+   * l'origine de la page de provenance (ex. movix.ninja). Le lecteur
+   * l'utilise pour router le flux par le relais même-origine (/vstream) —
+   * un navigateur ne peut pas forger un Referer arbitraire. */
+  referer?: string;
 }
 
 export type PluginRepoState = 'search' | 'links' | 'done' | 'fail';
@@ -53,12 +61,17 @@ interface PluginLoadResponse {
 }
 interface PluginLinksResponse {
   ok?: boolean;
-  sources?: Array<{ url?: string; type?: string; quality?: string; lang?: string }>;
+  sources?: Array<{ url?: string; type?: string; quality?: string; lang?: string; referer?: string }>;
   sourceCount?: number;
 }
 
 function norm(s: string): string {
   return (s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+/** Origine https d'une URL quelconque (peut contenir |ep=N — on coupe avant). */
+function originOf(raw: string): string | null {
+  try { const u = new URL(String(raw || '').split('|')[0]); return /^https?:$/.test(u.protocol) ? u.origin : null; } catch { return null; }
 }
 
 function isDirectUrl(u: string): boolean { return /^https?:\/\/[^\s"']+\.(m3u8|mp4)(\?[^\s"']*)?$/i.test(u); }
@@ -167,7 +180,10 @@ async function pluginSourcesForRepo(
       if (!s.url) continue;
       if (isDirectUrl(s.url)) {
         add({ url: s.url, hoster: name, provider: name, type: /\.m3u8/i.test(s.url) ? 'hls' : 'mp4',
-              direct: true, quality: s.quality || undefined, lang: s.lang || undefined });
+              direct: true, quality: s.quality || undefined, lang: s.lang || undefined,
+              // P0-REG : referer exigé par l'hébergeur (renvoyé par le
+              // résolveur) ; repli = origine de la page du résultat search.
+              referer: s.referer || originOf(hit.url) || undefined });
         emitted++; linkEmitted = true;
       }
     }
@@ -206,43 +222,112 @@ async function pluginSourcesForRepo(
  * CASCADE TEMPS RÉEL (P0-2) : chaque source plugin est livrée via `onSource`
  * dès qu'elle existe — l'UI l'append sans attendre les autres dépôts.
  * `onRepoState` remonte l'avancement de chaque dépôt pour le compteur live.
- * Retourne le nombre total de sources livrées.
+ *
+ * P0-REG (mission 19/12, règle B) — « Le bouton Fermer ne doit pas tuer la
+ * recherche en cours » : la cascade vit dans un REGISTRE MODULE (clé
+ * titre|saison|épisode). Fermer le lecteur démonte le composant MAIS la
+ * promesse continue et accumule ses sources ; à la réouverture on rejoue
+ * l'instantané PUIS on se réabonne au même flux (aucun rappel upstream
+ * inutile, aucune perte). TTL 5 min : au-delà, les jetons des hébergeurs
+ * expirent — une nouvelle cascade repart proprement.
  */
+interface LiveHooks {
+  onSource?: (s: PluginSource) => void;
+  onRepoState?: (p: PluginRepoProgress) => void;
+}
+interface LiveCascade {
+  key: string;
+  startedAt: number;
+  sources: PluginSource[];
+  states: Record<string, string>;
+  listeners: Set<LiveHooks>;
+  promise: Promise<number> | null;
+  finished: boolean;
+}
+const LIVE_TTL = 5 * 60 * 1000;
+const liveCascadeRegistry = new Map<string, LiveCascade>();
+
+function liveKey(title: string, season?: number, episode?: number): string {
+  return `${norm(title)}|${season || 0}x${episode || 0}`;
+}
+
+function snapshotNotify(entry: LiveCascade, hooks: LiveHooks) {
+  for (const s of entry.sources) hooks.onSource?.(s);
+  for (const [repo, state] of Object.entries(entry.states)) hooks.onRepoState?.({ repo, state: state as PluginRepoState });
+}
+
+function runCascade(entry: LiveCascade, opts: { title: string; season?: number; episode?: number; repos: string[] }): Promise<number> {
+  const titleNorm = norm(opts.title);
+  const seen = new Set(entry.sources.map((s) => s.url));
+  const add = (s: PluginSource) => {
+    if (!s.url || seen.has(s.url) || entry.sources.length >= 10) return;
+    seen.add(s.url);
+    entry.sources.push(s);
+    for (const l of entry.listeners) l.onSource?.(s);
+  };
+  const repos = [...opts.repos].sort((a, b) => repoPriority(a) - repoPriority(b)).slice(0, 4);
+  entry.promise = Promise.allSettled(
+    repos.map(async (repo) => {
+      try {
+        return await pluginSourcesForRepo(repo, titleNorm, opts, add, (state) => {
+          entry.states[repo] = state;
+          for (const l of entry.listeners) l.onRepoState?.({ repo, state });
+        });
+      } catch (e) {
+        entry.states[repo] = 'fail';
+        for (const l of entry.listeners) l.onRepoState?.({ repo, state: 'fail' });
+        console.log(`[plugin-sources] dépôt échec : ${String(e).slice(0, 90)}`);
+        return 0;
+      }
+    }),
+  ).then((settled) => {
+    settled.forEach((r, i) => {
+      if (r.status === 'rejected') console.log(`[plugin-sources] dépôt ${i} échec : ${String(r.reason).slice(0, 90)}`);
+    });
+    entry.finished = true;
+    return entry.sources.length;
+  });
+  return entry.promise;
+}
+
 export async function pluginSourcesForTitleLive(opts: {
   title: string;
   season?: number;
   episode?: number;
   repos: string[];
-}, hooks: {
-  onSource?: (s: PluginSource) => void;
-  onRepoState?: (p: PluginRepoProgress) => void;
-}): Promise<number> {
-  const titleNorm = norm(opts.title);
-  if (!titleNorm || !opts.repos?.length) return 0;
-  const seen = new Set<string>();
-  let count = 0;
-  const add = (s: PluginSource) => {
-    if (!s.url || seen.has(s.url) || count >= 10) return;
-    seen.add(s.url);
-    count++;
-    hooks.onSource?.(s);
-  };
-  const repos = [...opts.repos].sort((a, b) => repoPriority(a) - repoPriority(b)).slice(0, 4);
-  const perRepo = await Promise.allSettled(
-    repos.map(async (repo) => {
-      try {
-        return await pluginSourcesForRepo(repo, titleNorm, opts, add, (state) => hooks.onRepoState?.({ repo, state }));
-      } catch (e) {
-        hooks.onRepoState?.({ repo, state: 'fail' });
-        console.log(`[plugin-sources] dépôt échec : ${String(e).slice(0, 90)}`);
-        return 0;
-      }
-    }),
-  );
-  perRepo.forEach((r, i) => {
-    if (r.status === 'rejected') console.log(`[plugin-sources] dépôt ${i} échec : ${String(r.reason).slice(0, 90)}`);
-  });
-  return count;
+}, hooks: LiveHooks): Promise<number> {
+  if (!norm(opts.title) || !opts.repos?.length) return 0;
+  const key = liveKey(opts.title, opts.season, opts.episode);
+  let entry = liveCascadeRegistry.get(key);
+  // TTL dépassé : les jetons d'hébergeurs ont expiré — on repart à zéro.
+  if (entry && (Date.now() - entry.startedAt > LIVE_TTL)) liveCascadeRegistry.delete(key);
+  entry = liveCascadeRegistry.get(key);
+  if (!entry) {
+    entry = { key, startedAt: Date.now(), sources: [], states: {}, listeners: new Set(), promise: null, finished: false };
+    liveCascadeRegistry.set(key, entry);
+    runCascade(entry, opts);
+  } else if (entry.finished && entry.sources.length === 0) {
+    // Cascade finie et vide : relance légitime (l'amont a peut-être repris).
+    entry.startedAt = Date.now();
+    runCascade(entry, opts);
+  }
+  // Abonnement + rejeu de l'instantané (ce qui est déjà arrivé est affiché
+  // IMMÉDIATEMENT — même après fermeture/réouverture du lecteur).
+  snapshotNotify(entry, hooks);
+  entry.listeners.add(hooks);
+  try { return await (entry.promise || Promise.resolve(entry.sources.length)); }
+  finally { entry.listeners.delete(hooks); }
+}
+
+/** P0-REG : état SYNCHRONE de la cascade (lu au rendu, sans abonnement).
+ * `running` = la recherche n'est PAS finie -> interdit d'afficher
+ * « Bientôt disponible » tant que c'est vrai. */
+export function liveCascadeState(title: string, season?: number, episode?: number): { total: number; done: number; count: number; running: boolean } | null {
+  const entry = liveCascadeRegistry.get(liveKey(title, season || 0, episode || 0));
+  if (!entry) return null;
+  const vals = Object.values(entry.states);
+  const done = vals.filter((v) => v === 'done' || v === 'fail').length;
+  return { total: Math.max(vals.length, 4), done, count: entry.sources.length, running: !entry.finished };
 }
 
 /** Compat : chaîne complète en un seul appel (sources livrées à la fin).
