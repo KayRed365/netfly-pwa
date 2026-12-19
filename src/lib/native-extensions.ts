@@ -53,6 +53,11 @@ export const BUILTIN_REPOS: Array<Omit<ExtRepo, 'enabled' | 'builtin'> & { defau
   { url: 'https://raw.githubusercontent.com/Sushan64/NetMirror-Extension/builds/Netflix.json', name: 'NetMirror', note: 'Miroirs OTT', defaultEnabled: true },
   { url: 'https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/refs/heads/builds/CNC.json', name: 'CNC Verse', note: 'OTT + MovieBox (branche builds)', defaultEnabled: false },
   { url: 'https://raw.githubusercontent.com/SaurabhKaperwan/CSX/builds/CS.json', name: 'CSX', note: 'CineStream', defaultEnabled: false },
+  // CHANTIER 12 (mission 19/12) : Movix — preuve CI media-proof (job
+  // « search -> load -> loadLinks ») : search("Vikings") 20 résultats, load()
+  // 60 épisodes, loadLinks() 11 flux DIRECTS (extractors Wiflix/Cpasmal/
+  // FStream, URLs uqload master.m3u8 + mp4 Vikings.S01E01.FRENCH.720p).
+  { url: 'https://raw.githubusercontent.com/blizzx4644/Movix-cloudstream/main/repo.json', name: 'Movix', note: 'Séries + films FR — 11 flux directs prouvés CI pour Vikings S1E1', defaultEnabled: true },
 ];
 
 const BUILTIN_URLS = new Set(BUILTIN_REPOS.map((r) => r.url));

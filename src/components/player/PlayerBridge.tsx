@@ -136,7 +136,11 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         const enabled=(await loadProfileRepos()).filter(r=>r.enabled).map(r=>r.url);
         if(!enabled.length)return;
         const {pluginSourcesForTitle}=await import('@/lib/plugin-sources');
-        const ps=await pluginSourcesForTitle({title,season,episode,repos:enabled.slice(0,2)});
+        // Mission 19/12 (PREUVE 1) : TOUS les dépôts activés sont passés — la
+        // priorisation (Senpai -> Movix -> Phisher -> autres) et la limite à
+        // 4 dépôts vivent dans plugin-sources (l'ancien slice(0,2) côté
+        // appelant empêchait Movix de jamais s'exécuter dans la PWA).
+        const ps=await pluginSourcesForTitle({title,season,episode,repos:enabled});
         if(alive&&ps.length){
           setPluginList(ps.map(p=>({url:p.url,label:`${p.hoster} · plugin${p.direct?'':' · lecteur'}`,lang:p.lang||undefined,quality:p.quality||undefined})));
           console.log(`[plugin-sources] ${ps.length} source(s) plugin pour « ${title} »`);
@@ -193,6 +197,18 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   const webCanDecodeMkv=Boolean(typeof window!=='undefined'&&(isNativeShell()||isAndroidShell()));
   const playable=useCallback((url:string)=>kind==='live'||(isDirectStream(url)&&!(isMkvSource(url)&&!webCanDecodeMkv)),[kind,webCanDecodeMkv]);
   const mkvBlocked=(url:string)=>isMkvSource(url)&&!webCanDecodeMkv;
+  // CHANTIER 14 (mission 19/12, PREUVE 4) : journal de routage MKV — prouve
+  // que la source conteneur MKV est bien vue et routée selon le shell :
+  // pwa (badge + modal, jamais décodée dans le navigateur) / exe (mpv) / apk (ExoPlayer).
+  const mkvLoggedRef=useRef<Set<string>>(new Set());
+  useEffect(()=>{
+    for(const s of base){
+      if(!isMkvSource(s.url)||mkvLoggedRef.current.has(s.url))continue;
+      mkvLoggedRef.current.add(s.url);
+      const route=isAndroidShell()?'apk':isNativeShell()?'exe':'pwa';
+      console.log(`[mkv] source=${s.url.slice(0,120)} route=${route} decodable=${webCanDecodeMkv?'oui':'non (navigateur)'}`);
+    }
+  },[base]);
   const [idx,setIdx]=useState(0),idxRef=useRef(0),[view,setView]=useState<View>('player'),viewRef=useRef<View>('player');
   const [playerIdx,setPlayerIdx]=useState(0),playerAlive=useRef(false),[failed,setFailed]=useState(false),[cinema,setCinema]=useState(false),[menu,setMenu]=useState(false),[nonce,setNonce]=useState(0),[realHeight,setRealHeight]=useState(0);
   // PHASE 7.1 (QA 2026-12) : sources « client-power » retirées hors app native
