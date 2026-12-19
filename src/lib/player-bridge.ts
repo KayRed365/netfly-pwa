@@ -3,8 +3,33 @@ import { readActive, settingsOf } from '@/lib/profiles';
 
 export const PLAYER_URL=((import.meta.env.VITE_PLAYER_URL as string|undefined)||'https://netfly-player-production.up.railway.app').replace(/\/+$/,'');
 export const PLAYER_ORIGIN=(()=>{try{return new URL(PLAYER_URL).origin}catch{return''}})();
-export type BridgeKind='movie'|'episode'|'live'|'trailer'; export interface BridgeSource{url:string;label?:string;lang?:string;quality?:string}
+export type BridgeKind='movie'|'episode'|'live'|'trailer'; export interface BridgeSource{url:string;label?:string;lang?:string;quality?:string;referer?:string}
 export interface SkipIds{titleToken?:string;imdb?:string;mal?:string|number;anime?:boolean;season?:number;episode?:number;hasNext?:boolean}
+
+/**
+ * P0-REG (mission 19/12) — ROUTAGE PAR SOURCE selon le referer exigé.
+ *
+ * Mesuré réel (curl 19/12, Vikings S01E02) : 11 sources sur 12 refusent le
+ * fetch nu du navigateur (403, 302 « taunt/promo », ou CORS ERR_FAILED côté
+ * hls.js — le CDN n'envoie pas d'en-têtes CORS). Le résolveur renvoie le
+ * Referer à utiliser pour CHAQUE source ; un navigateur ne peut pas le forger
+ * (en-tête interdit) -> le flux HLS transite par le relais même-origine
+ * /vstream (playlist + segments réécrits, cache conservé). Les MP4 gardent
+ * leur URL d'origine : le <video> suit les redirections natives sans CORS et
+ * le dood MP4 de Vikings répond 302 -> réel (preuve curl).
+ *
+ * Sans referer : URL inchangée — le comportement P0 validé (Black Clover)
+ * reste bit-à-bit identique.
+ */
+export function proxyMediaUrl(src: string, referer?: string): string {
+  if (!referer || !/^https?:\/\//i.test(referer) || !/^https?:\/\//i.test(src)) return src;
+  try {
+    if (/\.m3u8(\?|#|$)/i.test(src)) {
+      return `${window.location.origin}/vstream?url=${encodeURIComponent(src)}`;
+    }
+  } catch {/* origine indisponible (SSR/tests) */}
+  return src;
+}
 export function buildPlayerUrl(p:{src:string;title?:string;sub?:string;t?:number;kind?:BridgeKind}&SkipIds){
   // PHASE A v2 (CI 50334993951, faststart 14,3 s > 8 s sur Fast 3G) : les
   // flux HLS directs passent par le proxy même-origine /vstream (cache
