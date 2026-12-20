@@ -59,3 +59,19 @@ input[type="search"]{-webkit-appearance:none;appearance:none}
 .ep-action.play:hover{filter:brightness(1.08)}
 .ep-action:disabled{opacity:.55;cursor:default}
 .ep-action:focus-visible{outline:2px solid #f0d28f;outline-offset:2px}
+/* P2-11 (mission Phase 2) : la confirmation torrent réutilise .pb-srcmenu
+ * (styles du lecteur, positionnés en absolu) — dans la page Recherche elle
+ * doit rester DANS le flux, centrée sous la barre de recherche. */
+.st-confirm-wrap {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  margin-top: 16px;
+  z-index: 40;
+}
+.st-confirm-wrap .pb-srcmenu {
+  position: relative;
+  inset: auto;
+  width: min(480px, 94vw);
+  margin: 0;
+}

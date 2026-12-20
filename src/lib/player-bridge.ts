@@ -3,7 +3,9 @@ import { readActive, settingsOf } from '@/lib/profiles';
 
 export const PLAYER_URL=((import.meta.env.VITE_PLAYER_URL as string|undefined)||'https://netfly-player-production.up.railway.app').replace(/\/+$/,'');
 export const PLAYER_ORIGIN=(()=>{try{return new URL(PLAYER_URL).origin}catch{return''}})();
-export type BridgeKind='movie'|'episode'|'live'|'trailer'; export interface BridgeSource{url:string;label?:string;lang?:string;quality?:string;referer?:string}
+export type BridgeKind='movie'|'episode'|'live'|'trailer'; export interface BridgeSource{url:string;label?:string;lang?:string;quality?:string;referer?:string;
+  /** Feature C — méta torrent Stremio (badge violet, tri, modal natif). */
+  addon?:string;seeders?:number;infoHash?:string}
 export interface SkipIds{titleToken?:string;imdb?:string;mal?:string|number;anime?:boolean;season?:number;episode?:number;hasNext?:boolean}
 
 /**

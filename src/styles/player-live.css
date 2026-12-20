@@ -27,3 +27,17 @@
   backdrop-filter: blur(6px);
   pointer-events: none;
 }
+/* 0.3 (mission Phase 2) : en mode cinéma et en PiP drag, la winbar est
+ * INCROYÉE dans la scène (top 8-12 px) — le badge se plaçait SOUS les
+ * boutons et les recouvrait. Il descend sous la rangée (64 px) et son
+ * z-index passe sous celui de la winbar (8) : jamais de chevauchement. */
+.pb-cinema .pb-live-badge {
+  top: 64px;
+  right: 12px;
+  z-index: 5;
+}
+.pb-window.pb-pip.pb-pip-drag .pb-live-badge {
+  top: 52px;
+  right: 8px;
+  z-index: 5;
+}

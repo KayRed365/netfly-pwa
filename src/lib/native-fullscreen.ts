@@ -113,6 +113,8 @@ export async function toggleNativePip(): Promise<boolean> {
       const { w: width, h: height } = pipRestore;
       pipRestore = null;
       await cur.setAlwaysOnTop(false);
+      // P1-9 : restitution du décor et du redimensionnement d'origine.
+      try { await (cur as unknown as { setDecorations?: (v: boolean) => Promise<void> }).setDecorations?.(true); } catch { /* ignore */ }
       await cur.setSize({ type: 'Logical', width, height });
       await cur.center?.();
       return true;
@@ -124,6 +126,12 @@ export async function toggleNativePip(): Promise<boolean> {
     } catch { /* taille indisponible : défaut ci-dessous */ }
     pipRestore = size ? { w: Math.round(size.width), h: Math.round(size.height) } : { w: 1280, h: 800 };
     await cur.setAlwaysOnTop(true);
+    // P1-9 (mission Phase 2) : une VRAIE PiP — sans barre de titre, sans
+    // bord d'app, redimensionnable (coins tirables), toujours au-dessus
+    // (Alt+Tab ne la cache pas). Le bouton PiP du lecteur (« Agrandir »)
+    // restaure tout à la sortie.
+    try { await (cur as unknown as { setDecorations?: (v: boolean) => Promise<void> }).setDecorations?.(false); } catch { /* permission absente : PiP avec barre */ }
+    try { await (cur as unknown as { setResizable?: (v: boolean) => Promise<void> }).setResizable?.(true); } catch { /* ignore */ }
     await cur.setSize({ type: 'Logical', width: 480, height: 270 });
     return true;
   } catch (err) {

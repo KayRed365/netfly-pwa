@@ -107,12 +107,17 @@
   [data-kids] .glass-strong { background: rgba(40, 34, 30, 0.95); }
 }
 /* CI 50334993951 : sur Enfant, l'illustration du titre en hero peignait la
- * zone haute en opaque (parfois très sombre) : le décor disparaissait. Le
- * hero se FOND maintenant dans le décor (image à 18 %) et le scrim droit est
- * allégé — la lisibilité du titre reste assurée par les dégradés bas/gauche,
- * et la zone haute laisse voir ciel + nuages + collines. */
+ * zone haute en opaque (parfois très sombre) : le décor disparaissait.
+ *
+ * 2.4 (mission 20/12) : l'opacité 18 % laissait passer le LOGO du still
+ * (forme blanche floue type « ovale » au centre-bas du hero — Cartoon
+ * Network City, Zootopia…) : l'art du titre est désormais RETIRÉ du hero
+ * Enfant (display:none), le décor dessiné (kids-bg.jpg) porte seul la
+ * couche visuelle via les dégradés du body ; aucun masque/overlay ne crée
+ * plus de forme blanche. La lisibilité du titre reste assurée par les
+ * dégradés bas/gauche du hero. */
 [data-kids] .hero-media img,
-[data-kids] .hero-media video { opacity: 0.18; }
+[data-kids] .hero-media video { display: none !important; }
 [data-kids] .hero-scrim {
   background:
     linear-gradient(to top, hsl(var(--background)) 0%, hsl(var(--background) / .4) 22%, transparent 48%),

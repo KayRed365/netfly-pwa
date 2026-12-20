@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Search as SearchIcon, X, Clock, Film, Tv, Layers, Magnet } from 'lucide-react';
+import { Search as SearchIcon, X, Clock, Film, Tv, Layers, Magnet, Loader2 } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import TitleCard from '@/components/ui/title-card';
 import FlameIcon from '@/components/ui/flame-icon';
 import { MediaCardSkeleton } from '@/components/ui/custom-skeleton';
 import PlayerBridge from '@/components/player/PlayerBridge';
 import { isTorrentUrl } from '@/lib/native-torrent';
+import { lookupTorrentMeta, parseMagnet, type TorrentMeta } from '@/lib/my-torrents';
 import { clearSearchHistory } from '@/lib/api';
 import { searchTitles, type TitleCard as Card } from '@/lib/catalog';
 import { getSuggestions } from '@/lib/catalog-extra';
@@ -36,6 +37,11 @@ export default function Search() {
   const [hasSearched, setHasSearched] = useState(false);
   const [hot, setHot] = useState<string[]>([]);
   const [torrentOpen, setTorrentOpen] = useState(false);
+  // P2-11 (mission Phase 2) : confirmation avec cover — « Ce torrent
+  // contient 'X (année)' — Regarder ? ». Reconnaissance via le VRAI
+  // catalogue (/api/v2/search), jamais un nom deviné seul.
+  const [torrentMeta, setTorrentMeta] = useState<TorrentMeta | null>(null);
+  const [torrentLookingUp, setTorrentLookingUp] = useState(false);
 
   // CHANTIER 15 : un magnet / .torrent collé dans la recherche est reconnu
   // automatiquement — une carte dédiée propose de lancer le stream natif
@@ -78,7 +84,15 @@ export default function Search() {
   const remember = useCallback((item: Card) => setRecent(addRecentTitle(item)), []);
 
   const magnetQuery = isTorrentUrl(query.trim()) ? query.trim() : '';
-  const openTorrent = useCallback(() => setTorrentOpen(true), []);
+  const openTorrent = useCallback(() => {
+    setTorrentOpen(false);
+    setTorrentMeta(null);
+    setTorrentLookingUp(true);
+    const parsed = parseMagnet(magnetQuery);
+    void lookupTorrentMeta(parsed.rawName || parsed.magnet)
+      .then((meta) => setTorrentMeta(meta))
+      .finally(() => setTorrentLookingUp(false));
+  }, [magnetQuery]);
 
   const visible = results.filter((item) => activeTab === 'all' || item.kind === activeTab);
   const counts = {
@@ -102,7 +116,7 @@ export default function Search() {
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Rechercher un film, une série…"
+              placeholder="Rechercher un film, une série… ou coller un lien magnet"
               autoFocus
               className="glass h-[52px] w-full rounded-full pl-12 pr-11 text-[var(--fs-body)] outline-none placeholder:text-white/35 focus:border-[rgba(210,174,109,.45)]"
             />
@@ -227,16 +241,50 @@ export default function Search() {
                     <TitleCard key={item.id} item={item} onSelect={remember} />
                   ))}
                 </div>
-              ) : (
+              /* 2.1 (mission 20/12) : une requête magnet n'est PAS une
+               * recherche de catalogue — jamais de « Aucun résultat pour
+               * magnet:?xt=… », seule la carte « Torrent détecté » parle. */
+              ) : !magnetQuery ? (
                 <p className="page-x py-10 text-center text-muted-foreground">Aucun résultat pour « {query} ».</p>
-              )}
+              ) : null}
             </section>
           </>
         )}
+        <div className="st-confirm-wrap">
+        {torrentLookingUp && (
+          <div className="pb-srcmenu glass" role="status" data-testid="torrent-lookup">
+            <Loader2 className="mr-2 inline h-4 w-4 animate-spin" /> Reconnaissance du titre…
+          </div>
+        )}
+        {!torrentLookingUp && torrentMeta && (
+          <div className="pb-srcmenu glass" role="dialog" aria-modal="true" aria-label="Confirmation du torrent" data-testid="torrent-confirm">
+            <h4 className="mb-2">Ce torrent contient « {torrentMeta.title}{torrentMeta.year ? ` (${torrentMeta.year})` : ''} »</h4>
+            <div className="flex gap-3">
+              {torrentMeta.poster
+                ? <img src={torrentMeta.poster} alt="" className="h-36 w-24 shrink-0 rounded-lg object-cover" />
+                : <div className="grid h-36 w-24 shrink-0 place-items-center rounded-lg bg-white/5 text-white/30"><Magnet className="h-6 w-6" /></div>}
+              <div className="min-w-0 text-sm text-white/70">
+                <p className="text-xs text-white/50">{torrentMeta.kind === 'series' ? 'Série' : 'Film'}{torrentMeta.year ? ` · ${torrentMeta.year}` : ''}{torrentMeta.tech ? ` · ${torrentMeta.tech}` : ''}</p>
+                <p className="mt-1 line-clamp-4">{torrentMeta.synopsis || 'Fiche reconnue dans le catalogue Netfly.'}</p>
+                {torrentMeta.cast && torrentMeta.cast.length > 0 && <p className="mt-1 text-xs text-white/50">Avec {torrentMeta.cast.join(', ')}</p>}
+              </div>
+            </div>
+            <div className="mt-3 flex gap-2">
+              <button type="button" className="glass-button glass-gold" data-testid="torrent-confirm-watch"
+                onClick={() => { setTorrentMeta(null); setTorrentOpen(true); }}>
+                Regarder
+              </button>
+              <button type="button" className="glass-button" data-testid="torrent-confirm-cancel" onClick={() => setTorrentMeta(null)}>
+                Annuler
+              </button>
+            </div>
+          </div>
+        )}
+        </div>
         {torrentOpen && (
           <PlayerBridge
             sources={[{ url: magnetQuery, label: 'Torrent', lang: '' }]}
-            title="Torrent"
+            title={torrentMeta?.title || 'Torrent'}
             kind="movie"
             onClose={() => setTorrentOpen(false)}
           />

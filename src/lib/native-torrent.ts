@@ -1,10 +1,13 @@
 /**
  * CHANTIER 15 — Sources torrent/magnet dans le lecteur Netfly.
  *
- * Deux moteurs natifs : `librqbit` (Rust) côté EXE Windows, `jlibtorrent`
- * (Kotlin) côté APK Android — tous deux en streaming progressif (les pièces
- * sont servies au lecteur via HTTP Range local, jamais un téléchargement
- * complet avant lecture). Le pont web (PWA navigateur) ne fait pas tourner de
+ * UN SEUL moteur : `librqbit` (Rust pur) — EXE Windows ET APK Android
+ * (aucune JVM requise ; la note « jlibtorrent » de la doc d'origine était
+ * obsolète : ce projet n'existe pas dans le shell, mission Phase 2 P2-11).
+ * Streaming progressif : les pièces sont servies au lecteur via le serveur
+ * HTTP Range loopback de librqbit (206), jamais un téléchargement complet
+ * avant lecture. Le téléchargement (Feature B) écrit dans
+ * AppData/Netfly/Downloads — invisible de la galerie système. Le pont web (PWA navigateur) ne fait pas tourner de
  * moteur torrent : `resolveTorrentStream` y renvoie `null` et le PlayerBridge
  * saute à la source suivante — le badge violet « Torrent » reste affiché.
  *
@@ -65,19 +68,23 @@ export async function resolveTorrentStream(url: string, title?: string): Promise
   const t = tauri();
   if (!t?.core?.invoke) return null;
   try {
-    const res = await t.core.invoke<Partial<TorrentStream> | null>('plugin:netflytorrent|resolve', {
-      url: target,
-      title: title ?? null,
+    // Contrat réel du shell (src-tauri/src/torrent.rs) :
+    //   torrent_add(source) -> { stream_url, id, name, output_dir, already_managed }
+    // `stream_url` est déjà le flux Range 206 loopback du fichier 0.
+    // L'ancien appel `plugin:netflytorrent|resolve` ne correspond à AUCUNE
+    // commande enregistrée : le moteur ne recevait jamais la source.
+    const res = await t.core.invoke<{ stream_url?: string; streamUrl?: string; id?: string; name?: string } | null>('torrent_add', {
+      source: target,
     });
-    if (!res || !res.streamUrl) return null;
-    const streamUrl = String(res.streamUrl);
+    if (!res || !(res.stream_url || res.streamUrl)) return null;
+    const streamUrl = String(res.stream_url || res.streamUrl);
     console.log(
       `[torrent] moteur natif prêt pour « ${title || 'torrent'} » → ${streamUrl.slice(0, 48)}…`
     );
     return {
       streamUrl,
       name: res.name ? String(res.name) : undefined,
-      infoHash: res.infoHash ? String(res.infoHash) : undefined,
+      infoHash: res.id ? String(res.id) : undefined,
     };
   } catch (error) {
     console.warn('[torrent] le moteur natif n\'a pas pu résoudre la source', error);
