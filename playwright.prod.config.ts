@@ -25,6 +25,9 @@ export default defineConfig({
   retries: 1,
   reporter: [['list'], ['html', { open: 'never', outputFolder: 'playwright-report-real' }], ['json', { outputFile: 'report-real.json' }]],
   use: {
+    // 2.1 (debug 20/12) : le SW precache sert un bundle périmé entre deux
+    // rebuilds du rig — bloqué dans les tests pour toujours lire dist/ à jour.
+    serviceWorkers: 'block',
     baseURL: BASE_URL,
     trace: 'retain-on-failure',
     ...devices['Desktop Chrome'],
