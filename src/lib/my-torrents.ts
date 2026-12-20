@@ -98,6 +98,8 @@ export async function lookupTorrentMeta(raw: string): Promise<TorrentMeta | null
     .replace(/\b\d{1,2}h\d{1,2}m?\b/gi, ' ')
     .replace(/👤\s*\d[\d ]*/g, ' ')
     .replace(/\b(19|20)\d{2}\b/g, ' ')
+    .replace(/\bs\d{1,2}\s?[eé]\d{1,2}\b/gi, ' ')
+    .replace(/(^|\s)\d(\s|$)/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim();
   if (!guess) return null;
@@ -136,24 +138,29 @@ export async function lookupTorrentMeta(raw: string): Promise<TorrentMeta | null
     // fiche détaillée (/v2/title/<token>) est la seule à porter le casting
     // et le vrai synopsis ; un échec reste non bloquant (niveau search).
     if (base.token) {
-      try {
-        const dr = await fetch(`/api/v2/title/${encodeURIComponent(base.token)}`, { signal: AbortSignal.timeout(20_000) });
-        if (dr.ok) {
-          const d = (await dr.json()) as Record<string, unknown>;
-          const posterDet = (d.poster as { card?: string } | undefined)?.card;
-          const cast = Array.isArray(d.cast)
-            ? (d.cast as Array<{ name?: string }>).map((p) => p.name).filter(Boolean).slice(0, 3)
-            : undefined;
-          return {
-            ...base,
-            title: (d.title as string) || base.title,
-            year: (d.year as number) || base.year,
-            poster: posterDet || base.poster,
-            synopsis: (d.synopsis as string) || base.synopsis,
-            cast: cast && cast.length ? cast : base.cast,
-          };
-        }
-      } catch { /* fiche indisponible : on reste au niveau search */ }
+      // 2.1 (Phase 2.2) : retry ×2 — le premier appel après un redémarrage
+      // Railway dépassait le timeout (fiche dégradée mesurée en prod 20/12).
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const dr = await fetch(`/api/v2/title/${encodeURIComponent(base.token)}`, { signal: AbortSignal.timeout(15_000) });
+          if (dr.ok) {
+            const d = (await dr.json()) as Record<string, unknown>;
+            const posterDet = (d.poster as { card?: string } | undefined)?.card;
+            const cast = Array.isArray(d.cast)
+              ? (d.cast as Array<{ name?: string }>).map((p) => p.name).filter(Boolean).slice(0, 3)
+              : undefined;
+            return {
+              ...base,
+              title: (d.title as string) || base.title,
+              year: (d.year as number) || base.year,
+              poster: posterDet || base.poster,
+              synopsis: (d.synopsis as string) || base.synopsis,
+              cast: cast && cast.length ? cast : base.cast,
+            };
+          }
+        } catch { /* fiche indisponible : on réessaie puis on reste au niveau search */ }
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 600));
+      }
     }
     return base;
   } catch {
@@ -165,11 +172,11 @@ export async function lookupTorrentMeta(raw: string): Promise<TorrentMeta | null
 export function describeTech(raw: string): string | undefined {
   const t = String(raw || '');
   const bits: string[] = [];
-  const q = /(\d{3,4})\s?p/i.exec(t);
+  const q = /(\d{3,4})\s?p\b/i.exec(t);
   if (q) bits.push(`${q[1]}p`);
-  const sz = /([\d.,]+)\s?(gb|mb)/i.exec(t);
-  if (sz) bits.push(`${sz[1].replace(',', '.')} ${sz[2].toUpperCase()}`);
-  const sd = /👤\s*(\d[\d ]*)/.exec(t) || /(\d[\d ]*)\s*seed(?:ers)?/i.exec(t);
+  const sz = /([\d.,]+)\s?(gb|mb)\b/i.exec(t);
+  if (sz) bits.push(`${sz[1].replace(/^[.,]+|[.,]+$/g, '').replace(',', '.')} ${sz[2].toUpperCase()}`);
+  const sd = /👤\s*(\d[\d ]*)/.exec(t) || /(\d[\d ]*)\s*seed(?:ers)?\b/i.exec(t);
   if (sd) bits.push(`${sd[1].trim()} seeders`);
   return bits.length ? bits.join(' · ') : undefined;
 }
