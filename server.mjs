@@ -121,7 +121,7 @@ async function proxyApi(req, res, originalUrl) {
     const upstream = await fetch(target, {
       method: req.method,
       headers: {
-        'X-API-Key': API_KEY,
+        ...(API_KEY ? { 'X-API-Key': API_KEY } : {}),
         'User-Agent': req.headers['user-agent'] || 'netfly-pwa',
         'Accept': req.headers['accept'] || '*/*',
         'Accept-Language': req.headers['accept-language'] || 'fr',
@@ -309,7 +309,7 @@ function kidCertAge(certs, kidGenre) {
 async function fetchUpstreamJson(upstreamPath, qs) {
   const r = await fetch(API_UPSTREAM + upstreamPath + qs, {
     headers: {
-      'X-API-Key': API_KEY,
+      ...(API_KEY ? { 'X-API-Key': API_KEY } : {}),
       'User-Agent': 'netfly-pwa',
       'Accept': 'application/json',
       'Accept-Language': 'fr',
@@ -1157,6 +1157,157 @@ function vstreamWarm(masterUrl, origin) {
   })();
 }
 
+// === Feature C (mission Phase 2) — agrégateur Stremio HTTP/JSON ==========
+// GET /stremio-streams?token=<nf_…>&season=1&episode=2   (ou &imdb=tt…&type=series|movie)
+// Interroge en parallèle Torrentio / MediaFusion / Comet (endpoints publics
+// Stremio, AUCUN .cs3, AUCUN JVM), fusionne, dédoublonne par infoHash et trie
+// par seeders. Zéro mock : chaque appel part vers l'addon réel.
+function stremioParse(title) {
+  const t = String(title || '');
+  const qm = /(\d{3,4})\s*p\b/i.exec(t) || /(\d{1,2})\s?k\b/i.exec(t);
+  const sm = /👤\s*(\d[\d ]*)/i.exec(t) || /(\d[\d ]*)\s*seed(?:ers)?\b/i.exec(t);
+  const lang = /\b(MULTI|VFI|VFF|VFQ|VOSTFR|TRUEFRENCH|FRENCH|VO|VOST)\b/i.exec(t);
+  let q = qm ? Number(qm[1]) : undefined;
+  if (q && q <= 16) q = q === 8 ? 4320 : q * 540; // « 4k » → 2160, « 8k » → 4320
+  return {
+    quality: q ? `${Math.min(4320, q)}p` : undefined,
+    seeders: sm ? Number(String(sm[1]).replace(/\s/g, '')) || 0 : 0,
+    lang: lang ? lang[1].toUpperCase() : undefined,
+  };
+}
+
+async function fetchOneAddon(name, url, ms) {
+  try {
+    const r = await fetch(url, {
+      headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (Netfly) AppleWebKit/537.36' },
+      signal: AbortSignal.timeout(ms),
+    });
+    if (!r.ok) {
+      console.warn(`[stremio] ${name} HTTP ${r.status}`);
+      return [];
+    }
+    const j = await r.json();
+    const list = Array.isArray(j?.streams) ? j.streams : [];
+    const out = [];
+    for (const s of list) {
+      const infoHash = s.infoHash || (s.url && /^magnet:\?xt=urn:btih:([0-9a-f]{32,40})/i.exec(s.url)?.[1]) || undefined;
+      const label = `${name} · Torrent`;
+      const meta = stremioParse(s.title || s.name || '');
+      if (!infoHash && !s.url) continue;
+      out.push({
+        url: s.url || (infoHash ? `magnet:?xt=urn:btih:${infoHash}` : ''),
+        infoHash,
+        title: s.title || s.name || label,
+        addon: name,
+        seeders: meta.seeders,
+        quality: meta.quality,
+        lang: meta.lang,
+      });
+    }
+    return out;
+  } catch (e) {
+    console.warn(`[stremio] ${name} échec : ${String(e && e.message).slice(0, 90)}`);
+    return [];
+  }
+}
+
+// GET /imdb-suggest?q=<titre>&year=<année>&kind=series|movie
+// L'endpoint public IMDb suggestion (v2.sg.media-imdb.com) n'envoie PAS
+// d'en-têtes CORS : le navigateur ne peut pas l'appeler directement — le BFF
+// relaie et choisit la meilleure entrée (titre normalisé + année ±1 + kind).
+function normImdb(s) {
+  return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+async function handleImdbSuggest(req, res) {
+  const cors = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=3600' };
+  if (req.method === 'OPTIONS') return send(res, 204, '', { ...cors, 'Access-Control-Allow-Methods': 'GET, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' });
+  const q = new URL(req.url, 'http://x').searchParams;
+  const title = (q.get('q') || '').slice(0, 100).trim();
+  const year = Number(q.get('year')) || 0;
+  const kind = q.get('kind') === 'movie' ? 'movie' : (q.get('kind') === 'series' ? 'series' : null);
+  if (!title) return send(res, 400, JSON.stringify({ ok: false, error: 'q requis' }), cors);
+  const letter = normImdb(title).charAt(0) || 'a';
+  try {
+    const r = await fetch(`https://v2.sg.media-imdb.com/suggestion/${encodeURIComponent(letter)}/${encodeURIComponent(title.toLowerCase().slice(0, 60))}.json`, {
+      headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (Netfly)' },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!r.ok) return send(res, 200, JSON.stringify({ ok: false, error: `suggest HTTP ${r.status}` }), cors);
+    const j = await r.json();
+    const entries = (Array.isArray(j?.d) ? j.d : []).filter(e => /^tt\d+$/.test(String(e.id || '')));
+    const needle = normImdb(title);
+    let best = null;
+    for (const e of entries) {
+      const n = normImdb(e.l || '');
+      if (!n) continue;
+      const exact = n === needle;
+      const contains = n.includes(needle) || needle.includes(n);
+      if (!exact && !contains) continue;
+      const eYear = Number(e.y) || 0;
+      const yearOk = !year || !eYear || Math.abs(eYear - year) <= 1;
+      const kindOk = !kind || !e.qid || (kind === 'series' ? /TV/i.test(e.qid) : /movie/i.test(e.qid));
+      const score = (exact ? 3 : 1) + (yearOk ? 1 : 0) + (kindOk ? 1 : 0);
+      if (!best || score > best.score) best = { score, e };
+    }
+    if (!best) return send(res, 200, JSON.stringify({ ok: false, error: 'aucune entrée IMDb' }), cors);
+    const e = best.e;
+    return send(res, 200, JSON.stringify({ ok: true, imdb_id: e.id, title: e.l, year: e.y || null, qid: e.qid || null, image: e.i?.imageUrl || null }), cors);
+  } catch (e) {
+    return send(res, 200, JSON.stringify({ ok: false, error: String(e && e.message).slice(0, 120) }), cors);
+  }
+}
+
+async function handleStremioStreams(req, res) {
+  const cors = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'private, max-age=120' };
+  if (req.method === 'OPTIONS') return send(res, 204, '', { ...cors, 'Access-Control-Allow-Methods': 'GET, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' });
+  const q = new URL(req.url, 'http://x').searchParams;
+  let type = q.get('type') === 'movie' ? 'movie' : 'series';
+  let imdb = (q.get('imdb') || '').slice(0, 20);
+  const season = Math.max(1, Number(q.get('season')) || 1);
+  const episode = Math.max(1, Number(q.get('episode')) || 1);
+  const token = (q.get('token') || '').slice(0, 80);
+  // token nf_ → imdb via l'API upstream (résolution server-side, la clé ne
+  // quitte jamais le serveur). Un échec amont est non bloquant si imdb= fourni.
+  if (!imdb && token && API_UPSTREAM && API_KEY) {
+    try {
+      const r = await fetch(`${API_UPSTREAM}/v2/title/${encodeURIComponent(token)}/external`, {
+        headers: API_KEY ? { 'X-API-Key': API_KEY } : {}, signal: AbortSignal.timeout(12_000),
+      });
+      if (r.ok) {
+        const j = await r.json();
+        if (j?.imdb_id) imdb = String(j.imdb_id);
+        if (j?.kind) type = j.kind === 'series' ? 'series' : 'movie';
+      }
+    } catch { /* résolution amont indisponible : imdb= requis dans ce cas */ }
+  }
+  if (!/^tt\d{5,12}$/.test(imdb)) return send(res, 400, JSON.stringify({ ok: false, error: 'imdb introuvable (token illisible ou amont indisponible)' }), cors);
+  const streamPath = type === 'movie' ? `stream/movie/${imdb}.json` : `stream/series/${imdb}:${season}:${episode}.json`;
+  const addons = [
+    { name: 'Torrentio', url: `https://torrentio.strem.fun/${streamPath}` },
+    { name: 'MediaFusion', url: `https://mediafusion.elfhosted.com/${streamPath}` },
+    { name: 'Comet', url: `https://comet.elfhosted.com/${streamPath}` },
+  ];
+  const settled = await Promise.allSettled(addons.map(a => fetchOneAddon(a.name, a.url, 12_000)));
+  const merged = settled.flatMap(x => (x.status === 'fulfilled' ? x.value : []));
+  // Dédoublonnage par infoHash (le premier addon à répondre garde la main),
+  // puis tri qualité décroissante + seeders décroissants.
+  const seen = new Set();
+  const streams = merged.filter(s => {
+    if (!s.url) return false;
+    const k = s.infoHash || s.url;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  }).sort((a, b) => {
+    const qa = parseInt(a.quality || '0', 10) || 0, qb = parseInt(b.quality || '0', 10) || 0;
+    if (qb !== qa) return qb - qa;
+    return (b.seeders || 0) - (a.seeders || 0);
+  });
+  console.log(`[stremio] ${imdb} S${season}E${episode} → ${streams.length} torrent(s) depuis ${addons.length} addons`);
+  return send(res, 200, JSON.stringify({ ok: true, imdb, type, count: streams.length, streams }), cors);
+}
+
 async function handleVStream(req, res) {
   const origin = `http${(req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https') ? 's' : ''}://${req.headers.host || 'netfly.local'}`;
   const q = new URL(req.url, 'http://x').searchParams;
@@ -1189,19 +1340,36 @@ async function handleVStream(req, res) {
     if (req.method === 'HEAD') return res.end();
     return res.end(full);
   }
-  try {
-    const upstream = await fetch(key, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36',
-        ...(req.headers.range && !warm ? { Range: req.headers.range } : {}),
-        Referer: `${u.protocol}//${u.host}/`,
-      },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!upstream.ok || !upstream.body) {
-      return send(res, upstream.status || 502, `vstream upstream ${upstream.status}`, { 'Content-Type': 'text/plain', ...cors });
+  // 0.2 (mission 19/12, logs 502 à 13,4 s et 40,9 s) : un hoquet réseau amont
+  // transitoire tuait le flux sans second essai — chaque échec est LOGUÉ
+  // (hôte + statut + essai) et une seule reprise est tentée avant le 502.
+  let upstream = null;
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      upstream = await fetch(key, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36',
+          ...(req.headers.range && !warm ? { Range: req.headers.range } : {}),
+          Referer: `${u.protocol}//${u.host}/`,
+        },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (upstream.ok && upstream.body) break;
+      console.warn(`[vstream] upstream ${upstream.status} host=${u.host} essai=${attempt}/2 url=${u.pathname.slice(0, 80)}`);
+      if (upstream.status < 500 || attempt === 2) break; // 4xx : pas de reprise
+    } catch (e) {
+      lastErr = e;
+      upstream = null;
+      console.warn(`[vstream] échec réseau host=${u.host} essai=${attempt}/2 : ${String(e && e.message).slice(0, 90)}`);
     }
+  }
+  if (!upstream || !upstream.ok || !upstream.body) {
+    const status = upstream ? upstream.status : (lastErr ? 504 : 502);
+    return send(res, status || 502, `vstream upstream ${status}`, { 'Content-Type': 'text/plain', 'X-Vstream-Hop': 'retry-exhausted', ...cors });
+  }
+  try {
     const ct = upstream.headers.get('content-type') || '';
     const isPlaylist = /mpegurl/i.test(ct) || /\.m3u8(\?|$)/i.test(u.pathname);
     if (isPlaylist) {
@@ -1241,6 +1409,12 @@ async function handleVStream(req, res) {
 }
 // =======================================================================
 
+// Résilience proxy (constaté réel 20/12, Node 24) : undici peut lever une
+// assertion interne (assert(!this.paused)) quand le navigateur avorte un
+// flux relayé — uncaughtException isolée, le serveur reste en vie.
+process.on('uncaughtException', (err) => {
+  console.warn('[server] exception non fatale interceptée :', String(err && err.message).slice(0, 160));
+});
 const startedAt = Date.now();
 
 http.createServer((req, res) => {
@@ -1272,6 +1446,8 @@ http.createServer((req, res) => {
   if (pathname === '/audio-extract') return void handleAudioExtract(req, res);
   if (pathname === '/audio-status') return void handleAudioStatus(req, res);
   if (pathname === '/vstream') return void handleVStream(req, res);
+  if (pathname === '/stremio-streams') return void handleStremioStreams(req, res);
+  if (pathname === '/imdb-suggest') return void handleImdbSuggest(req, res);
   if (pathname.startsWith('/audio-stream/')) return void handleAudioStream(req, res, pathname.slice('/audio-stream/'.length));
   if (pathname === '/api' || pathname.startsWith('/api/')) {
     // Phase 3.3 : barrière Jeunesse v2 sur les endpoints de liste v2.
