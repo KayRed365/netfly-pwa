@@ -117,21 +117,6 @@ async function proxyApi(req, res, originalUrl) {
   const upstreamPath = pathPart.replace(/^\/api/, '') || '/';
   const target = API_UPSTREAM + upstreamPath + qs;
 
-  // Mission 4.1 (Phase 2.2) : préflight OPTIONS valide sur le contenu de
-  // sous-titres — l'API amont renvoyait 405 sans en-têtes CORS ; le GET
-  // (<track src>) reste le chemin réel, le préflight répare les clients
-  // qui sondent les capacités avant le chargement de la piste.
-  if (req.method === 'OPTIONS' && /^\/v2\/subtitles\/content\//.test(upstreamPath)) {
-    return send(res, 204, '', {
-      ...SECURITY_HEADERS,
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type',
-      'Access-Control-Max-Age': '86400',
-      'Cache-Control': 'no-store',
-    });
-  }
-
   try {
     const upstream = await fetch(target, {
       method: req.method,
@@ -1433,6 +1418,24 @@ process.on('uncaughtException', (err) => {
 const startedAt = Date.now();
 
 http.createServer((req, res) => {
+  // Mission 4.1 (Phase 2.2) : préflight CORS du contenu de sous-titres —
+  // traité AVANT la garde GET/HEAD (le routeur renvoyait 405 sur tout
+  // OPTIONS : mesure prod 20/12). Le GET text/vtt + ACO:* reste inchangé.
+  {
+    let p0;
+    try { p0 = decodeURIComponent(new URL(req.url, 'http://x').pathname); }
+    catch { p0 = ''; }
+    if (req.method === 'OPTIONS' && /^\/api\/v2\/subtitles\/content\//.test(p0)) {
+      return send(res, 204, '', {
+        ...SECURITY_HEADERS,
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type',
+        'Access-Control-Max-Age': '86400',
+        'Cache-Control': 'no-store',
+      });
+    }
+  }
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Method not allowed', { Allow: 'GET, HEAD' });
 
   let pathname;
