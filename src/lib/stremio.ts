@@ -1,0 +1,73 @@
+/**
+ * Feature C (mission Phase 2) — addons Stremio (Torrentio / MediaFusion /
+ * Comet) agrégés par le BFF `/stremio-streams`. La résolution du titre en id
+ * IMDb passe par `/imdb-suggest` (l'endpoint public IMDb n'envoie pas de CORS,
+ * seul le BFF peut le joindre). Zéro mock : chaque appel part vers un vrai
+ * addon public, les torrents arrivent avec infoHash + seeders réels.
+ *
+ * Côté PWA navigateur, un torrent n'est PAS lisible (aucun moteur) : le clic
+ * affiche le modal « Utilisez l'app native ». Dans les shells natifs (EXE /
+ * APK), `resolveTorrentStream` (librqbit) prend le relais.
+ */
+
+export interface StremioTorrent {
+  url: string;
+  infoHash?: string;
+  title: string;
+  addon: string;
+  seeders?: number;
+  quality?: string;
+  lang?: string;
+}
+
+const BFF = '';
+
+export async function resolveImdbId(
+  title: string,
+  opts: { year?: number; kind?: 'movie' | 'series' } = {},
+): Promise<{ imdbId: string; title: string; year?: number | null } | null> {
+  if (!title) return null;
+  const q = new URLSearchParams({ q: title.slice(0, 80) });
+  if (opts.year) q.set('year', String(opts.year));
+  if (opts.kind) q.set('kind', opts.kind === 'episode' ? 'series' : opts.kind);
+  try {
+    const r = await fetch(`${BFF}/imdb-suggest?${q.toString()}`, { signal: AbortSignal.timeout(12_000) });
+    if (!r.ok) return null;
+    const j = await r.json() as { ok?: boolean; imdb_id?: string; title?: string; year?: number | null };
+    if (!j.ok || !j.imdb_id) return null;
+    return { imdbId: j.imdb_id, title: j.title || title, year: j.year ?? null };
+  } catch {
+    return null;
+  }
+}
+
+export async function stremioStreams(opts: {
+  imdbId: string;
+  kind: 'movie' | 'series';
+  season?: number;
+  episode?: number;
+}): Promise<StremioTorrent[]> {
+  const q = new URLSearchParams({
+    imdb: opts.imdbId,
+    type: opts.kind === 'series' ? 'series' : 'movie',
+    season: String(opts.season ?? 1),
+    episode: String(opts.episode ?? 1),
+  });
+  try {
+    const r = await fetch(`${BFF}/stremio-streams?${q.toString()}`, { signal: AbortSignal.timeout(30_000) });
+    if (!r.ok) return [];
+    const j = await r.json() as { ok?: boolean; streams?: StremioTorrent[] };
+    return Array.isArray(j.streams) ? j.streams : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Libellé menu : « Torrentio · 2160p · 👤 2 » — badge violet côté CSS. */
+export function torrentLabel(s: StremioTorrent): string {
+  const bits = [s.addon || 'Torrent'];
+  if (s.quality) bits.push(s.quality);
+  if (s.seeders) bits.push(`${s.seeders} seeders`);
+  if (s.lang) bits.push(s.lang);
+  return bits.join(' · ');
+}
