@@ -110,8 +110,20 @@ export async function lookupTorrentMeta(raw: string): Promise<TorrentMeta | null
   try {
     const r = await fetch(`/api/v2/search?q=${encodeURIComponent(guess)}`, { signal: AbortSignal.timeout(20_000) });
     if (!r.ok) return { title: guess, year, tech };
-    const items = (await r.json().catch(() => null)) as Array<Record<string, unknown>> | null;
-    if (!Array.isArray(items) || !items.length) return { title: guess, year, tech };
+    // L'API /v2/search renvoie un OBJET {count, items, query} (_respond_list),
+    // jamais un tableau nu : le Array.isArray sur le corps entier rejetait
+    // TOUTE réponse valide -> fiche dégradée systématique (mesuré prod 20/12,
+    // /api/v2/search?q=Vikings 200 {count:7} puis modal sans cover/synopsis).
+    const payload = (await r.json().catch(() => null)) as
+      | Array<Record<string, unknown>>
+      | { items?: Array<Record<string, unknown>> }
+      | null;
+    const items = Array.isArray(payload)
+      ? payload
+      : Array.isArray(payload?.items)
+        ? payload.items
+        : null;
+    if (!items || !items.length) return { title: guess, year, tech };
     const norm = (s: unknown) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
     const target = norm(guess);
     const scored = items
