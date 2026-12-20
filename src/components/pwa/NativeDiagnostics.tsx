@@ -97,7 +97,7 @@ export default function NativeDiagnostics() {
           <div className="pf-row-text">
             <p className="flex items-center gap-2">
               {jvm.ok ? <CheckCircle2 className="h-4 w-4 text-[#7fd1a0]" /> : <XCircle className="h-4 w-4 text-white/35" />}
-              Pont JVM (CloudStream)
+              Pont JVM (extensions)
             </p>
             <span>{jvm.message}</span>
           </div>
