@@ -2,7 +2,7 @@
  * CHANTIER 15 — Sources torrent/magnet dans le lecteur Netfly.
  *
  * UN SEUL moteur : `librqbit` (Rust pur) — EXE Windows ET APK Android
- * (aucune JVM requise ; la note « jlibtorrent » de la doc d'origine était
+ * (aucune JVM requise ; la mention d'un moteur Java dans la doc d'origine était
  * obsolète : ce projet n'existe pas dans le shell, mission Phase 2 P2-11).
  * Streaming progressif : les pièces sont servies au lecteur via le serveur
  * HTTP Range loopback de librqbit (206), jamais un téléchargement complet
@@ -57,7 +57,7 @@ export interface TorrentStream {
 
 /**
  * Résout un torrent/magnet en flux streamable via le moteur natif
- * (librqbit EXE / jlibtorrent APK). Rejette `null` hors shell natif —
+ * (moteur Rust librqbit, EXE et APK). Rejette `null` hors shell natif —
  * la PWA navigateur n'héberge pas de moteur torrent.
  */
 export async function resolveTorrentStream(url: string, title?: string): Promise<TorrentStream | null> {

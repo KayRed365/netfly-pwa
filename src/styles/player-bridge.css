@@ -136,7 +136,7 @@
 .pb-badge{display:inline-flex;align-items:center;padding:1.5px 8px;border-radius:999px;font-size:10.5px;font-weight:700;letter-spacing:.02em;line-height:1.4}
 .pb-badge-direct{color:#34d17c;background:rgba(52,209,124,.14);border:1px solid rgba(52,209,124,.42)}
 .pb-badge-external{color:#bdbdbd;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.16)}
-/* CHANTIER 15 — badge violet « Torrent » (moteur natif librqbit/jlibtorrent). */
+/* CHANTIER 15 — badge violet « Torrent » (moteur natif librqbit, Rust — un seul moteur, EXE et APK). */
 .pb-badge-torrent{color:#c084fc;background:rgba(168,85,247,.16);border:1px solid rgba(168,85,247,.5)}
 .pb-srcmenu button small{display:inline-flex;align-items:center;gap:6px}
 
