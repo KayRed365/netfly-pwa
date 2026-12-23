@@ -413,7 +413,7 @@ async function handleKidsGate(req, res, upstreamPath, qs, originalUrl) {
 // JVM (netfly-resolver-jvm sur Railway : 324 extracteurs library-jvm +
 // Moviez maison + page-walker P.A.C.K.E.R.), puis Onyx-tv en complément
 // (résolution rapide des sources populaires). L'iframe hébergeur n'est
-// renvoyé que si TOUTES les chaînes ont échoué.
+// renvoyée que si TOUTES les chaînes ont échoué.
 // Chaque tentative est loggée : [extract] <hébergeur> → tenté extracteur
 // '<nom>' → status: success/fail — et la liste attempts[] est renvoyée au
 // client pour audit.
