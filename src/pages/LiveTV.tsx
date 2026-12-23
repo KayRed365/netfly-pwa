@@ -266,7 +266,11 @@ export default function LiveTV() {
   const openChannel = useCallback((c: LiveChannel) => {
     setSelectedChannel(c);
     pushLiveHistory(c);
-  }, []);
+    // Graine EPG : les items « chauds » portent leur now/next (aucune attente
+    // du refresh de 45 s pour afficher le programme dans le pop-up).
+    const t = trending.find((x) => (x.slug || x.newsid) === (c.slug || c.newsid));
+    if (c.epgId && t?.epg?.now && !epg[c.epgId]) setEpg((cur) => ({ ...cur, [c.epgId as string]: t.epg }));
+  }, [trending, epg]);
 
   const handleWatchPartyCreated = (room: WatchRoom) => {
     setShowWatchPartyModal(false);

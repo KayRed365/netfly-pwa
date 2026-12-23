@@ -63,7 +63,12 @@ export async function fetchLiveCatalog(timeoutMs = 25_000): Promise<LiveCatalog 
 export async function fetchLiveEpgNow(ids: string[], timeoutMs = 12_000): Promise<Record<string, LiveNowNext | null>> {
   if (!ids.length) return {};
   const qs = ids.slice(0, 80).map(encodeURIComponent).join(',');
-  return jsonFetch<Record<string, LiveNowNext | null>>(`${API_BASE_URL}/v2/live/epg?ids=${qs}`, timeoutMs, {});
+  // Le BFF répond { server_now, generated_at, epg: { <id>: {now,next} } } —
+  // on ne renvoie QUE la carte epg (le client fusionne id -> now/next).
+  const d = await jsonFetch<{ server_now: number; epg?: Record<string, LiveNowNext | null> }>(
+    `${API_BASE_URL}/v2/live/epg?ids=${qs}`, timeoutMs, { server_now: 0 },
+  );
+  return d?.epg || {};
 }
 
 export interface TrendingItem extends LiveChannel {
