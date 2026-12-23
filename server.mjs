@@ -413,7 +413,7 @@ async function handleKidsGate(req, res, upstreamPath, qs, originalUrl) {
 // JVM (netfly-resolver-jvm sur Railway : 324 extracteurs library-jvm +
 // Moviez maison + page-walker P.A.C.K.E.R.), puis Onyx-tv en complément
 // (résolution rapide des sources populaires). L'iframe hébergeur n'est
-// renvoyée que si TOUTES les chaînes ont échoué.
+// renvoyé que si TOUTES les chaînes ont échoué.
 // Chaque tentative est loggée : [extract] <hébergeur> → tenté extracteur
 // '<nom>' → status: success/fail — et la liste attempts[] est renvoyée au
 // client pour audit.
@@ -1787,6 +1787,49 @@ async function handleLiveStream(req, res, slug) {
   if (!url) return send(res, 502, JSON.stringify({ error: 'stream_indisponible', reason: 'chaîne sans flux' }), liveCors());
   return send(res, 200, JSON.stringify({ ok: true, url, referer_required: false, expires_at: null, source: 'paratv' }), { ...liveCors(), 'Cache-Control': 'public, max-age=120' });
 }
+// Phase 3.1 (Bloc A) — fiche chaîne Live : TOUT ce dont /live/<slug> a besoin
+// en UNE requête (le client ne télécharge plus le catalogue de 3 390 chaînes
+// juste pour une fiche) : chaîne, EPG (now/next + grille en cours/à venir),
+// chaînes similaires (même catégorie puis même pays, avec leur programme).
+async function handleLiveChannel(req, res, slug) {
+  const cat = await loadLiveCatalog();
+  const c = cat.bySlug.get(slug) || cat.byNewsid.get(slug);
+  if (!c) return send(res, 404, JSON.stringify({ error: 'chaine_inconnue', reason: `slug ${slug} absent du catalogue` }), liveCors());
+  await loadLiveEpg();
+  const nowSec = Math.floor(Date.now() / 1000);
+  let epg = { now: null, next: null, list: [] };
+  if (c.epgId && liveEpg && liveEpg.channels.has(c.epgId)) {
+    const base = liveEpgNowNext(c.epgId, nowSec);
+    // En cours + à venir (et le programme commencé depuis moins de 2 h) —
+    // jamais la nuit passée : la grille « À suivre » reste lisible.
+    const list = (liveEpg.channels.get(c.epgId).p || [])
+      .filter((p) => p[1] > nowSec - 2 * 3600)
+      .slice(0, 40)
+      .map((p) => ({ title: p[2], desc: p[3] || '', category: (p[4] || '').split('|')[0] || '', icon: p[5] || '', start: p[0], stop: p[1], duration_min: Math.max(1, Math.round((p[1] - p[0]) / 60)) }));
+    epg = { ...base, list };
+  }
+  const shape = (ch, nn) => ({ ...liveChannelShape(ch), epg: nn ? { now: nn.now, next: nn.next } : undefined });
+  const similar = [];
+  const seen = new Set([c.slug, c.newsid]);
+  const push = (ch) => {
+    if (!ch || seen.has(ch.slug) || similar.length >= 14) return;
+    seen.add(ch.slug);
+    const nn = ch.epgId ? liveEpgNowNext(ch.epgId, nowSec) : null;
+    similar.push(shape(ch, nn));
+  };
+  const sameCat = (c.category || '').trim()
+    ? cat.channels.filter((x) => x !== c && (x.category || '').trim() === (c.category || '').trim())
+    : [];
+  const sameCountry = c.country_code
+    ? cat.channels.filter((x) => x !== c && x.country_code === c.country_code)
+    : [];
+  for (const x of sameCat) push(x);
+  for (const x of sameCountry) push(x);
+  // Repli : chaînes à EPG apparié (jamais une rangée vide sur une fiche EPG).
+  if (similar.length < 6) for (const x of cat.channels) { if (x.epgId) push(x); }
+  const body = { channel: liveChannelShape(c), epg, similar, server_now: nowSec };
+  return send(res, 200, JSON.stringify(body), { ...liveCors(), 'Cache-Control': 'public, max-age=60' });
+}
 async function handleLiveStatus(req, res) {
   const epg = await loadLiveEpg();
   const cat = API_UPSTREAM && API_KEY ? await loadLiveCatalog().catch(() => null) : null;
@@ -1861,6 +1904,7 @@ http.createServer((req, res) => {
   // Le catalogue fusionne l'amont ParaTV + Northlive (clé serveur uniquement)
   // et l'EPG XMLTVFr pré-compilé ; aucun jeton/api_key ne sort du serveur.
   if (pathname === '/api/v2/live/status') return void handleLiveStatus(req, res);
+  if (pathname.startsWith('/api/v2/live/channel/')) return void handleLiveChannel(req, res, decodeURIComponent(pathname.slice('/api/v2/live/channel/'.length)));
   if (pathname === '/api/v2/live/channels') return void handleLiveChannels(req, res, new URL(req.url, 'http://x'));
   if (pathname === '/api/v2/live/epg') return void handleLiveEpg(req, res, new URL(req.url, 'http://x'));
   if (pathname === '/api/v2/live/trending') return void handleLiveTrending(req, res);
