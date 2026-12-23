@@ -1,0 +1,41 @@
+# Phase 3 (Live TV) — rafraîchissement quotidien du guide EPG XMLTVFr.
+# Télécharge xmltv.xml.gz (782 chaînes, 5 jours), compile data/live/epg.json.gz
+# et le commite si le contenu a changé — Railway redéploie automatiquement et
+# le BFF sert l'EPG du jour (« maintenant » / « suivant » / événements).
+name: live-epg-refresh
+
+on:
+  schedule:
+    - cron: '40 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Compiler l'EPG compact depuis XMLTVFr
+        run: node scripts/live-epg-build.mjs
+
+      - name: Commit (si changé)
+        run: |
+          git config user.name "netfly-ci"
+          git config user.email "ci@netfly.local"
+          git add data/live/epg.json.gz
+          if git diff --cached --quiet; then
+            echo "EPG inchangé — rien à commiter"
+          else
+            git commit -m "chore(live): rafraîchit l'EPG XMLTVFr du jour (731 chaînes, now/next + événements sport)"
+            git push
+          fi

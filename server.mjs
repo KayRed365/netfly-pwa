@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'dist');
@@ -1093,6 +1094,12 @@ function vstreamRewrite(text, origin, upstreamUrl) {
   }).join('\n');
 }
 
+/** Domaine Referer explicite (&ref=) : uniquement des hosts publics valides. */
+function safeRefHost(raw) {
+  const v = String(raw || '').trim().toLowerCase();
+  return /^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/.test(v) && !/\.(local|internal|localhost)$/i.test(v) ? v : null;
+}
+
 /** Préchauffage : master -> 1re variante -> 2 premiers segments en cache. */
 function vstreamWarm(masterUrl, origin) {
   void (async () => {
@@ -1351,7 +1358,12 @@ async function handleVStream(req, res) {
         headers: {
           'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36',
           ...(req.headers.range && !warm ? { Range: req.headers.range } : {}),
-          Referer: `${u.protocol}//${u.host}/`,
+          // Phase 3 (Live) : certaines chaînes (Northlive) exigent le Referer
+          // de LEUR site (pas celui du CDN) — transmis via &ref=<domaine>,
+          // validé strictement pour ne jamais repartir vers un host interne.
+          ...(safeRefHost(q.get('ref'))
+            ? { Referer: `https://${safeRefHost(q.get('ref'))}/`, Origin: `https://${safeRefHost(q.get('ref'))}` }
+            : { Referer: `${u.protocol}//${u.host}/` }),
         },
         redirect: 'follow',
         signal: AbortSignal.timeout(30_000),
@@ -1409,6 +1421,378 @@ async function handleVStream(req, res) {
 }
 // =======================================================================
 
+// === LIVE TV (Phase 3) ===================================================
+// Sources : catalogue live amont (/live/channels, ParaTV/Samsung via l'API
+// Flask) + Northlive (flux, si NORTHLIVE_API_KEY est configurée côté serveur,
+// JAMAIS dans le bundle) + EPG XMLTVFr pré-compilé (data/live/epg.json.gz,
+// régénéré chaque nuit par scripts/live-epg-build.mjs / workflow Actions).
+// Le navigateur ne voit jamais la clé Northlive ni l'api_key amont : il parle
+// uniquement à /api/v2/live/* sur notre propre domaine.
+const REPO_DIR = path.dirname(fileURLToPath(import.meta.url));
+const LIVE_EPG_FILE = path.join(REPO_DIR, 'data', 'live', 'epg.json.gz');
+const LIVE_EPG_URL = (process.env.LIVE_EPG_URL || '').trim();
+const NORTHLIVE_API_KEY = (process.env.NORTHLIVE_API_KEY || '').trim();
+const NORTHLIVE_API = 'https://northlive.lol/api/v1/index.php';
+const NORTHLIVE_ORIGIN = 'https://northlive.lol';
+
+// Normalisation d'appariement EPG ↔ catalogue (identique côté build script) :
+// minuscule sans accent, préfixe numérique (« 1. TF1 ») retiré, tout non
+// alphanumérique supprimé.
+function liveNorm(s) {
+  let out = String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  out = out.replace(/^\s*\d{1,3}\s*[.)\-–]\s*/, '');
+  return out.replace(/[^a-z0-9+]/g, '');
+}
+
+let liveEpgPromise = null;
+let liveEpg = null; // { byName: Map(norm -> epgId), channels: Map(epgId -> {n,i,p}) }
+async function loadLiveEpg() {
+  if (liveEpgPromise) return liveEpgPromise;
+  liveEpgPromise = (async () => {
+    try {
+      let raw;
+      if (LIVE_EPG_URL) {
+        const r = await fetch(LIVE_EPG_URL, { signal: AbortSignal.timeout(60_000) });
+        if (!r.ok) throw new Error(`LIVE_EPG_URL HTTP ${r.status}`);
+        raw = Buffer.from(await r.arrayBuffer());
+      } else {
+        raw = fs.readFileSync(LIVE_EPG_FILE);
+      }
+      const json = JSON.parse(zlib.gunzipSync(raw).toString('utf8'));
+      const byName = new Map();
+      const channels = new Map();
+      for (const [id, c] of Object.entries(json.channels || {})) {
+        channels.set(id, c);
+        for (const n of c.n || []) {
+          const k = liveNorm(n);
+          if (k && !byName.has(k)) byName.set(k, id);
+        }
+      }
+      liveEpg = { generated_at: json.generated_at, byName, channels };
+      console.log(`[live] EPG chargé : ${channels.size} chaînes (XMLTVFr ${json.generated_at || 'n/a'})${LIVE_EPG_URL ? ' via LIVE_EPG_URL' : ' via data/live/epg.json.gz'}`);
+      return liveEpg;
+    } catch (e) {
+      console.warn(`[live] EPG indisponible (${String(e && e.message).slice(0, 100)}) — repli « Programme non renseigné »`);
+      liveEpg = null;
+      return null;
+    }
+  })();
+  return liveEpgPromise;
+}
+
+function liveEpgIdFor(name) {
+  if (!liveEpg) return null;
+  const k = liveNorm(name);
+  if (!k) return null;
+  if (liveEpg.byName.has(k)) return liveEpg.byName.get(k);
+  if (k.length >= 5) {
+    for (const [key, id] of liveEpg.byName) {
+      if (key.length >= 5 && (key.includes(k) || k.includes(key))) return id;
+    }
+  }
+  return null;
+}
+
+/** Programme « maintenant » + « suivant » pour un id EPG, à l'instant T. */
+function liveEpgNowNext(epgId, nowSec = Math.floor(Date.now() / 1000)) {
+  const c = liveEpg && liveEpg.channels.get(epgId);
+  const progs = (c && Array.isArray(c.p)) ? c.p : [];
+  let now = null, next = null;
+  for (const p of progs) {
+    if (p[0] <= nowSec && p[1] > nowSec) { now = p; continue; }
+    if (p[0] > nowSec) { next = p; break; }
+  }
+  const shape = (p, refStart) => p ? ({
+    title: p[2], desc: p[3] || '', category: (p[4] || '').split('|')[0] || '',
+    icon: p[5] || '', start: p[0], stop: p[1], duration_min: Math.max(1, Math.round((p[1] - p[0]) / 60)),
+    progress_pct: refStart ? Math.min(100, Math.max(0, Math.round(((nowSec - p[0]) / Math.max(1, p[1] - p[0])) * 100))) : undefined,
+    est_en_cours: Boolean(refStart),
+  }) : null;
+  return { now: shape(now, now), next: shape(next, 0) };
+}
+
+// --- Catalogue live fusionné (amont ParaTV + Northlive) ------------------
+const LIVE_CAT_TTL = 15 * 60 * 1000;
+const liveCatCache = { t: 0, v: null, inflight: null };
+async function loadLiveCatalog() {
+  if (liveCatCache.v && Date.now() - liveCatCache.t < LIVE_CAT_TTL) return liveCatCache.v;
+  if (liveCatCache.inflight) return liveCatCache.inflight;
+  liveCatCache.inflight = (async () => {
+    const channels = [];
+    // 1) Catalogue amont (ParaTV/Samsung, ~3 400 chaînes M3U8 directs).
+    if (API_UPSTREAM && API_KEY) {
+      try {
+        const r = await fetch(`${API_UPSTREAM}/live/channels`, {
+          headers: { 'X-API-Key': API_KEY }, signal: AbortSignal.timeout(30_000),
+        });
+        if (r.ok) {
+          const j = await r.json();
+          const list = Array.isArray(j?.all_channels) ? j.all_channels : [];
+          for (const c of list) {
+            if (!c?.name || !c?.player_url) continue;
+            channels.push({ ...c, source: 'paratv', slug: String(c.newsid || c.name).slice(0, 80), epgId: null });
+          }
+        } else {
+          console.warn(`[live] catalogue amont HTTP ${r.status}`);
+        }
+      } catch (e) {
+        console.warn(`[live] catalogue amont injoignable : ${String(e && e.message).slice(0, 90)}`);
+      }
+    }
+    // 2) Northlive (si la clé serveur existe) — pipelines résolus au clic,
+    //    jamais d'URL m3u8 ni d'api_key exposées ici.
+    let northliveCount = 0;
+    if (NORTHLIVE_API_KEY) {
+      try {
+        for (let page = 1; page <= 20 && northliveCount < 1000; page++) {
+          const r = await fetch(`${NORTHLIVE_API}?route=tv&api_key=${encodeURIComponent(NORTHLIVE_API_KEY)}&page=${page}&per_page=50`, {
+            headers: { Accept: 'application/json', Referer: `${NORTHLIVE_ORIGIN}/` }, signal: AbortSignal.timeout(15_000),
+          });
+          if (!r.ok) break;
+          const j = await r.json();
+          const items = Array.isArray(j?.items) ? j.items : (Array.isArray(j?.data) ? j.data : (Array.isArray(j?.channels) ? j.channels : []));
+          for (const it of items) {
+            const slug = String(it?.slug || '').trim();
+            const name = String(it?.name || '').trim();
+            if (!slug || !name) continue;
+            channels.push({
+              name, newsid: `nl-${slug}`, slug: `nl-${slug}`, logo: String(it?.logo || ''),
+              category: String(it?.category || 'Direct'), category_id: String(it?.category || 'live').toLowerCase(),
+              country: it?.country || null, country_code: (it?.country_code || it?.country || '').toString().slice(0, 2).toUpperCase() || null,
+              player_url: String(it?.player_url || ''), url: '', live: true, source: 'northlive', epgId: null,
+            });
+            northliveCount++;
+          }
+          if (!items.length || (j?.meta?.total_pages && page >= j.meta.total_pages)) break;
+        }
+        console.log(`[live] northlive : ${northliveCount} chaînes ajoutées`);
+      } catch (e) {
+        console.warn(`[live] northlive injoignable : ${String(e && e.message).slice(0, 90)}`);
+      }
+    }
+    // 3) Appariement EPG par nom normalisé.
+    await loadLiveEpg();
+    let matched = 0;
+    for (const c of channels) {
+      c.epgId = liveEpgIdFor(c.name);
+      if (c.epgId) matched++;
+    }
+    const v = {
+      at: Date.now(), channels,
+      bySlug: new Map(channels.map((c) => [c.slug, c])),
+      byNewsid: new Map(channels.map((c) => [String(c.newsid || ''), c])),
+      northliveCount, matchedEpg: matched,
+    };
+    liveCatCache.v = v;
+    liveCatCache.t = Date.now();
+    console.log(`[live] catalogue fusionné : ${channels.length} chaînes (amont ${channels.length - northliveCount} · northlive ${northliveCount} · EPG apparié ${matched})`);
+    return v;
+  })();
+  try { return await liveCatCache.inflight; }
+  finally { liveCatCache.inflight = null; }
+}
+
+// --- Résolution de flux Northlive (pipeline officiel, côté serveur) ------
+// player_url → PLAY_TOKEN → stream_auth → play_url → m3u8 (?pt=…)
+// Cache 90 s (les jetons vivent ~300 s) ; échec → {error, reason} propre.
+const NORTHLIVE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130 Safari/537.36';
+const liveStreamCache = new Map();
+async function northliveResolveStream(slug, playerUrlHint) {
+  const cached = liveStreamCache.get(slug);
+  if (cached && Date.now() - cached.t < 90_000) return cached.v;
+  const fail = (reason) => ({ ok: false, error: 'stream_indisponible', reason });
+  try {
+    const playerUrl = playerUrlHint || `${NORTHLIVE_ORIGIN}/player/${slug}`;
+    const page = await fetch(playerUrl, {
+      headers: { 'User-Agent': NORTHLIVE_UA, Referer: `${NORTHLIVE_ORIGIN}/` }, redirect: 'follow', signal: AbortSignal.timeout(20_000),
+    });
+    if (!page.ok) return fail(`player HTTP ${page.status}`);
+    const html = await page.text();
+    const token = /PLAY_TOKEN\s*=\s*"([^"]+)"/.exec(html)?.[1] || '';
+    const primary = /PRIMARY_SLUG\s*=\s*"([^"]+)"/.exec(html)?.[1] || slug;
+    if (!token) return fail('PLAY_TOKEN introuvable');
+    const post = (route, body) => fetch(`${NORTHLIVE_API}?route=${route}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', Referer: `${NORTHLIVE_ORIGIN}/`, Origin: NORTHLIVE_ORIGIN, 'User-Agent': NORTHLIVE_UA },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(20_000),
+    }).then((r) => r.json());
+    await post('stream_auth', { play_token: token });
+    const play = await post('play_url', { slug: primary, play_token: token });
+    if (!play?.success || !play?.url) return fail(play?.error || 'play_url refusé');
+    let url = String(play.url);
+    if (!/[?&]pt=/.test(url)) url += (url.includes('?') ? '&' : '?') + `pt=${encodeURIComponent(token)}`;
+    // PWA/natif lisent le direct via notre proxy même-origine, avec le
+    // Referer Northlive exigé par le CDN (handleVStream : paramètre ref=).
+    const proxied = `/vstream?url=${encodeURIComponent(url)}&ref=northlive.lol`;
+    const v = { ok: true, url: proxied, upstream_url: null, referer_required: true, expires_at: new Date(Date.now() + 90_000).toISOString() };
+    liveStreamCache.set(slug, { t: Date.now(), v });
+    return v;
+  } catch (e) {
+    return fail(String(e && e.message).slice(0, 120));
+  }
+}
+
+// --- Handlers /api/v2/live/* ---------------------------------------------
+function liveCors() {
+  return { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' };
+}
+function liveChannelShape(c) {
+  return {
+    name: c.name, url: c.url || '', newsid: c.newsid, slug: c.slug, logo: c.logo || '',
+    category: c.category || 'Direct', category_id: c.category_id || '', player_url: c.player_url || '',
+    country: c.country ?? null, country_code: c.country_code ?? null, quality: c.quality, live: true,
+    source: c.source || 'paratv', epgId: c.epgId || null,
+  };
+}
+async function handleLiveChannels(req, res, u) {
+  const cat = await loadLiveCatalog();
+  let list = cat.channels;
+  const q = u.searchParams;
+  const country = (q.get('country') || '').toUpperCase();
+  const category = (q.get('category') || '').trim();
+  const term = (q.get('q') || '').trim().toLowerCase();
+  if (country) list = list.filter((c) => (c.country_code || '').toUpperCase() === country || (c.country || '').toUpperCase() === country);
+  if (category && category !== 'all') list = list.filter((c) => (c.category || '').trim() === category || (c.category_id || '') === category);
+  if (term) list = list.filter((c) => (c.name || '').toLowerCase().includes(term));
+  const categories = {};
+  for (const c of list) {
+    const key = (c.category || 'Autres').trim();
+    (categories[key] = categories[key] || []).push(liveChannelShape(c));
+  }
+  const body = { total: list.length, categories, all_channels: list.map(liveChannelShape) };
+  return send(res, 200, JSON.stringify(body), { ...liveCors(), 'Cache-Control': 'public, max-age=300' });
+}
+async function handleLiveEpg(req, res, u) {
+  await loadLiveEpg();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const q = u.searchParams;
+  const ids = (q.get('ids') || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 80);
+  const from = Number(q.get('from')) || 0;
+  const to = Number(q.get('to')) || 0;
+  const out = {};
+  for (const id of ids) {
+    if (!liveEpg || !liveEpg.channels.has(id)) { out[id] = null; continue; }
+    const base = liveEpgNowNext(id, nowSec);
+    if (from && to) {
+      const progs = (liveEpg.channels.get(id).p || []).filter((p) => p[1] > from && p[0] < to);
+      out[id] = { ...base, list: progs.map((p) => ({ title: p[2], desc: p[3] || '', category: (p[4] || '').split('|')[0] || '', icon: p[5] || '', start: p[0], stop: p[1] })) };
+    } else out[id] = base;
+  }
+  return send(res, 200, JSON.stringify({ server_now: nowSec, generated_at: liveEpg?.generated_at || null, epg: out }), { ...liveCors(), 'Cache-Control': 'public, max-age=30' });
+}
+// Chauds : programmes EN COURS dans les catégories à forte audience
+// (Sport > Info > Cinéma), bonus prime time 19h-23h Paris + liste éditoriale.
+const LIVE_HOT_NAMES = ['tf1', 'france2', 'm6', 'bfmtv', 'cnews', 'lci', 'beinsports1', 'canal+', 'rmcsport', 'eurosport1', 'w9', 'tmc', 'rmcdecouverte'];
+async function handleLiveTrending(req, res) {
+  const cat = await loadLiveCatalog();
+  await loadLiveEpg();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const parisHour = Number(new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', hour12: false, timeZone: 'Europe/Paris' }).format(nowSec * 1000));
+  const scored = [];
+  for (const c of cat.channels) {
+    if (!c.epgId) continue;
+    const nn = liveEpgNowNext(c.epgId, nowSec);
+    if (!nn.now) continue;
+    const cats = String(nn.now.category || '').toLowerCase();
+    let score = 0;
+    if (/sport|match|foot|rugby|tennis|basket|course/.test(cats)) score += 5;
+    else if (/info|actualité|journal|news|débat/.test(cats)) score += 3;
+    else if (/film|cinéma|téléfilm/.test(cats)) score += 2;
+    if (parisHour >= 19 && parisHour <= 23) score += 1;
+    const n = liveNorm(c.name);
+    if (LIVE_HOT_NAMES.some((h) => n.includes(h))) score += 1;
+    if (score > 0) scored.push({ channel: c, score, now: nn.now, next: nn.next });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  const top = scored.slice(0, 24);
+  const body = {
+    total: top.length,
+    items: top.map((x) => ({ ...liveChannelShape(x.channel), epg: { now: x.now, next: x.next } })),
+  };
+  return send(res, 200, JSON.stringify(body), { ...liveCors(), 'Cache-Control': 'public, max-age=120' });
+}
+// Événements : programmes à venir (sport d'abord) sur les 5 jours EPG.
+async function handleLiveEvents(req, res) {
+  const cat = await loadLiveCatalog();
+  await loadLiveEpg();
+  if (!liveEpg) return send(res, 200, JSON.stringify({ total: 0, items: [] }), liveCors());
+  const nowSec = Math.floor(Date.now() / 1000);
+  const events = [];
+  for (const [epgId, c] of liveEpg.channels) {
+    for (const p of (c.p || [])) {
+      const cats = String(p[4] || '').toLowerCase();
+      if (!/sport|match|foot|rugby|tennis|basket|course|compétition/.test(cats)) continue;
+      if (p[1] <= nowSec) continue;
+      const chan = cat.channels.find((x) => x.epgId === epgId);
+      if (!chan) continue;
+      events.push({ start: p[0], stop: p[1], title: p[2], icon: p[5] || '', category: (p[4] || '').split('|')[0], channel: liveChannelShape(chan) });
+    }
+  }
+  events.sort((a, b) => a.start - b.start);
+  const body = { total: Math.min(events.length, 40), items: events.slice(0, 40) };
+  return send(res, 200, JSON.stringify(body), { ...liveCors(), 'Cache-Control': 'public, max-age=300' });
+}
+// Pour vous : favoris d'abord, puis catégories les plus regardées.
+// Le client envoie ses slugs favoris/historique et ses poids de catégories
+// (aucune donnée personnelle ne quitte le stockage local du profil).
+async function handleLiveForYou(req, res, u) {
+  const cat = await loadLiveCatalog();
+  await loadLiveEpg();
+  const q = u.searchParams;
+  const favs = (q.get('favs') || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 20);
+  const hist = (q.get('hist') || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 40);
+  const cats = (q.get('cats') || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 8);
+  const maxAge = Number(q.get('maxAge')) || 0;
+  const KID_CATS = new Set(['kids', 'anime', 'enfants', 'jeunesse']);
+  const allowed = (c) => !(c.category_id && /adult|porn|xxx|18\+/i.test(c.category_id)) && (maxAge !== 12 || !c.category_id || KID_CATS.has(c.category_id));
+  const ranked = [];
+  const seen = new Set();
+  const push = (c, weight) => { if (c && !seen.has(c.slug)) { seen.add(c.slug); ranked.push({ channel: c, w: weight }); } };
+  for (const s of favs) push(cat.bySlug.get(s) || cat.byNewsid.get(s), 10);
+  for (const s of hist) push(cat.bySlug.get(s) || cat.byNewsid.get(s), 6);
+  let base = cat.channels.filter(allowed);
+  if (cats.length) {
+    for (const spec of cats) {
+      const [label, wRaw] = spec.split(':');
+      const w = Number(wRaw) || 1;
+      const target = liveNorm(label);
+      for (const c of base) {
+        const cid = liveNorm(c.category_id || '') || liveNorm(c.category || '');
+        if (cid && (cid === target || cid.includes(target))) push(c, 3 + w);
+      }
+    }
+  }
+  for (const c of base.slice(0, 400)) push(c, 1);
+  ranked.sort((a, b) => b.w - a.w);
+  const top = ranked.slice(0, 30).map((x) => x.channel);
+  const body = { total: top.length, all_channels: top.map(liveChannelShape) };
+  return send(res, 200, JSON.stringify(body), { ...liveCors(), 'Cache-Control': 'private, max-age=60' });
+}
+async function handleLiveStream(req, res, slug) {
+  const cat = await loadLiveCatalog();
+  const c = cat.bySlug.get(slug) || cat.byNewsid.get(slug);
+  if (!c) return send(res, 404, JSON.stringify({ error: 'chaine_inconnue', reason: `slug ${slug} absent du catalogue` }), liveCors());
+  if (c.source === 'northlive') {
+    const v = await northliveResolveStream(String(c.slug).replace(/^nl-/, ''), c.player_url || '');
+    return send(res, v.ok ? 200 : 502, JSON.stringify(v.ok ? v : { error: v.error, reason: v.reason }), liveCors());
+  }
+  // ParaTV/Samsung : M3U8 public direct (aucun jeton) — servi tel quel,
+  // éventuellement via /vstream pour les players exigeant une même origine.
+  const url = c.player_url || c.url || '';
+  if (!url) return send(res, 502, JSON.stringify({ error: 'stream_indisponible', reason: 'chaîne sans flux' }), liveCors());
+  return send(res, 200, JSON.stringify({ ok: true, url, referer_required: false, expires_at: null, source: 'paratv' }), { ...liveCors(), 'Cache-Control': 'public, max-age=120' });
+}
+async function handleLiveStatus(req, res) {
+  const epg = await loadLiveEpg();
+  const cat = API_UPSTREAM && API_KEY ? await loadLiveCatalog().catch(() => null) : null;
+  return send(res, 200, JSON.stringify({
+    epg: { loaded: Boolean(epg), generated_at: epg?.generated_at || null, channels: epg?.channels.size || 0, source: LIVE_EPG_URL ? 'url' : (fs.existsSync(LIVE_EPG_FILE) ? 'file' : 'none') },
+    catalog: { total: cat?.channels.length ?? 0, northlive: cat?.northliveCount ?? 0, matched_epg: cat?.matchedEpg ?? 0 },
+    northlive_key: Boolean(NORTHLIVE_API_KEY),
+  }), { ...liveCors(), 'Cache-Control': 'no-store' });
+}
+// =========================================================================
+
 // Résilience proxy (constaté réel 20/12, Node 24) : undici peut lever une
 // assertion interne (assert(!this.paused)) quand le navigateur avorte un
 // flux relayé — uncaughtException isolée, le serveur reste en vie.
@@ -1453,6 +1837,8 @@ http.createServer((req, res) => {
       resolverJvm: Boolean(RESOLVER_JVM_URL),
       plugins: Boolean(RESOLVER_JVM_URL),
       audioMix: Boolean(RESOLVER_JVM_URL),
+      live: Boolean(API_UPSTREAM && API_KEY),
+      northlive: Boolean(NORTHLIVE_API_KEY),
     }), { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   }
 
@@ -1466,6 +1852,16 @@ http.createServer((req, res) => {
   if (pathname === '/vstream') return void handleVStream(req, res);
   if (pathname === '/stremio-streams') return void handleStremioStreams(req, res);
   if (pathname === '/imdb-suggest') return void handleImdbSuggest(req, res);
+  // Phase 3 — Live TV : endpoints BFF dédiés (AVANT le proxy /api/* générique).
+  // Le catalogue fusionne l'amont ParaTV + Northlive (clé serveur uniquement)
+  // et l'EPG XMLTVFr pré-compilé ; aucun jeton/api_key ne sort du serveur.
+  if (pathname === '/api/v2/live/status') return void handleLiveStatus(req, res);
+  if (pathname === '/api/v2/live/channels') return void handleLiveChannels(req, res, new URL(req.url, 'http://x'));
+  if (pathname === '/api/v2/live/epg') return void handleLiveEpg(req, res, new URL(req.url, 'http://x'));
+  if (pathname === '/api/v2/live/trending') return void handleLiveTrending(req, res);
+  if (pathname === '/api/v2/live/events') return void handleLiveEvents(req, res);
+  if (pathname === '/api/v2/live/for-you') return void handleLiveForYou(req, res, new URL(req.url, 'http://x'));
+  if (pathname.startsWith('/api/v2/live/stream/')) return void handleLiveStream(req, res, decodeURIComponent(pathname.slice('/api/v2/live/stream/'.length)));
   if (pathname.startsWith('/audio-stream/')) return void handleAudioStream(req, res, pathname.slice('/audio-stream/'.length));
   if (pathname === '/api' || pathname.startsWith('/api/')) {
     // Phase 3.3 : barrière Jeunesse v2 sur les endpoints de liste v2.

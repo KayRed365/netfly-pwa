@@ -1,18 +1,27 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { Radio, Search, ChevronDown, Globe, Tv } from 'lucide-react';
+import { Radio, Search, ChevronDown, Globe, Tv, CalendarClock } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import ChannelCard, { CountryFlag } from '@/components/ui/channel-card';
 import { ChannelCardSkeleton } from '@/components/ui/custom-skeleton';
 import LivePlayer from '@/components/live/LivePlayer';
+import LiveHero from '@/components/live/LiveHero';
+import { LiveChannelCard, LiveRow } from '@/components/live/live-cards';
 import CreateRoomModal from '@/components/watch-party/CreateRoomModal';
 import WatchPartyPlayer from '@/components/watch-party/WatchPartyPlayer';
 import { type Channel, type LiveChannels } from '@/lib/api';
 import { loadChannels, flattenChannels, countryOf } from '@/lib/channels';
+import {
+  fetchLiveCatalog, fetchLiveEpgNow, fetchLiveTrending, fetchLiveEvents, fetchLiveForYou,
+  kidAllowsChannel, liveSearchMatch, formatHours,
+  type LiveChannel, type LiveNowNext, type TrendingItem, type LiveEvent,
+} from '@/lib/api-live';
+import { readLiveFavs, toggleLiveFav, pushLiveHistory, readLiveHistory, liveTasteCats } from '@/lib/live-favs';
 import { kidMaxAge } from '@/lib/kids-filter';
 import { WatchRoom } from '@/lib/watch-party';
 import '@/styles/live.css';
 
 const PAGE = 60;
+const EPG_REFRESH_MS = 45_000;
 
 /* CHANTIER 12 (QA 2026-12-18) : dépôt Phisher — ses plugins IPTV (IPTVPlayer,
  * Microtv, OneTouchTV…) exposent des chaînes M3U8 directes, exécutées côté
@@ -29,7 +38,7 @@ interface PluginSearchHttpResponse {
 }
 
 export default function LiveTV() {
-  const [channels, setChannels] = useState<Channel[]>([]);
+  const [channels, setChannels] = useState<LiveChannel[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [hasError, setHasError] = useState(false);
   const [category, setCategory] = useState('all');
@@ -37,10 +46,23 @@ export default function LiveTV() {
   const [query, setQuery] = useState('');
   const [flagsOpen, setFlagsOpen] = useState(false);
   const [visibleCount, setVisibleCount] = useState(PAGE);
-  const [selectedChannel, setSelectedChannel] = useState<Channel | null>(null);
+  const [selectedChannel, setSelectedChannel] = useState<LiveChannel | null>(null);
   const [showWatchPartyModal, setShowWatchPartyModal] = useState(false);
   const [activeWatchRoom, setActiveWatchRoom] = useState<WatchRoom | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+
+  // Phase 3 — EPG « maintenant » (id EPG -> now/next), rafraîchi toutes les 45 s.
+  const [epg, setEpg] = useState<Record<string, LiveNowNext | null>>({});
+  // Phase 3 — rangées BFF.
+  const [trending, setTrending] = useState<TrendingItem[]>([]);
+  const [events, setEvents] = useState<LiveEvent[]>([]);
+  const [forYou, setForYou] = useState<LiveChannel[]>([]);
+  // Phase 3 — favoris (slug -> true), historique poussé au clic.
+  const [favs, setFavs] = useState<Record<string, boolean>>({});
+  const favsVersion = useRef(0);
+
+  const maxAge = kidMaxAge();
+  const kidsMode = maxAge !== null;
 
   // CHANTIER 12 : chaînes IPTV issues des plugins activés (adultes uniquement).
   const [pluginChannels, setPluginChannels] = useState<Channel[]>([]);
@@ -56,12 +78,10 @@ export default function LiveTV() {
       const r = await fetch(`/plugin-search?${qs.toString()}`, { signal: AbortSignal.timeout(150_000) });
       const j = (await r.json()) as PluginSearchHttpResponse;
       const out: Channel[] = [];
-      const seen = new Set<string>();
+      const seen = new Set();
       for (const s of j?.sources || []) {
         if (!s.url || seen.has(s.url)) continue;
         if (!/^https?:\/\//i.test(s.url)) continue;
-        // Les plugins renvoient des flux M3U8/MP4 directs : on n'affiche que
-        // du direct (le menu Sources de la fiche reste la voie pour les embeds).
         seen.add(s.url);
         out.push({
           name: s.hoster ? s.hoster.replace(/\b\w/g, (c) => c.toUpperCase()) : 'Chaîne plugin',
@@ -86,20 +106,19 @@ export default function LiveTV() {
     }
   }, []);
 
-  const apply = useCallback((data: LiveChannels) => {
-    setChannels(flattenChannels(data));
-  }, []);
-
+  // ---- Catalogue : BFF fusionné d'abord, repli catalogue amont historique ----
   const fetchChannels = useCallback(async () => {
     setIsLoading(true);
     setHasError(false);
-    // CI 50399087754 : un hoquet réseau (catalogue 2,7 Mo via le BFF) laissait
-    // l'écran d'erreur en place sans fin — surtout pour un profil Enfant qui
-    // ne comprend pas le « Réessayer ». Une 2e tentative automatique (3 s)
-    // absorbe les échecs transitoires avant d'afficher l'erreur.
     const attempt = async () => {
-      const { data } = await loadChannels(apply);
-      apply(data);
+      const merged = await fetchLiveCatalog();
+      if (merged && merged.all_channels?.length) {
+        setChannels(merged.all_channels);
+        return;
+      }
+      // Repli : ancien endpoint (Watch Party et CI en dépendent — non-régression).
+      const { data } = await loadChannels();
+      setChannels(flattenChannels(data) as LiveChannel[]);
     };
     try {
       await attempt();
@@ -113,33 +132,67 @@ export default function LiveTV() {
     } finally {
       setIsLoading(false);
     }
-  }, [apply]);
+  }, []);
 
   useEffect(() => {
     fetchChannels();
   }, [fetchChannels]);
 
-  // PHASE 1.4 (QA réelle 2026-12) : la TV live DOIT avoir une catégorie enfant.
-  // Avant, tout profil restreint (12/14/16 ans) se heurtait à un blocage global
-  // « Les chaînes en direct ne sont pas filtrables par âge ». Le catalogue live
-  // porte pourtant une vraie catégorie « Enfants » (category_id = kids, 184
-  // chaînes) et une catégorie Animation. Désormais :
-  //   - profil ≤ 12 ans  → uniquement la catégorie Enfants ;
-  //   - profil 13-16 ans → Enfants + Animation (équivalent « famille » du live) ;
-  //   - profil adulte     → tout, sans filtre.
-  const maxAge = kidMaxAge();
+  // ---- Rangées BFF (trending / events / pour-vous) + favoris ----
+  useEffect(() => {
+    const load = async () => {
+      setTrending((await fetchLiveTrending()).filter((c) => kidAllowsChannel(c, maxAge)));
+      setEvents(await fetchLiveEvents());
+      const favList = readLiveFavs();
+      const map: Record<string, boolean> = {};
+      favList.forEach((f) => { map[f.slug] = true; });
+      setFavs(map);
+      const hist = readLiveHistory().map((h) => h.slug);
+      setForYou(await fetchLiveForYou({
+        favs: favList.map((f) => f.slug).slice(0, 20),
+        hist: hist.slice(0, 40),
+        cats: liveTasteCats(),
+        maxAge,
+      }));
+    };
+    void load();
+  }, [maxAge]);
+
+  const handleToggleFav = useCallback((c: LiveChannel) => {
+    const added = toggleLiveFav(c);
+    const slug = String(c.slug || c.newsid || c.name);
+    setFavs((m) => ({ ...m, [slug]: added }));
+    favsVersion.current += 1;
+  }, []);
+
+  // ---- EPG « maintenant » : ids suivis = héros + rangées + grille visible ----
+  const trackedIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const t of trending) if (t.epgId) ids.push(t.epgId);
+    for (const c of forYou) if (c.epgId) ids.push(c.epgId);
+    for (const c of channels) if (c.epgId) ids.push(c.epgId);
+    return Array.from(new Set(ids)).slice(0, 80);
+  }, [trending, forYou, channels]);
+
+  const refreshEpg = useCallback(async (ids: string[]) => {
+    if (!ids.length) return;
+    const d = await fetchLiveEpgNow(ids);
+    setEpg((cur) => ({ ...cur, ...d }));
+  }, []);
+
+  useEffect(() => {
+    void refreshEpg(trackedIds);
+    const t = window.setInterval(() => void refreshEpg(trackedIds), EPG_REFRESH_MS);
+    return () => window.clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trackedIds.join(',')]);
+
+  // PHASE 1.4 : sur un profil restreint, uniquement Enfants (≤12) / Enfants+Anime (13-16).
   const liveCategories = useMemo(() => {
-    if (maxAge === null) return null; // profil adulte : aucune restriction
+    if (maxAge === null) return null;
     return maxAge <= 12 ? new Set(['kids']) : new Set(['kids', 'anime']);
   }, [maxAge]);
 
-  // MISSION P3 (QA 2026-12-18) : sur un profil restreint, les catégories et
-  // les pays sont dérivés des chaînes AUTORISÉES (category_id kids/anime) —
-  // avant, le sélecteur listait « Actualités, Cuisine & auto, Radio… » depuis
-  // le catalogue complet : l'utilisateur avait l'impression que le filtre
-  // enfant ne s'appliquait pas (« 949 chaînes françaises, toutes les
-  // catégories »). Les compteurs aussi. Si la catégorie choisie n'existe plus
-  // dans l'ensemble autorisé, retour à « Toutes ».
   const kidChannels = useMemo(
     () => (liveCategories ? channels.filter((c) => liveCategories.has(c.category_id || '')) : channels),
     [channels, liveCategories]
@@ -152,23 +205,17 @@ export default function LiveTV() {
       counts.set(key, (counts.get(key) || 0) + 1);
     });
     const derived = Array.from(counts.keys()).sort((a, b) => a.localeCompare(b, 'fr'));
-    // PHASE 1.4 (CI 50334993951) : sur un profil restreint, les pastilles des
-    // catégories AUTORISÉES doivent être visibles DÈS L'AFFICHAGE de la page —
-    // pendant le chargement du catalogue (3,4 Mo), le sélecteur ne montrait
-    // que « Toutes », ce qui donnait l'impression d'un filtre absent. Les
-    // noms d'affichage viennent du catalogue réel : Enfants (kids), Anime.
     const guaranteed = liveCategories
       ? (maxAge <= 12 ? ['Enfants'] : ['Enfants', 'Anime']).filter((n) => !derived.includes(n))
       : [];
     return ['all', ...guaranteed, ...derived];
   }, [kidChannels, liveCategories, maxAge]);
 
-  // Pays présents, triés par nombre de chaînes (comme la .fbar du Player)
   const countries = useMemo(() => {
     const counts = new Map<string, number>();
     kidChannels.forEach((c) => {
       if (category !== 'all' && (c.category || 'Autres').trim() !== category) return;
-      const code = countryOf(c);
+      const code = countryOf(c as Channel);
       if (!code) return;
       counts.set(code, (counts.get(code) || 0) + 1);
     });
@@ -181,14 +228,13 @@ export default function LiveTV() {
   }, [maxAge, isLoading, categories, category]);
 
   const filtered = useMemo(() => {
-    const term = query.trim().toLowerCase();
     return kidChannels.filter((c) => {
       if (category !== 'all' && (c.category || 'Autres').trim() !== category) return false;
-      if (country !== 'all' && countryOf(c) !== country) return false;
-      if (term && !(c.name || '').toLowerCase().includes(term)) return false;
+      if (country !== 'all' && countryOf(c as Channel) !== country) return false;
+      if (!liveSearchMatch(c, query, c.epgId ? epg[c.epgId] : null)) return false;
       return true;
     });
-  }, [kidChannels, category, country, query]);
+  }, [kidChannels, category, country, query, epg]);
 
   useEffect(() => {
     setVisibleCount(PAGE);
@@ -211,9 +257,16 @@ export default function LiveTV() {
 
   const displayed = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount]);
 
-  // PHASE 1.4 : plus de blocage global — le filtre par catégorie (ci-dessus)
-  // remplace l'interdiction. Les profils restreints voient les chaînes Enfants
-  // (et Animation pour les 13-16 ans), les adultes voient tout.
+  // Rangées dérivées du catalogue + EPG.
+  const nowPlaying = useMemo(
+    () => kidChannels.filter((c) => c.epgId && epg[c.epgId]?.now).slice(0, 16),
+    [kidChannels, epg]
+  );
+
+  const openChannel = useCallback((c: LiveChannel) => {
+    setSelectedChannel(c);
+    pushLiveHistory(c);
+  }, []);
 
   const handleWatchPartyCreated = (room: WatchRoom) => {
     setShowWatchPartyModal(false);
@@ -252,12 +305,88 @@ export default function LiveTV() {
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Rechercher une chaîne…"
-              aria-label="Rechercher une chaîne"
+              placeholder="Rechercher une chaîne ou un programme…"
+              aria-label="Rechercher une chaîne ou un programme"
               className="glass h-11 w-full rounded-full pl-11 pr-4 text-[var(--fs-body)] outline-none placeholder:text-white/35 focus:border-[rgba(210,174,109,.45)]"
             />
           </div>
         </header>
+
+        {/* 1.1 — Hero Live dédié (chaînes chaudes en cours, rotation 9 s). */}
+        {!isLoading && !hasError && (
+          <LiveHero items={trending} kidsMode={kidsMode} onWatch={openChannel} />
+        )}
+
+        {/* 1.5 — Rangées Live (chargées après le hero, sans bloquer la grille). */}
+        {!isLoading && nowPlaying.length > 0 && (
+          <LiveRow title="En ce moment" testId="live-row-now">
+            {nowPlaying.map((c) => (
+              <div className="live-row-item" key={`now-${c.slug || c.newsid}`}>
+                <LiveChannelCard
+                  channel={c}
+                  epg={c.epgId ? epg[c.epgId] : null}
+                  fav={Boolean(favs[String(c.slug || c.newsid || c.name)])}
+                  onClick={openChannel}
+                  onToggleFav={handleToggleFav}
+                />
+              </div>
+            ))}
+          </LiveRow>
+        )}
+
+        {!isLoading && trending.length > 0 && (
+          <LiveRow title="Chauds maintenant" testId="live-row-trending">
+            {trending.map((t) => (
+              <div className="live-row-item" key={`hot-${t.slug || t.newsid}`}>
+                <LiveChannelCard
+                  channel={t}
+                  epg={t.epg}
+                  fav={Boolean(favs[String(t.slug || t.newsid || t.name)])}
+                  onClick={openChannel}
+                  onToggleFav={handleToggleFav}
+                />
+              </div>
+            ))}
+          </LiveRow>
+        )}
+
+        {!isLoading && forYou.length > 0 && (
+          <LiveRow title="Pour vous" testId="live-row-foryou">
+            {forYou.map((c) => (
+              <div className="live-row-item" key={`fy-${c.slug || c.newsid}`}>
+                <LiveChannelCard
+                  channel={c}
+                  epg={c.epgId ? epg[c.epgId] : null}
+                  fav={Boolean(favs[String(c.slug || c.newsid || c.name)])}
+                  onClick={openChannel}
+                  onToggleFav={handleToggleFav}
+                />
+              </div>
+            ))}
+          </LiveRow>
+        )}
+
+        {!isLoading && events.length > 0 && (
+          <LiveRow title="Événements à venir" testId="live-row-events">
+            {events.slice(0, 14).map((ev, i) => (
+              <div className="live-row-item" key={`ev-${i}-${ev.start}`}>
+                <button
+                  type="button"
+                  className="live-event"
+                  onClick={() => openChannel(ev.channel)}
+                  data-testid="live-event-card"
+                >
+                  <span className="live-event-when">
+                    <CalendarClock className="h-3.5 w-3.5" strokeWidth={1.8} />
+                    {formatHours(ev.start, ev.stop)}
+                  </span>
+                  <span className="live-event-title">{ev.title}</span>
+                  <span className="live-event-channel">{ev.channel.name}</span>
+                </button>
+              </div>
+            ))}
+          </LiveRow>
+        )}
 
         {countries.length > 0 && (
           <section className="glass mb-4 rounded-[18px] p-2.5">
@@ -385,10 +514,13 @@ export default function LiveTV() {
           <>
             <div className="grid-channels">
               {displayed.map((channel) => (
-                <ChannelCard
-                  key={channel.newsid || `${channel.name}-${channel.player_url}`}
+                <LiveChannelCard
+                  key={channel.slug || channel.newsid || `${channel.name}-${channel.player_url}`}
                   channel={channel}
-                  onClick={setSelectedChannel}
+                  epg={channel.epgId ? epg[channel.epgId] : null}
+                  fav={Boolean(favs[String(channel.slug || channel.newsid || channel.name)])}
+                  onClick={openChannel}
+                  onToggleFav={handleToggleFav}
                 />
               ))}
             </div>
@@ -400,6 +532,7 @@ export default function LiveTV() {
       {selectedChannel && !showWatchPartyModal && (
         <LivePlayer
           channel={selectedChannel}
+          epg={selectedChannel.epgId ? epg[selectedChannel.epgId] : null}
           onClose={() => setSelectedChannel(null)}
           onWatchParty={() => setShowWatchPartyModal(true)}
         />
