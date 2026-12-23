@@ -1387,9 +1387,14 @@ async function handleVStream(req, res) {
     if (isPlaylist) {
       const text = await upstream.text();
       const type = vstreamTypeOf(key, ct);
-      // Master cachée (petite, stable) ; playlist MEDIA jamais cachée (live).
-      if (/#EXT-X-STREAM-INF/i.test(text)) vstreamCachePut(key, Buffer.from(text), type);
+      // FIX Phase 3 (QA 23/12, France 2) : on met en cache le texte DÉJÀ
+      // RÉÉCRIT. L'ancien code stockait le texte BRUT du master : toute
+      // requête suivante dans la TTL (hls.js du player, sonde, redémarrage)
+      // recevait des URLs hébergeur absolues non chargeables (CORS) →
+      // « la vidéo ne répond pas » → « Aucune source ne répond ». Les
+      // playlists MEDIA restent non cachées (live-safe) et réécrites à chaud.
       const body = vstreamRewrite(text, origin, key);
+      if (/#EXT-X-STREAM-INF/i.test(text)) vstreamCachePut(key, Buffer.from(body), type);
       res.writeHead(200, { ...SECURITY_HEADERS, ...cors, 'Content-Type': type, 'Cache-Control': 'no-store' });
       if (req.method === 'HEAD') return res.end();
       return res.end(body);
