@@ -116,6 +116,49 @@ export interface LiveStreamResolve {
   reason?: string;
 }
 
+/* ---------- Phase 3.1 — fiche chaîne /live/<slug> ---------- */
+
+export interface LiveChannelFull {
+  channel: LiveChannel;
+  /** now/next + grille « À suivre » (en cours + à venir, 40 max). */
+  epg: { now: LiveProg | null; next: LiveProg | null; list: LiveProg[] };
+  /** Même catégorie puis même pays — chacune avec son now/next. */
+  similar: Array<LiveChannel & { epg?: { now: LiveProg | null; next: LiveProg | null } }>;
+  server_now: number;
+}
+
+/** Fiche complète d'une chaîne en UNE requête BFF (jamais le catalogue entier). */
+export async function fetchLiveChannel(slug: string, timeoutMs = 15_000): Promise<LiveChannelFull | null> {
+  return jsonFetch<LiveChannelFull | null>(
+    `${API_BASE_URL}/v2/live/channel/${encodeURIComponent(slug)}`, timeoutMs, null,
+  );
+}
+
+/** Minutes restantes du programme en cours (horloge fournie, testable). */
+export function liveProgRemainingMin(prog: { start: number; stop: number }, nowSec: number): number {
+  return Math.max(0, Math.round((prog.stop - nowSec) / 60));
+}
+
+/** « 42 min restantes » / « 1 h 05 restante » — pur, testé par vitest. */
+export function remainingLabel(prog: { start: number; stop: number }, nowSec: number): string {
+  const min = liveProgRemainingMin(prog, nowSec);
+  if (min <= 0) return 'se termine';
+  if (min < 60) return `${min} min restantes`;
+  const h = Math.floor(min / 60);
+  return `${h} h ${String(min % 60).padStart(2, '0')} restantes`;
+}
+
+/** « Aujourd'hui 20:55 » / « Demain 08:00 » / « jeu. 26 12:30 » — pur, testé. */
+export function formatDayHour(start: number, nowSec: number): string {
+  const d = new Date(start * 1000);
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const dayStart = (t: number) => { const x = new Date(t * 1000); x.setHours(0, 0, 0, 0); return Math.floor(x.getTime() / 1000); };
+  const diffDays = Math.round((dayStart(start) - dayStart(nowSec)) / 86400);
+  if (diffDays === 0) return `Aujourd'hui ${hm}`;
+  if (diffDays === 1) return `Demain ${hm}`;
+  return `${d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' })} ${hm}`;
+}
+
 /** Résolution du flux d'une chaîne (Northlive : pipeline côté serveur, 90 s). */
 export async function resolveLiveStream(slug: string, timeoutMs = 25_000): Promise<LiveStreamResolve> {
   try {

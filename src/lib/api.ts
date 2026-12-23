@@ -308,7 +308,9 @@ export async function getLiveChannels() {
 }
 
 export interface WatchingItem {
-  type: 'movie' | 'series';
+  /* Phase 3.1 : « live » = chaîne TV en direct (fiche /live/<slug>, reprise
+   * locale uniquement — aucune écriture Supabase pour ce type). */
+  type: 'movie' | 'series' | 'live';
   url: string;
   title: string;
   cover: string;

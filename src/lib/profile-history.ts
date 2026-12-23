@@ -32,6 +32,9 @@ const mediaType = (type: WatchingItem['type']) => (type === 'series' ? 'series' 
  * playback; the next local update retries the write.
  */
 export async function syncContinueUpsert(item: WatchingItem): Promise<boolean> {
+  // Phase 3.1 : les chaînes live restent locales au profil (le schéma
+  // Supabase ne porte que movie/series) — aucune écriture, non-régression VOD.
+  if (item.type === 'live') return false;
   const ctx = context();
   if (!ctx) return false;
   const result = await rpc('profile_continue_upsert', {
@@ -53,6 +56,8 @@ export async function syncContinueUpsert(item: WatchingItem): Promise<boolean> {
 }
 
 export async function syncHistoryUpsert(item: WatchingItem): Promise<boolean> {
+  // Phase 3.1 : idem — les chaînes live ne quittent jamais le stockage local.
+  if (item.type === 'live') return false;
   const ctx = context();
   if (!ctx) return false;
   const result = await rpc('profile_history_upsert', {

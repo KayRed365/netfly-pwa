@@ -1,5 +1,6 @@
-import { readScopedJson, writeScopedJson, removeScoped } from './profile-storage';
-import type { LiveChannel } from './api-live';
+import { readScopedJson, writeScopedJson, removeScoped, SCOPED } from './profile-storage';
+import { CONTINUE_WATCHING_EVENT, type WatchingItem } from './api';
+import type { LiveChannel, LiveProg } from './api-live';
 
 /**
  * Phase 3 — favoris Live + historique des chaînes regardées.
@@ -84,4 +85,37 @@ export function liveTasteCats(): string[] {
     .sort((a, b) => b[1] - a[1])
     .slice(0, 6)
     .map(([k, n]) => `${k}:${n}`);
+}
+
+/**
+ * Phase 3.1 (Bloc A.3) — « Continuer à regarder » inclut les chaînes TV :
+ * MÊME mécanique que le VOD (même clé SCOPED.continueWatching, même carte,
+ * même tri par dernière lecture). Écrite à l'ouverture de la lecture, avec le
+ * programme en cours comme « épisode » et sa progression réelle. Les entrées
+ * live restent LOCALES au profil (aucune écriture Supabase : le schéma distant
+ * ne porte que movie/series — le nuage VOD est inchangé, non-régression).
+ */
+export function upsertLiveContinue(c: LiveChannel, prog: Pick<LiveProg, 'start' | 'stop' | 'title' | 'icon' | 'progress_pct'> | null): void {
+  try {
+    if (!prog || !prog.stop || prog.stop <= prog.start) return;
+    const slug = String(c.slug || c.newsid || c.name);
+    const url = `/live/${slug}`;
+    const cur = readScopedJson<WatchingItem[]>(SCOPED.continueWatching, []);
+    const rest = Array.isArray(cur) ? cur.filter((i) => i.url !== url) : [];
+    const nowSec = Math.floor(Date.now() / 1000);
+    const item: WatchingItem = {
+      type: 'live',
+      url,
+      title: c.name,
+      cover: prog.icon || c.logo || '',
+      progress: Math.min(100, Math.max(1, prog.progress_pct ?? Math.round(((nowSec - prog.start) / (prog.stop - prog.start)) * 100))),
+      currentTime: Math.max(0, nowSec - prog.start),
+      duration: prog.stop - prog.start,
+      lastWatched: Date.now(),
+      episodeInfo: prog.title,
+    };
+    writeScopedJson(SCOPED.continueWatching, [item, ...rest].slice(0, 40));
+    // Même événement que saveProgress : la rangée se re-trie à l'instant.
+    try { window.dispatchEvent(new CustomEvent(CONTINUE_WATCHING_EVENT)); } catch { /* SSR */ }
+  } catch { /* stockage indisponible (navigation privée) : jamais bloquant */ }
 }
