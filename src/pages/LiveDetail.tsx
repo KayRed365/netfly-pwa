@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
-  ArrowLeft, Ban, CalendarClock, Check, ChevronDown, ChevronRight, Clock,
+  ArrowLeft, Ban, Bell, BellRing, CalendarClock, Check, ChevronDown, ChevronRight, Clock,
   Play, Plus, Share2, SearchX, Tv,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -13,6 +13,10 @@ import {
   type LiveChannelFull, type LiveProg,
 } from '@/lib/api-live';
 import { isLiveFav, pushLiveHistory, toggleLiveFav, upsertLiveContinue } from '@/lib/live-favs';
+import {
+  isReminderSet, pruneLiveReminders, readLiveReminders, reminderInLabel,
+  toggleLiveReminder, dueLiveReminders, removeLiveReminder,
+} from '@/lib/live-reminders';
 import { kidMaxAge } from '@/lib/kids-filter';
 import { CountryFlag } from '@/components/ui/channel-card';
 import '@/styles/live.css';
@@ -107,6 +111,50 @@ export default function LiveDetail() {
     () => Boolean(channel && !kidAllowsChannel(channel, maxAge)),
     [channel, maxAge],
   );
+
+  /* ---------- Bloc D — Rappels de programmes ---------- */
+  // Version des rappels : déclenche un re-render à chaque pose/retrait.
+  const [remV, setRemV] = useState(0);
+  const onToggleReminder = useCallback((p: LiveProg) => {
+    if (!channel) return;
+    const added = toggleLiveReminder({
+      epgId: channel.epgId || '',
+      channelName: channel.name,
+      slug: String(channel.slug || channel.newsid || channel.name),
+      title: p.title,
+      start: p.start,
+    });
+    setRemV((v) => v + 1);
+    if (added) {
+      toast.success(`Rappel posé — « ${p.title} » ${reminderInLabel(p.start, Math.floor(Date.now() / 1000))}`);
+    } else {
+      toast(`Rappel retiré — « ${p.title} »`);
+    }
+  }, [channel]);
+
+  // Vérification des rappels DUS : au tick de 30 s + à l'arrivée sur la fiche.
+  // Chaque rappel est retiré dès qu'il est notifié (pas de toast en boucle).
+  const notified = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const check = () => {
+      const now = Math.floor(Date.now() / 1000);
+      const all = pruneLiveReminders(readLiveReminders(), now);
+      for (const r of dueLiveReminders(all, now)) {
+        const k = `${r.epgId}:${r.start}`;
+        if (notified.current.has(k)) continue;
+        notified.current.add(k);
+        removeLiveReminder(r.epgId, r.start);
+        toast(`« ${r.title} » commence sur ${r.channelName}`, {
+          description: 'La chaîne est prête — bonne séance.',
+          action: { label: 'Regarder', onClick: () => navigate(`/live/${encodeURIComponent(r.slug)}?play=1`) },
+          duration: 12_000,
+        });
+      }
+    };
+    check();
+    const t = window.setInterval(check, 30_000);
+    return () => window.clearInterval(t);
+  }, [navigate, remV]);
 
   const startWatching = useCallback(() => {
     if (!channel) return;
@@ -226,28 +274,50 @@ export default function LiveDetail() {
     ? Math.min(100, Math.max(0, Math.round(((nowSec - now.start) / Math.max(1, now.stop - now.start)) * 100)))
     : 0;
 
-  const expandableDesc = (p: LiveProg) => (
-    <button
-      type="button"
-      onClick={() => setOpenProg((cur) => (cur === p.start ? null : p.start))}
-      aria-expanded={openProg === p.start}
-      className="live-slot"
-      data-testid="live-slot"
-    >
-      <span className="live-slot-when">
-        <Clock className="h-3.5 w-3.5" strokeWidth={1.8} />
-        {formatDayHour(p.start, nowSec)}
-        <span className="live-slot-dur">{p.duration_min} min{p.category ? ` · ${p.category}` : ''}</span>
-      </span>
-      <span className="live-slot-title">{p.title}</span>
-      {p.desc ? (
-        <span className={`live-slot-desc ${openProg === p.start ? 'open' : ''}`}>{p.desc}</span>
-      ) : null}
-      {p.desc ? (
-        <ChevronDown className={`live-slot-chev ${openProg === p.start ? 'open' : ''}`} strokeWidth={1.8} />
-      ) : null}
-    </button>
-  );
+  const expandableDesc = (p: LiveProg) => {
+    const bell = (
+      <button
+        type="button"
+        className={`live-slot-bell ${isReminderSet(channel.epgId || '', p.start) ? 'on' : ''}`}
+        onClick={(e) => { e.stopPropagation(); onToggleReminder(p); }}
+        aria-pressed={isReminderSet(channel.epgId || '', p.start)}
+        aria-label={isReminderSet(channel.epgId || '', p.start) ? `Retirer le rappel de « ${p.title} »` : `Me rappeler « ${p.title} »`}
+        title={isReminderSet(channel.epgId || '', p.start) ? 'Rappel posé — cliquer pour retirer' : `Me rappeler (${reminderInLabel(p.start, nowSec)})`}
+        data-testid="live-reminder-bell"
+      >
+        {isReminderSet(channel.epgId || '', p.start)
+          ? <BellRing className="h-3.5 w-3.5" strokeWidth={1.9} />
+          : <Bell className="h-3.5 w-3.5" strokeWidth={1.9} />}
+      </button>
+    );
+    return (
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={() => setOpenProg((cur) => (cur === p.start ? null : p.start))}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpenProg((cur) => (cur === p.start ? null : p.start)); }
+        }}
+        aria-expanded={openProg === p.start}
+        className="live-slot"
+        data-testid="live-slot"
+      >
+        <span className="live-slot-when">
+          <Clock className="h-3.5 w-3.5" strokeWidth={1.8} />
+          {formatDayHour(p.start, nowSec)}
+          <span className="live-slot-dur">{p.duration_min} min{p.category ? ` · ${p.category}` : ''}</span>
+        </span>
+        <span className="live-slot-title">{p.title}</span>
+        {p.desc ? (
+          <span className={`live-slot-desc ${openProg === p.start ? 'open' : ''}`}>{p.desc}</span>
+        ) : null}
+        {p.desc ? (
+          <ChevronDown className={`live-slot-chev ${openProg === p.start ? 'open' : ''}`} strokeWidth={1.8} />
+        ) : null}
+        <span className="live-slot-bell-wrap">{bell}</span>
+      </div>
+    );
+  };
 
   return (
     <div className="min-h-screen bg-background">
