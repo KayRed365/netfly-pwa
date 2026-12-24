@@ -1,16 +1,23 @@
-import { Play, Star } from 'lucide-react';
+import { Info, Play, Star } from 'lucide-react';
 import type { LiveChannel, LiveNowNext } from '@/lib/api-live';
 import { formatHours } from '@/lib/api-live';
 import { CountryFlag } from '@/components/ui/channel-card';
 
 /**
- * Phase 3 — carte chaîne enrichie (1.3) : miniature du programme en cours
- * (icône XMLTVFr, sinon logo de la chaîne sur dégradé), titre du programme,
- * horaire « 20:55 → 22:30 », barre de progression, badge sobre.
+ * Phase 3.2 (mission 24/12 — Bloc 2) — carte chaîne SOBRE façon accueil VOD :
  *
- * Phase 3.1 (Bloc A.1) : le CLIC ouvre la FICHE de détail /live/<slug> —
- * le pop-up de lecture n'est plus le comportement par défaut : il devient le
- * raccourci secondaire du bouton lecture (onPlay, coin bas droit).
+ *  - AU REPOS : logo de la chaîne (JAMAIS la miniature du programme — c'était
+ *    des dizaines d'images EPG chargées d'un coup → lag sur appareil modeste),
+ *    nom, badge « Direct » discret, pays/catégorie minimal ;
+ *  - DESKTOP (hover/focus) : la carte se RETOURNE (flip 3D) pour révéler le
+ *    programme en cours (titre, horaires, progression), une description courte,
+ *    la catégorie/pays et les boutons « Voir la fiche » / « Regarder » ;
+ *  - MOBILE (pas de hover) : carte légère, TAP = fiche /live/<slug> (l'info
+ *    complète vit sur la fiche, validée) ;
+ *  - les visuels du programme restent dans le HERO et la FICHE /live/<slug>
+ *    (autorisés et souhaités — jamais sur la grille).
+ *
+ * Phase 3.1 : le CLIC ouvre la FICHE ; « Regarder » reste le raccourci second.
  */
 interface CardProps {
   channel: LiveChannel;
@@ -25,59 +32,78 @@ interface CardProps {
 
 export function LiveChannelCard({ channel, epg, fav, onClick, onPlay, onToggleFav }: CardProps) {
   const now = epg?.now || null;
-  const thumb = now?.icon || channel.logo || '';
-  const haveEpg = Boolean(epg && (now || epg.next));
+  const slug = String(channel.slug || channel.newsid || channel.name);
+  const goDetail = () => onClick(channel);
 
   return (
     <div className="live-card-wrap" data-testid="live-card">
-      <button type="button" className="live-card" onClick={() => onClick(channel)} aria-label={`${channel.name} — voir la fiche de la chaîne`}>
-        <span className="live-card-thumb">
-          {thumb ? (
-            <img
-              src={thumb}
-              alt=""
-              loading="lazy"
-              decoding="async"
-              className={now?.icon ? 'live-card-art' : 'live-card-logo'}
-              onError={(e) => { (e.currentTarget as HTMLImageElement).style.opacity = '0'; }}
-            />
-          ) : (
-            <span className="live-card-logo-fallback">{(channel.name || '?').slice(0, 2).toUpperCase()}</span>
-          )}
-          {!haveEpg && <span className="live-card-program">Programme non renseigné</span>}
-          <span className="live-badge live-badge-sm"><span className="live-badge-dot" />Direct</span>
-          {now && (
-            <span className="live-progress live-progress-card" aria-hidden>
-              <span className="live-progress-fill" style={{ width: `${now.progress_pct ?? 0}%` }} />
-            </span>
-          )}
-        </span>
-        <span className="live-card-info">
-          <span className="live-card-name">
-            {channel.country_code ? <CountryFlag code={channel.country_code} size="sm" /> : null}
-            {channel.name}
+      <div className="live-flip">
+        {/* ---------- Face avant : sobre (logo + nom + badge) ---------- */}
+        <button type="button" className="live-card" onClick={goDetail} aria-label={`${channel.name} — voir la fiche de la chaîne`}>
+          <span className="live-card-thumb">
+            {channel.logo ? (
+              <img
+                src={channel.logo}
+                alt=""
+                width={96}
+                height={54}
+                loading="lazy"
+                decoding="async"
+                className="live-card-logo"
+                onError={(e) => { (e.currentTarget as HTMLImageElement).style.visibility = 'hidden'; }}
+              />
+            ) : (
+              <span className="live-card-logo-fallback">{(channel.name || '?').slice(0, 2).toUpperCase()}</span>
+            )}
+            <span className="live-badge live-badge-sm"><span className="live-badge-dot" />Direct</span>
+            <span className="live-card-hint" aria-hidden><Info className="h-3.5 w-3.5" strokeWidth={1.9} /></span>
           </span>
-          {now ? (
-            <span className="live-card-prog">
-              <span className="live-card-prog-title">{now.title}</span>
-              <span className="live-card-prog-hours">{formatHours(now.start, now.stop)}</span>
+          <span className="live-card-info">
+            <span className="live-card-name">
+              {channel.country_code ? <CountryFlag code={channel.country_code} size="sm" /> : null}
+              {channel.name}
             </span>
-          ) : (
-            <span className="live-card-prog"><span className="live-card-prog-hours">{channel.category}</span></span>
-          )}
-        </span>
-      </button>
-      {onPlay && (
-        <button
-          type="button"
-          className="live-play"
-          onClick={(e) => { e.stopPropagation(); onPlay(channel); }}
-          aria-label={`Regarder ${channel.name} en direct`}
-          title="Regarder maintenant"
-        >
-          <Play className="h-3.5 w-3.5 fill-current" strokeWidth={1.8} />
+            <span className="live-card-prog">
+              <span className="live-card-prog-title">{channel.category}</span>
+            </span>
+          </span>
         </button>
-      )}
+
+        {/* ---------- Face arrière (hover/focus desktop) ---------- */}
+        <div className="live-flip-back" aria-hidden={false}>
+          <div className="live-flip-back-head">
+            <span className="live-flip-back-name">
+              {channel.country_code ? <CountryFlag code={channel.country_code} size="sm" /> : null}
+              {channel.name}
+            </span>
+            <span className="live-badge live-badge-sm"><span className="live-badge-dot" />Direct</span>
+          </div>
+          <span className="live-flip-back-meta">{channel.category}{channel.country_code ? ` · ${channel.country_code}` : ''}</span>
+          {now ? (
+            <>
+              <span className="live-flip-back-prog">
+                <b className="live-flip-back-prog-title">{now.title}</b>
+                <span className="live-flip-back-prog-hours">{formatHours(now.start, now.stop)}</span>
+              </span>
+              <span className="live-progress live-flip-progress" aria-hidden>
+                <span className="live-progress-fill" style={{ width: `${now.progress_pct ?? 0}%` }} />
+              </span>
+              {now.desc ? <span className="live-flip-back-desc">{now.desc}</span> : null}
+            </>
+          ) : (
+            <span className="live-flip-back-desc">Programme non renseigné pour le moment.</span>
+          )}
+          <div className="live-flip-back-actions">
+            <button type="button" className="live-flip-watch" onClick={(e) => { e.stopPropagation(); onPlay?.(channel); }} aria-label={`Regarder ${channel.name} en direct`} data-testid="live-card-play">
+              <Play className="h-3.5 w-3.5 fill-current" strokeWidth={1.8} /> Regarder
+            </button>
+            <button type="button" className="live-flip-detail" onClick={goDetail} data-testid="live-card-detail">
+              Voir la fiche
+            </button>
+          </div>
+        </div>
+      </div>
+
       {onToggleFav && (
         <button
           type="button"

@@ -6,15 +6,16 @@ import ChannelCard, { CountryFlag } from '@/components/ui/channel-card';
 import { ChannelCardSkeleton } from '@/components/ui/custom-skeleton';
 import LivePlayer from '@/components/live/LivePlayer';
 import LiveHero from '@/components/live/LiveHero';
+import LiveEventsHero from '@/components/live/LiveEventsHero';
 import { LiveChannelCard, LiveRow, LiveRowSkeleton } from '@/components/live/live-cards';
 import CreateRoomModal from '@/components/watch-party/CreateRoomModal';
 import WatchPartyPlayer from '@/components/watch-party/WatchPartyPlayer';
 import { type Channel, type LiveChannels } from '@/lib/api';
 import { loadChannels, flattenChannels, countryOf } from '@/lib/channels';
 import {
-  fetchLiveCatalog, fetchLiveEpgNow, fetchLiveTrending, fetchLiveEvents, fetchLiveForYou,
+  fetchLiveCatalog, fetchLiveEpgNow, fetchLiveTrending, fetchLiveEvents, fetchLiveForYou, fetchLiveHotEvents,
   kidAllowsChannel, liveSearchMatch, formatHours,
-  type LiveChannel, type LiveNowNext, type TrendingItem, type LiveEvent,
+  type LiveChannel, type LiveNowNext, type TrendingItem, type LiveEvent, type HotEvent,
 } from '@/lib/api-live';
 import { readLiveFavs, toggleLiveFav, pushLiveHistory, readLiveHistory, liveTasteCats, upsertLiveContinue } from '@/lib/live-favs';
 import { kidMaxAge } from '@/lib/kids-filter';
@@ -71,6 +72,9 @@ export default function LiveTV() {
   // Phase 3 — rangées BFF. Chacune a son état : elles s'affichent indépendamment.
   const [trending, setTrending] = useState<TrendingItem[]>([]);
   const [events, setEvents] = useState<LiveEvent[]>([]);
+  // Bloc 6 (mission 24/12) — événements chauds avec vraies images
+  // (TheSportsDB/ESPN/EPG) : hero + rangée « Chauds ». Profil Enfant : non chargés.
+  const [hotEvents, setHotEvents] = useState<HotEvent[]>([]);
   const [forYou, setForYou] = useState<LiveChannel[]>([]);
   // Phase 3 — favoris (slug -> true), historique poussé au clic.
   const [favs, setFavs] = useState<Record<string, boolean>>({});
@@ -127,6 +131,8 @@ export default function LiveTV() {
       .then((t) => alive && setTrending(t.filter((c) => kidAllowsChannel(c, maxAge))))
       .catch(() => undefined);
     fetchLiveEvents().then((ev) => alive && setEvents(ev)).catch(() => undefined);
+    // Bloc 6 : événements chauds (hors profil Enfant — aucune image d'art).
+    if (maxAge === null) fetchLiveHotEvents().then((ev) => alive && setHotEvents(ev)).catch(() => undefined);
     const favList = readLiveFavs();
     const map: Record<string, boolean> = {};
     favList.forEach((f) => { map[f.slug] = true; });
@@ -294,6 +300,12 @@ export default function LiveTV() {
     navigate(`/live/${encodeURIComponent(String(c.slug || c.newsid || c.name))}`);
   }, [navigate]);
 
+  // Bloc 6 — CTA du hero événement : ouvre la FICHE de la chaîne diffusante
+  // avec lecture immédiate (?play=1, deep link validé Phase 3.1).
+  const watchHotEvent = useCallback((channelSlug: string) => {
+    navigate(`/live/${encodeURIComponent(channelSlug)}?play=1`);
+  }, [navigate]);
+
   // Raccourci secondaire : lecture pop-up immédiate (bouton lecture de carte,
   // bouton « Regarder » du hero, clic sur un événement).
   const openChannel = useCallback((c: LiveChannel) => {
@@ -384,7 +396,12 @@ export default function LiveTV() {
         {/* ==================== ONGLET « À la une » ==================== */}
         {tab === 'une' && (
           <>
-            {trending.length > 0 ? (
+            {/* Bloc 6 — HERO basé sur les événements chauds (image réelle,
+                heure, chaîne diffusante, rotation MANUELLE uniquement).
+                Repli : hero « chaîne chaude » (validé) puis squelette. */}
+            {!kidsMode && hotEvents.length > 0 ? (
+              <LiveEventsHero events={hotEvents} onWatch={watchHotEvent} />
+            ) : trending.length > 0 ? (
               <LiveHero items={trending} kidsMode={kidsMode} onWatch={openChannel} onOpen={openDetail} />
             ) : (
               <div className="live-hero live-hero-skeleton" aria-hidden data-testid="live-hero-skeleton">
@@ -456,7 +473,61 @@ export default function LiveTV() {
               <LiveRowSkeleton title="Pour vous" testId="live-row-foryou-skeleton" />
             )}
 
-            {events.length > 0 ? (
+            {/* Bloc 6 — rangée « Chauds » : événements avec VRAIES images
+                (affiche TheSportsDB, icône XMLTVFr), heure et chaîne. Un
+                événement sans chaîne s'affiche sans CTA de lecture. */}
+            {!kidsMode && hotEvents.length > 0 ? (
+              <LiveRow title="Événements chauds" testId="live-row-hotevents">
+                {hotEvents.slice(0, 14).map((ev, i) => {
+                  const chan = ev.channels[0] || null;
+                  const img = ev.image || ev.fighters[0] || '';
+                  const body = (
+                    <>
+                      <span className="live-hotevent-media">
+                        {img ? (
+                          <img
+                            src={img}
+                            alt=""
+                            width={280}
+                            height={158}
+                            loading="lazy"
+                            decoding="async"
+                            onError={(e) => { (e.currentTarget as HTMLImageElement).style.opacity = '0'; }}
+                          />
+                        ) : null}
+                        <span className="live-hotevent-when">
+                          <CalendarClock className="h-3.5 w-3.5" strokeWidth={1.8} />
+                          {formatHours(ev.start, ev.stop)}
+                        </span>
+                        {ev.start <= Date.now() / 1000 && ev.stop > Date.now() / 1000 && (
+                          <span className="live-badge live-badge-sm"><span className="live-badge-dot" />Direct</span>
+                        )}
+                      </span>
+                      <span className="live-hotevent-body">
+                        <span className="live-hotevent-title">{ev.title}</span>
+                        <span className="live-hotevent-channel">
+                          {chan ? chan.name : 'Chaîne non diffusée'}
+                          {ev.league ? ` · ${ev.league}` : ''}
+                        </span>
+                      </span>
+                    </>
+                  );
+                  return (
+                    <div className="live-row-item" key={`hot-ev-${i}-${ev.start}`}>
+                      {chan ? (
+                        <button type="button" className="live-hotevent" onClick={() => watchHotEvent(String(chan.slug || chan.newsid || chan.name))} data-testid="live-hotevent-card">
+                          {body}
+                        </button>
+                      ) : (
+                        <div className="live-hotevent is-muted" data-testid="live-hotevent-card">
+                          {body}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </LiveRow>
+            ) : events.length > 0 ? (
               <LiveRow title="Événements à venir" testId="live-row-events">
                 {events.slice(0, 14).map((ev, i) => (
                   <div className="live-row-item" key={`ev-${i}-${ev.start}`}>

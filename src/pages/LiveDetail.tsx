@@ -43,6 +43,9 @@ export default function LiveDetail() {
   const [showPlayer, setShowPlayer] = useState(false);
   const [fav, setFav] = useState(() => isLiveFav(decodeURIComponent(slug)));
   const [openProg, setOpenProg] = useState<number | null>(null);
+  // Bloc 3 (mission 24/12) : source choisie dans la section discrète « Sources »
+  // — passée au lecteur (?src=<slug>, repli automatique côté BFF si elle meurt).
+  const [srcChoice, setSrcChoice] = useState<string | undefined>(undefined);
   // Horloge locale (rafraîchie toutes les 30 s) : progression + durée restante
   // sont recalculées SANS refetch — zéro scintillement, zéro appel en boucle.
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
@@ -66,6 +69,7 @@ export default function LiveDetail() {
     setData(null);
     setShowPlayer(false);
     setOpenProg(null);
+    setSrcChoice(undefined);
     setFav(isLiveFav(s));
     window.scrollTo({ top: 0 });
     void load(s);
@@ -161,6 +165,16 @@ export default function LiveDetail() {
     setShowPlayer(true);
     pushLiveHistory(channel);
     // « Continuer à regarder » : même mécanique que le VOD (A.3).
+    if (now) upsertLiveContinue(channel, { ...now, progress_pct: undefined });
+  }, [channel, now]);
+
+  // Bloc 3 — choix d'une source depuis la section « Sources » : ouvre la
+  // lecture sur cette source précise (le BFF garde le repli automatique).
+  const watchSource = useCallback((srcSlug: string) => {
+    if (!channel) return;
+    setSrcChoice(srcSlug);
+    setShowPlayer(true);
+    pushLiveHistory(channel);
     if (now) upsertLiveContinue(channel, { ...now, progress_pct: undefined });
   }, [channel, now]);
 
@@ -431,6 +445,32 @@ export default function LiveDetail() {
 
       {/* ---------- Sections (parité fiche VOD) ---------- */}
       <div className="relative z-10 pb-16 pt-6">
+        {/* Bloc 3 (mission 24/12) — section discrète « Sources » : uniquement
+            quand la chaîne logique a PLUSIEURS flux (dédup BFF). Choisir une
+            source ouvre la lecture sur celle-ci ; le serveur garde son repli. */}
+        {(channel.sources?.length || 0) > 1 && (
+          <section className="section" data-testid="live-detail-sources">
+            <div className="row-head">
+              <h2 className="row-title">Sources</h2>
+              <span className="text-[var(--fs-meta)] text-muted-foreground">{channel.sources!.length} flux disponibles</span>
+            </div>
+            <div className="live-src-list glass">
+              {channel.sources!.map((s) => (
+                <button
+                  key={s.slug}
+                  type="button"
+                  className={`live-src-pill ${srcChoice === s.slug ? 'on' : ''}`}
+                  onClick={() => watchSource(s.slug)}
+                  data-testid={`live-source-pill-${s.slug}`}
+                  title={`Regarder sur ${s.label || s.slug}`}
+                >
+                  {s.label || s.slug}
+                  <small>{s.source === 'northlive' ? 'Northlive' : 'Direct'}</small>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
         {now && (
           <section className="section" data-testid="live-detail-now">
             <div className="row-head"><h2 className="row-title">En ce moment</h2></div>
@@ -511,6 +551,7 @@ export default function LiveDetail() {
         <LivePlayer
           channel={channel}
           epg={epg}
+          initialSrc={srcChoice}
           onClose={() => setShowPlayer(false)}
         />
       )}
