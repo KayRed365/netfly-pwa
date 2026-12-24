@@ -1147,33 +1147,42 @@ function vstreamWarm(masterUrl, origin) {
       const isMaster = /#EXT-X-STREAM-INF/i.test(text);
       const base = new URL(masterUrl);
       const resolveUri = (uri) => (/^https?:\/\//i.test(uri) ? uri : new URL(uri, base).toString());
-      const variantUrls = [];
       if (isMaster) {
+        // Phase 3.3 (Bloc A) — master multi-variantes (La3 réel : 3 variantes,
+        // nœud lent) : chauffer les SEGMENTS des DEUX PREMIÈRES variantes
+        // (hls.js démarre sur l'une d'elles ; n'approvisionner que la variante
+        // 0 laissait le lecteur sur un nœud froid quand il en choisissait une
+        // autre). Playlists MEDIA jamais cachées (live-safe : elles tournent).
         const lines = text.split('\n');
+        const variantUrls = [];
         for (let i = 0; i < lines.length; i++) {
           if (/^#EXT-X-STREAM-INF/i.test(lines[i].trim())) {
             const next = (lines[i + 1] || '').trim();
             if (next && !next.startsWith('#')) variantUrls.push(resolveUri(next));
           }
         }
-        if (!variantUrls.length) return;
-        const vr = await warmUpstreamFetch(variantUrls[0]);
-        if (!vr || !vr.ok) return;
-        const vtext = await vr.text();
-        if (!vtext.includes('#EXTM3U')) return;
-        // Playlist MEDIA : non cachée (live-safe), mais ses segments si.
-        const segLines = vtext.split('\n').map((l) => l.trim())
-          .filter((l) => l && !l.startsWith('#')).slice(0, 4);
-        for (const seg of segLines) {
-          const su = resolveUri(seg);
+        let warmed = 0;
+        for (const vu of variantUrls.slice(0, 2)) {
           try {
-            const sr = await warmUpstreamFetch(su);
-            if (!sr || !sr.ok) continue;
-            const buf = Buffer.from(await sr.arrayBuffer());
-            vstreamCachePut(su, buf, vstreamTypeOf(su, sr.headers.get('content-type')));
-          } catch { /* segment indisponible : le player le re-demandera */ }
+            const vr = await warmUpstreamFetch(vu);
+            if (!vr || !vr.ok) continue;
+            const vtext = await vr.text();
+            if (!vtext.includes('#EXTM3U')) continue;
+            const segLines = vtext.split('\n').map((l) => l.trim())
+              .filter((l) => l && !l.startsWith('#')).slice(0, 4);
+            await Promise.all(segLines.map(async (seg) => {
+              const su = resolveUri(seg);
+              try {
+                const sr = await warmUpstreamFetch(su);
+                if (!sr || !sr.ok) return;
+                const buf = Buffer.from(await sr.arrayBuffer());
+                vstreamCachePut(su, buf, vstreamTypeOf(su, sr.headers.get('content-type')));
+                warmed++;
+              } catch { /* segment indisponible : le player le re-demandera */ }
+            }));
+          } catch { /* variante lente : on chauffe la suivante */ }
         }
-        console.log(`[vstream] warmed master + ${segLines.length} segment(s) : ${masterUrl.slice(0, 90)}`);
+        console.log(`[vstream] warmed master + ${warmed} segment(s) : ${masterUrl.slice(0, 90)}`);
       } else {
         const segLines = text.split('\n').map((l) => l.trim())
           .filter((l) => l && !l.startsWith('#')).slice(0, 4);
