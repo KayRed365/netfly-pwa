@@ -29,8 +29,10 @@ export default function ContinueWatchingCard({ item, onPlay, onRemove, loading }
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const left = remaining(item);
+  // Phase 3.1 : une chaîne live affiche le programme en cours (episodeInfo)
+  // et le temps restant du programme — jamais « Film » ni « Série ».
   const meta = [item.episodeInfo, left].filter(Boolean).join(' · ') ||
-    (item.type === 'series' ? 'Série' : 'Film');
+    (item.type === 'live' ? 'Chaîne TV' : item.type === 'series' ? 'Série' : 'Film');
   const detailHref = item.url.startsWith('/') ? item.url : null;
 
   return (
