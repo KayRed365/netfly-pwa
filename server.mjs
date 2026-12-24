@@ -1158,11 +1158,19 @@ function vstreamWarm(masterUrl, origin) {
         for (let i = 0; i < lines.length; i++) {
           if (/^#EXT-X-STREAM-INF/i.test(lines[i].trim())) {
             const next = (lines[i + 1] || '').trim();
-            if (next && !next.startsWith('#')) variantUrls.push(resolveUri(next));
+            if (next && !next.startsWith('#')) {
+              const bw = Number(/BANDWIDTH=(\d+)/.exec(lines[i])?.[1] || 0);
+              variantUrls.push({ url: resolveUri(next), bw });
+            }
           }
         }
+        // hls.js démarre (ABR, estimation 1,2 Mb/s) sur une variante HAUTE :
+        // chauffer les DEUX PLUS HAUTES bandes passantes, pas les premières
+        // de la liste (La3 réel : la 984 kb/s listée en DERNIER était celle
+        // choisie — les fragments restaient froids).
+        variantUrls.sort((a, b) => b.bw - a.bw);
         let warmed = 0;
-        for (const vu of variantUrls.slice(0, 2)) {
+        for (const { url: vu } of variantUrls.slice(0, 2)) {
           try {
             const vr = await warmUpstreamFetch(vu);
             if (!vr || !vr.ok) continue;
