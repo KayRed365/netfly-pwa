@@ -1120,12 +1120,22 @@ function safeRefHost(raw) {
   return /^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/.test(v) && !/\.(local|internal|localhost)$/i.test(v) ? v : null;
 }
 
-/** Préchauffage : master -> 1re variante -> 2 premiers segments en cache. */
+/** Fetch amont du préchauffage : côté NORTHLIVE, l'empreinte TLS navigateur
+ *  est obligatoire (fetch Node nu = 403 — le warm VOD échouait donc en
+ *  silence). `nlFetch` route via le sidecar chrome124. */
+const nlHostRe = /(^|\.)northlive\.lol$/i;
+function warmUpstreamFetch(url, timeoutMs = 20_000) {
+  let host = '';
+  try { host = new URL(url).hostname; } catch { return null; }
+  if (nlHostRe.test(host)) return nlMediaFetch(url, { referer: 'northlive.lol', timeoutMs });
+  return fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect: 'follow' });
+}
+/** Préchauffage : master -> 1re variante -> 4 premiers segments en cache. */
 function vstreamWarm(masterUrl, origin) {
   void (async () => {
     try {
-      const r = await fetch(masterUrl, { signal: AbortSignal.timeout(15_000), redirect: 'follow' });
-      if (!r.ok) return;
+      const r = await warmUpstreamFetch(masterUrl);
+      if (!r || !r.ok) return;
       const text = await r.text();
       if (!text.includes('#EXTM3U')) return;
       // On met en cache la playlist MAITRE DÉJÀ RÉÉCRITE (URI -> /vstream?url=…)
@@ -1147,18 +1157,18 @@ function vstreamWarm(masterUrl, origin) {
           }
         }
         if (!variantUrls.length) return;
-        const vr = await fetch(variantUrls[0], { signal: AbortSignal.timeout(15_000), redirect: 'follow' });
-        if (!vr.ok) return;
+        const vr = await warmUpstreamFetch(variantUrls[0]);
+        if (!vr || !vr.ok) return;
         const vtext = await vr.text();
         if (!vtext.includes('#EXTM3U')) return;
         // Playlist MEDIA : non cachée (live-safe), mais ses segments si.
         const segLines = vtext.split('\n').map((l) => l.trim())
-          .filter((l) => l && !l.startsWith('#')).slice(0, 2);
+          .filter((l) => l && !l.startsWith('#')).slice(0, 4);
         for (const seg of segLines) {
           const su = resolveUri(seg);
           try {
-            const sr = await fetch(su, { signal: AbortSignal.timeout(20_000), redirect: 'follow' });
-            if (!sr.ok) continue;
+            const sr = await warmUpstreamFetch(su);
+            if (!sr || !sr.ok) continue;
             const buf = Buffer.from(await sr.arrayBuffer());
             vstreamCachePut(su, buf, vstreamTypeOf(su, sr.headers.get('content-type')));
           } catch { /* segment indisponible : le player le re-demandera */ }
@@ -1166,12 +1176,12 @@ function vstreamWarm(masterUrl, origin) {
         console.log(`[vstream] warmed master + ${segLines.length} segment(s) : ${masterUrl.slice(0, 90)}`);
       } else {
         const segLines = text.split('\n').map((l) => l.trim())
-          .filter((l) => l && !l.startsWith('#')).slice(0, 2);
+          .filter((l) => l && !l.startsWith('#')).slice(0, 4);
         for (const seg of segLines) {
           const su = resolveUri(seg);
           try {
-            const sr = await fetch(su, { signal: AbortSignal.timeout(20_000), redirect: 'follow' });
-            if (!sr.ok) continue;
+            const sr = await warmUpstreamFetch(su);
+            if (!sr || !sr.ok) continue;
             const buf = Buffer.from(await sr.arrayBuffer());
             vstreamCachePut(su, buf, vstreamTypeOf(su, sr.headers.get('content-type')));
           } catch { /* ignore */ }
