@@ -169,3 +169,62 @@ describe('upsertLiveContinue (Phase 3.1 A.3)', () => {
     expect(getContinueWatching()).toHaveLength(0);
   });
 });
+
+/* ---------- Phase 3.1 — Bloc D (rappels de programmes) ---------- */
+
+describe('rappels Live (Phase 3.1 D)', () => {
+  beforeEach(() => {
+    (globalThis as unknown as Storage).localStorage.clear();
+    (globalThis as unknown as Storage).sessionStorage.clear();
+  });
+
+  const R = (epgId: string, start: number, title = 'Les 12 coups de Noël') => ({
+    epgId, channelName: 'TF1', slug: '1_1__tf1', title, start,
+  });
+
+  it('toggle pose puis retire (clé epgId+start)', async () => {
+    const { toggleLiveReminder, isReminderSet } = await import('../live-reminders');
+    expect(toggleLiveReminder(R('TF1.fr', 1798100000))).toBe(true);
+    expect(isReminderSet('TF1.fr', 1798100000)).toBe(true);
+    expect(toggleLiveReminder(R('TF1.fr', 1798100000))).toBe(false);
+    expect(isReminderSet('TF1.fr', 1798100000)).toBe(false);
+  });
+
+  it('deux programmes de la même chaîne = deux rappels indépendants', async () => {
+    const { toggleLiveReminder, readLiveReminders } = await import('../live-reminders');
+    toggleLiveReminder(R('TF1.fr', 1798100000, 'A'));
+    toggleLiveReminder(R('TF1.fr', 1798104000, 'B'));
+    expect(readLiveReminders()).toHaveLength(2);
+  });
+
+  it('dueLiveReminders : fenêtre 5 min avant → 2 min après', async () => {
+    const { dueLiveReminders } = await import('../live-reminders');
+    const now = 1_800_000_000;
+    const list = [
+      R('A', now + 30),      // dans 30 s : dû
+      R('B', now + 4 * 60),  // dans 4 min : dû
+      R('C', now + 30 * 60), // dans 30 min : pas dû
+      R('D', now - 5 * 60),  // commencé depuis 5 min : déjà raté (>2 min)
+      R('E', now - 60),      // commencé depuis 1 min : dû (rattrapage)
+    ];
+    const due = dueLiveReminders(list as never, now);
+    expect(due.map((r) => (r as { epgId: string }).epgId).sort()).toEqual(['A', 'B', 'E']);
+  });
+
+  it('pruneLiveReminders garde les futurs et purge les très anciens', async () => {
+    const { pruneLiveReminders } = await import('../live-reminders');
+    const now = 1_800_000_000;
+    const list = [R('F', now + 3600), R('PAST', now - 3 * 3600)];
+    const pruned = pruneLiveReminders(list as never, now);
+    expect(pruned).toHaveLength(1);
+    expect((pruned[0] as { epgId: string }).epgId).toBe('F');
+  });
+
+  it('reminderInLabel : minutes / heures / maintenant', async () => {
+    const { reminderInLabel } = await import('../live-reminders');
+    const now = 1_800_000_000;
+    expect(reminderInLabel(now + 12 * 60, now)).toBe('commence dans 12 min');
+    expect(reminderInLabel(now + 65 * 60, now)).toBe('commence dans 1 h 05');
+    expect(reminderInLabel(now - 30, now)).toBe('commence maintenant');
+  });
+});

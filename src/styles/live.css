@@ -381,6 +381,20 @@
 }
 .live-slot-chev.open { transform: rotate(180deg); }
 
+/* Cloche « Me rappeler » (Bloc D) : coin haut droit de chaque créneau. */
+.live-slot-bell-wrap { position: absolute; right: 34px; top: 10px; }
+.live-slot-bell {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; border-radius: 999px;
+  color: rgba(255,255,255,.5); background: rgba(255,255,255,.05);
+  border: 1px solid rgba(255,255,255,.1);
+  cursor: pointer; transition: color .2s, background .2s, border-color .2s, transform .2s;
+}
+.live-slot-bell:hover { color: #f0d28f; border-color: rgba(210,174,109,.45); transform: scale(1.06); }
+.live-slot-bell.on {
+  color: #f0d28f; background: rgba(210,174,109,.16); border-color: rgba(210,174,109,.5);
+}
+
 /* « Chaînes similaires » : grille respirante (comme les Similaires VOD). */
 .live-similar-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
 
