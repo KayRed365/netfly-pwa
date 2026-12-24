@@ -1,12 +1,18 @@
 [phases.setup]
-nixPkgs = ["nodejs_20"]
+# Bloc 4.1 (mission 24/12) : python3 est ajouté à l'image pour le sidecar TLS
+# Northlive (curl_cffi impersonate chrome124 — les nœuds média refusent les
+# empreintes TLS non navigateur, cf. server.mjs section sidecar).
+nixPkgs = ["nodejs_20", "python3"]
 
 [phases.install]
 # package-lock.json n'inclut pas react-window / @types/react-window : `npm ci` echoue.
 # On resynchronise le lockfile (sans toucher node_modules), puis installation stricte.
+# curl_cffi est installé pour le sidecar ; un échec pip n'annule PAS le déploiement
+# (le BFF replie proprement sur un fetch direct dans ce cas).
 cmds = [
   "npm install --package-lock-only --no-audit --no-fund",
-  "npm ci --no-audit --no-fund"
+  "npm ci --no-audit --no-fund",
+  "python3 -m pip install --no-cache-dir curl_cffi || pip3 install --no-cache-dir curl_cffi || python3 -m ensurepip --upgrade || echo 'sidecar curl_cffi absent — repli fetch direct'"
 ]
 
 [phases.build]

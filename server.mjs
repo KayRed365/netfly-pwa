@@ -7,7 +7,11 @@ import path from 'node:path';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import zlib from 'node:zlib';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+// Bloc 3 + 4.4 (mission 24/12) — canonisation/dédup + classement pays/catégorie
+// : module partagé avec les tests vitest (lib/live-canon.mjs).
+import { nlCanonName, nlCanonKey, nlQualityOf, nlServerLetter, nlCountryOf, nlCategoryOf } from './lib/live-canon.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'dist');
 const PORT = Number(process.env.PORT) || 3000;
@@ -1350,24 +1354,36 @@ async function handleVStream(req, res) {
   // 0.2 (mission 19/12, logs 502 à 13,4 s et 40,9 s) : un hoquet réseau amont
   // transitoire tuait le flux sans second essai — chaque échec est LOGUÉ
   // (hôte + statut + essai) et une seule reprise est tentée avant le 502.
+  // Bloc 5.2 (mission 24/12) : les hôtes Northlive (northlive.lol et
+  // node*.northlive.lol) exigent Referer https://northlive.lol/ ET une
+  // empreinte TLS navigateur (fetch Node → 403 réel) — on passe par le
+  // sidecar chrome124 via nlMediaFetch.
+  const isNorthlive = /(^|\.)northlive\.lol$/i.test(u.hostname) || /node\d*\.northlive\.lol/i.test(u.hostname);
+  const upstreamHeaders = {
+    'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36',
+    ...(req.headers.range && !warm ? { Range: req.headers.range } : {}),
+    // Phase 3 (Live) : certaines chaînes (Northlive) exigent le Referer
+    // de LEUR site (pas celui du CDN) — transmis via &ref=<domaine>,
+    // validé strictement pour ne jamais repartir vers un host interne.
+    ...(safeRefHost(q.get('ref'))
+      ? { Referer: `https://${safeRefHost(q.get('ref'))}/`, Origin: `https://${safeRefHost(q.get('ref'))}` }
+      : { Referer: `${u.protocol}//${u.host}/` }),
+  };
   let upstream = null;
   let lastErr = null;
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      upstream = await fetch(key, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36',
-          ...(req.headers.range && !warm ? { Range: req.headers.range } : {}),
-          // Phase 3 (Live) : certaines chaînes (Northlive) exigent le Referer
-          // de LEUR site (pas celui du CDN) — transmis via &ref=<domaine>,
-          // validé strictement pour ne jamais repartir vers un host interne.
-          ...(safeRefHost(q.get('ref'))
-            ? { Referer: `https://${safeRefHost(q.get('ref'))}/`, Origin: `https://${safeRefHost(q.get('ref'))}` }
-            : { Referer: `${u.protocol}//${u.host}/` }),
-        },
-        redirect: 'follow',
-        signal: AbortSignal.timeout(30_000),
-      });
+      if (isNorthlive) {
+        // Referer FORCÉ à northlive.lol pour tous les flux Northlive (mission
+        // Bloc 4/5), quel que soit le ref du client — le CDN ne connaît que lui.
+        upstream = await nlMediaFetch(key, {
+          referer: 'northlive.lol',
+          headers: { ...(req.headers.range && !warm ? { Range: req.headers.range } : {}), Accept: '*/*' },
+          timeoutMs: 30_000,
+        });
+      } else {
+        upstream = await fetch(key, { headers: upstreamHeaders, redirect: 'follow', signal: AbortSignal.timeout(30_000) });
+      }
       if (upstream.ok && upstream.body) break;
       console.warn(`[vstream] upstream ${upstream.status} host=${u.host} essai=${attempt}/2 url=${u.pathname.slice(0, 80)}`);
       if (upstream.status < 500 || attempt === 2) break; // 4xx : pas de reprise
@@ -1436,9 +1452,65 @@ async function handleVStream(req, res) {
 const REPO_DIR = path.dirname(fileURLToPath(import.meta.url));
 const LIVE_EPG_FILE = path.join(REPO_DIR, 'data', 'live', 'epg.json.gz');
 const LIVE_EPG_URL = (process.env.LIVE_EPG_URL || '').trim();
-const NORTHLIVE_API_KEY = (process.env.NORTHLIVE_API_KEY || '').trim();
+// Bloc 4.1 (mission 24/12) : la clé Northlive est FOURNIE et fonctionne
+// (sonde réelle scripts/northlive_probe3.py — catalogue 889 chaînes, pipeline
+// player complet OK). Elle reste STRICTEMENT serveur : la variable
+// NORTHLIVE_API_KEY prime lorsqu'elle existe (Railway), sinon la valeur de la
+// mission est utilisée par défaut. Rien ne sort jamais dans le bundle client :
+// le navigateur ne parle qu'à /api/v2/live/* sur notre propre domaine.
+const NORTHLIVE_API_KEY_DEFAULT = 'ff_f7b1ce170e64c2dc966c74a46a07c7b676dfc970a35b525be9cdcb5fc52a54e3';
+const NORTHLIVE_API_KEY = (process.env.NORTHLIVE_API_KEY || NORTHLIVE_API_KEY_DEFAULT).trim();
 const NORTHLIVE_API = 'https://northlive.lol/api/v1/index.php';
 const NORTHLIVE_ORIGIN = 'https://northlive.lol';
+const NORTHLIVE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+
+// --- Bloc 4.1 (mission 24/12) — sidecar TLS « chrome124 » -----------------
+// Constat réel du jour (sondes scripts/northlive_probe*.mjs/.py) : les nœuds
+// MÉDIA Northlive (node*.northlive.lol/api/tv_proxy.php) refusent toute
+// empreinte TLS non navigateur — Node fetch/undici → 403, urllib Python → 403,
+// agent Node à ciphers « chrome-like » → socket reset — alors que curl_cffi
+// impersonate="chrome124" obtient 200 + #EXTM3U (m3u8 ET segments). Le BFF
+// délègue donc les requêtes MÉDIA Northlive à ce sidecar local :
+// 127.0.0.1 uniquement, GET uniquement, aucun secret (le sidecar ne fait que
+// rejouer des URL média déjà construites ici). Indispensable : le proxy
+// /vstream du BFF fetch aussi ces nœuds pour le lecteur (Bloc 5.2).
+const NL_SIDECAR_PORT = Number(process.env.NL_SIDECAR_PORT || 9467);
+const NL_SIDECAR_URL = `http://127.0.0.1:${NL_SIDECAR_PORT}`;
+let nlSidecarUp = false;
+function nlSpawnSidecar() {
+  const py = process.env.PYTHON_BIN || 'python3';
+  try {
+    const child = spawn(py, [path.join(REPO_DIR, 'scripts', 'northlive-sidecar.py')], {
+      stdio: ['ignore', 'inherit', 'inherit'],
+      env: { ...process.env, NL_SIDECAR_PORT: String(NL_SIDECAR_PORT) },
+    });
+    child.on('error', (e) => console.warn(`[live] sidecar Northlive indisponible (${String(e && e.message).slice(0, 90)}) — repli fetch direct (média dégradé)`));
+    child.on('exit', (c) => { nlSidecarUp = false; if (c && c !== 0) console.warn(`[live] sidecar Northlive quitté (code ${c}) — tenté au prochain démarrage seulement`); });
+    console.log(`[live] sidecar Northlive lancé (python3, port ${NL_SIDECAR_PORT})`);
+  } catch (e) {
+    console.warn(`[live] sidecar Northlive non lancé : ${String(e && e.message).slice(0, 90)}`);
+  }
+}
+async function nlSidecarCheck() {
+  try {
+    const r = await fetch(`${NL_SIDECAR_URL}/health`, { signal: AbortSignal.timeout(1500) });
+    nlSidecarUp = r.ok;
+  } catch { nlSidecarUp = false; }
+  return nlSidecarUp;
+}
+// Vérification légère toutes les 30 s (coût ~0) + immédiatement au boot.
+nlSidecarCheck();
+setInterval(() => void nlSidecarCheck(), 30_000);
+/** Fetch d'une URL MÉDIA Northlive avec empreinte navigateur (sidecar).
+ *  Les en-têtes (Range notamment) sont transmis tels quels au sidecar. */
+async function nlMediaFetch(url, { referer = 'northlive.lol', headers = {}, timeoutMs = 25_000 } = {}) {
+  if (nlSidecarUp) {
+    const b64 = Buffer.from(url).toString('base64url');
+    return fetch(`${NL_SIDECAR_URL}/get?url=${encodeURIComponent(b64)}&ref=${encodeURIComponent(referer)}`, { headers, signal: AbortSignal.timeout(timeoutMs) });
+  }
+  // Repli : fetch direct (l'API JSON passe ; les nœuds média peuvent 403).
+  return fetch(url, { headers: { 'User-Agent': NORTHLIVE_UA, Referer: referer ? `https://${referer}/` : undefined, Origin: referer ? `https://${referer}` : undefined, ...headers }, signal: AbortSignal.timeout(timeoutMs) });
+}
 
 // Normalisation d'appariement EPG ↔ catalogue (identique côté build script) :
 // minuscule sans accent, préfixe numérique (« 1. TF1 ») retiré, tout non
@@ -1544,96 +1616,227 @@ async function loadLiveCatalog() {
         console.warn(`[live] catalogue amont injoignable : ${String(e && e.message).slice(0, 90)}`);
       }
     }
-    // 2) Northlive (si la clé serveur existe) — pipelines résolus au clic,
-    //    jamais d'URL m3u8 ni d'api_key exposées ici.
+    // 2) Northlive — catalogue COMPLET (mission 4.2 : toutes les pages).
+    //    Sonde réelle du jour : 889 chaînes / 18 pages (per_page 50) · l'API
+    //    JSON répond au fetch Node standard (seuls les nœuds MÉDIA exigent le
+    //    sidecar TLS). Pipelines résolus au clic, jamais d'URL m3u8 ni
+    //    d'api_key exposées au client.
     let northliveCount = 0;
     if (NORTHLIVE_API_KEY) {
       try {
-        for (let page = 1; page <= 20 && northliveCount < 1000; page++) {
+        const nlHeaders = {
+          Accept: 'application/json',
+          Referer: `${NORTHLIVE_ORIGIN}/`,
+          Origin: NORTHLIVE_ORIGIN,
+          'User-Agent': NORTHLIVE_UA,
+          'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.8',
+        };
+        for (let page = 1; page <= 30 && northliveCount < 2000; page++) {
           const r = await fetch(`${NORTHLIVE_API}?route=tv&api_key=${encodeURIComponent(NORTHLIVE_API_KEY)}&page=${page}&per_page=50`, {
-            headers: { Accept: 'application/json', Referer: `${NORTHLIVE_ORIGIN}/` }, signal: AbortSignal.timeout(15_000),
+            headers: nlHeaders, signal: AbortSignal.timeout(15_000),
           });
-          if (!r.ok) break;
+          if (!r.ok) { console.warn(`[live] northlive page ${page} HTTP ${r.status} — arrêt pagination`); break; }
           const j = await r.json();
-          const items = Array.isArray(j?.items) ? j.items : (Array.isArray(j?.data) ? j.data : (Array.isArray(j?.channels) ? j.channels : []));
+          const items = Array.isArray(j?.data) ? j.data : (Array.isArray(j?.items) ? j.items : (Array.isArray(j?.channels) ? j.channels : []));
           for (const it of items) {
             const slug = String(it?.slug || '').trim();
             const name = String(it?.name || '').trim();
             if (!slug || !name) continue;
+            const [cat, catId] = nlCategoryOf(name, it?.category);
             channels.push({
               name, newsid: `nl-${slug}`, slug: `nl-${slug}`, logo: String(it?.logo || ''),
-              category: String(it?.category || 'Direct'), category_id: String(it?.category || 'live').toLowerCase(),
-              country: it?.country || null, country_code: (it?.country_code || it?.country || '').toString().slice(0, 2).toUpperCase() || null,
-              player_url: String(it?.player_url || ''), url: '', live: true, source: 'northlive', epgId: null,
+              category: cat, category_id: catId,
+              country: nlCountryOf(name, slug, it?.country) || null,
+              country_code: nlCountryOf(name, slug, it?.country),
+              player_url: String(it?.player_url || ''), url: '', live: true,
+              source: 'northlive', epgId: null,
             });
             northliveCount++;
           }
-          if (!items.length || (j?.meta?.total_pages && page >= j.meta.total_pages)) break;
+          const totalPages = Number(j?.pagination?.total_pages || j?.meta?.total_pages || 0);
+          if (!items.length || (totalPages && page >= totalPages)) break;
         }
-        console.log(`[live] northlive : ${northliveCount} chaînes ajoutées`);
+        console.log(`[live] northlive : ${northliveCount} chaînes récupérées (catalogue complet)`);
       } catch (e) {
         console.warn(`[live] northlive injoignable : ${String(e && e.message).slice(0, 90)}`);
       }
     }
-    // 3) Appariement EPG par nom normalisé.
+    // 3) Appariement EPG par nom normalisé (nom brut puis nom canonisé).
     await loadLiveEpg();
     let matched = 0;
     for (const c of channels) {
-      c.epgId = liveEpgIdFor(c.name);
+      c.epgId = liveEpgIdFor(c.name) || liveEpgIdFor(nlCanonName(c.name));
       if (c.epgId) matched++;
     }
+    // 4) Bloc 3 — DÉDUPLICATION : une seule entité logique par chaîne, les
+    //    flux doublons deviennent `sources[]` (comme les sources d'un film
+    //    VOD). Une seule carte par chaîne dans les rangées / hero / grille.
+    const groups = new Map();
+    for (const c of channels) {
+      const k = nlCanonKey(c);
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(c);
+    }
+    const preDedup = channels.length;
+    const merged = [];
+    for (const members of groups.values()) {
+      // Chaîne canonique : ParaTV avec logo > ParaTV > Northlive avec logo >
+      // Northlive ; sinon la première. Le nom d'affichage est nettoyé des
+      // suffixes techniques (« TF1 FHD » → « TF1 ») quand on a un meilleur nom.
+      const rank = (c) => (c.source === 'paratv' ? (c.logo ? 0 : 1) : (c.logo ? 2 : 3));
+      members.sort((a, b) => rank(a) - rank(b));
+      const head = members[0];
+      if (head.source !== 'paratv') {
+        const clean = String(head.name || '').replace(/\s*[-–]?\s*(fhd|fullhd|uhd|4k|hd|sd)\b\s*/i, ' ').replace(/\s{2,}/g, ' ').replace(/\s*[-–]\s*[a-z]\s*$/i, '').trim();
+        if (clean && clean.length >= 2 && members.some((m) => m !== head)) head.name = clean;
+      }
+      head.sources = members.map((m, i) => {
+        const q = nlQualityOf(m.slug) || nlQualityOf(m.name) || '';
+        const letter = nlServerLetter(m.slug);
+        const srv = letter ? `Serveur ${letter}` : (m.source === 'paratv' ? `Source ${i + 1}` : `Serveur ${i + 1}`);
+        return {
+          slug: m.slug, source: m.source || 'paratv',
+          // player_url de CE flux (le head peut être northlive avec des
+          // membres paratv — sans ça, la sonde viserait la mauvaise URL).
+          player_url: m.player_url || '',
+          label: [srv, q].filter(Boolean).join(' · ') || m.name,
+          quality: q || undefined,
+        };
+      });
+      merged.push(head);
+    }
+    channels.length = 0;
+    channels.push(...merged);
+    const dupMerged = preDedup - channels.length;
     const v = {
       at: Date.now(), channels,
       bySlug: new Map(channels.map((c) => [c.slug, c])),
       byNewsid: new Map(channels.map((c) => [String(c.newsid || ''), c])),
-      northliveCount, matchedEpg: matched,
+      northliveCount, matchedEpg: matched, dedupMerged: dupMerged,
     };
     liveCatCache.v = v;
     liveCatCache.t = Date.now();
-    console.log(`[live] catalogue fusionné : ${channels.length} chaînes (amont ${channels.length - northliveCount} · northlive ${northliveCount} · EPG apparié ${matched})`);
+    console.log(`[live] catalogue fusionné : ${channels.length} chaînes logiques (amont+nl brutes ${preDedup} · dédup ${dupMerged} · northlive ${northliveCount} · EPG apparié ${matched})`);
     return v;
   })();
   try { return await liveCatCache.inflight; }
   finally { liveCatCache.inflight = null; }
 }
 
-// --- Résolution de flux Northlive (pipeline officiel, côté serveur) ------
-// player_url → PLAY_TOKEN → stream_auth → play_url → m3u8 (?pt=…)
-// Cache 90 s (les jetons vivent ~300 s) ; échec → {error, reason} propre.
-const NORTHLIVE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130 Safari/537.36';
+// --- Résolution de flux Northlive v2 (mission 4.3 + Bloc 5) ---------------
+// Pipeline officiel : player_url → PLAY_TOKEN (+ PRIMARY_SLUG, VARIANTS) →
+// stream_auth → play_url → m3u8 avec pt=, VALIDÉ côté serveur (GET #EXTM3U
+// via le sidecar TLS chrome124 — sans lui les nœuds média répondent 403,
+// cause réelle des « Aucune source ne répond »). Si le serveur primaire ne
+// répond pas, on essaie les VARIANTS dans l'ordre (Bloc 5.6) avant d'échouer.
+// Cache 90 s (jetons ~300 s) ; échec → {ok:false, reason} propre.
 const liveStreamCache = new Map();
-async function northliveResolveStream(slug, playerUrlHint) {
-  const cached = liveStreamCache.get(slug);
+function nlExtractVariants(html) {
+  try {
+    const m = /const\s+VARIANTS\s*=\s*(\[[\s\S]*?\])\s*;/.exec(html);
+    if (!m) return [];
+    const arr = JSON.parse(m[1]);
+    return Array.isArray(arr)
+      ? arr.filter((v) => v && v.slug).map((v) => ({ slug: String(v.slug), label: String(v.label || ''), active: Boolean(v.active) }))
+      : [];
+  } catch { return []; }
+}
+/** Joue UN variant : stream_auth → play_url → validation m3u8 via sidecar. */
+async function nlPlayVariant(token, variantSlug, { validate = true } = {}) {
+  const post = (route, body) => fetch(`${NORTHLIVE_API}?route=${route}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', Referer: `${NORTHLIVE_ORIGIN}/`, Origin: NORTHLIVE_ORIGIN, 'User-Agent': NORTHLIVE_UA, 'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.8' },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(20_000),
+  }).then((r) => r.json());
+  const auth = await post('stream_auth', { play_token: token }).catch(() => null);
+  if (!auth?.stream_auth) return { ok: false, reason: 'stream_auth refusé' };
+  const play = await post('play_url', { slug: variantSlug, play_token: token }).catch(() => null);
+  if (!play?.success || !play?.url) return { ok: false, reason: play?.error || 'play_url refusé' };
+  let url = String(play.url);
+  if (!/[?&]pt=/.test(url)) url += (url.includes('?') ? '&' : '?') + `pt=${encodeURIComponent(token)}`;
+  if (!validate) return { ok: true, url, reason: '' };
+  // Sonde réelle du m3u8 avec empreinte navigateur (sidecar) : c'est LA
+  // validation qui manquait — un 403 CDN n'atteint plus jamais le lecteur.
+  try {
+    const r = await nlMediaFetch(url, { referer: 'northlive.lol', timeoutMs: 12_000, headers: { Accept: '*/*' } });
+    if (!r.ok) return { ok: false, url, reason: `m3u8 HTTP ${r.status}` };
+    const head = Buffer.from(await r.arrayBuffer()).subarray(0, 512).toString('utf8');
+    if (!/#EXTM3U/.test(head)) return { ok: false, url, reason: 'réponse non-m3u8' };
+    return { ok: true, url, reason: '' };
+  } catch (e) {
+    return { ok: false, url, reason: String(e && e.message).slice(0, 90) };
+  }
+}
+async function northliveResolveStream(slug, playerUrlHint, { preferVariant = '', allowFallback = true } = {}) {
+  const cacheKey = preferVariant ? `${slug}::${preferVariant}` : slug;
+  const cached = liveStreamCache.get(cacheKey);
   if (cached && Date.now() - cached.t < 90_000) return cached.v;
   const fail = (reason) => ({ ok: false, error: 'stream_indisponible', reason });
   try {
-    const playerUrl = playerUrlHint || `${NORTHLIVE_ORIGIN}/player/${slug}`;
+    const playerUrl = playerUrlHint || `${NORTHLIVE_API}?route=tv/${encodeURIComponent(slug)}/player&api_key=${encodeURIComponent(NORTHLIVE_API_KEY)}`;
     const page = await fetch(playerUrl, {
-      headers: { 'User-Agent': NORTHLIVE_UA, Referer: `${NORTHLIVE_ORIGIN}/` }, redirect: 'follow', signal: AbortSignal.timeout(20_000),
+      headers: { 'User-Agent': NORTHLIVE_UA, Referer: 'https://mewdew.tv/', Origin: NORTHLIVE_ORIGIN, 'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.8' }, redirect: 'follow', signal: AbortSignal.timeout(20_000),
     });
     if (!page.ok) return fail(`player HTTP ${page.status}`);
     const html = await page.text();
-    const token = /PLAY_TOKEN\s*=\s*"([^"]+)"/.exec(html)?.[1] || '';
-    const primary = /PRIMARY_SLUG\s*=\s*"([^"]+)"/.exec(html)?.[1] || slug;
+    const token = /PLAY_TOKEN\s*=\s*["']([^"']+)["']/.exec(html)?.[1] || '';
+    const primary = /PRIMARY_SLUG\s*=\s*["']([^"']+)["']/.exec(html)?.[1] || slug;
     if (!token) return fail('PLAY_TOKEN introuvable');
-    const post = (route, body) => fetch(`${NORTHLIVE_API}?route=${route}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json', Referer: `${NORTHLIVE_ORIGIN}/`, Origin: NORTHLIVE_ORIGIN, 'User-Agent': NORTHLIVE_UA },
-      body: JSON.stringify(body), signal: AbortSignal.timeout(20_000),
-    }).then((r) => r.json());
-    await post('stream_auth', { play_token: token });
-    const play = await post('play_url', { slug: primary, play_token: token });
-    if (!play?.success || !play?.url) return fail(play?.error || 'play_url refusé');
-    let url = String(play.url);
-    if (!/[?&]pt=/.test(url)) url += (url.includes('?') ? '&' : '?') + `pt=${encodeURIComponent(token)}`;
-    // PWA/natif lisent le direct via notre proxy même-origine, avec le
-    // Referer Northlive exigé par le CDN (handleVStream : paramètre ref=).
-    const proxied = `/vstream?url=${encodeURIComponent(url)}&ref=northlive.lol`;
-    const v = { ok: true, url: proxied, upstream_url: null, referer_required: true, expires_at: new Date(Date.now() + 90_000).toISOString() };
-    liveStreamCache.set(slug, { t: Date.now(), v });
-    return v;
+    const variants = nlExtractVariants(html);
+    // Ordre d'essai : variant demandé → primaire → variants actifs → variants restants.
+    const order = [];
+    if (preferVariant) order.push(preferVariant);
+    order.push(primary);
+    for (const v of variants) if (!order.includes(v.slug) && v.active) order.push(v.slug);
+    if (allowFallback) for (const v of variants) if (!order.includes(v.slug)) order.push(v.slug);
+    const tried = [];
+    for (const vs of order.slice(0, 5)) {
+      const r = await nlPlayVariant(token, vs, { validate: true });
+      tried.push({ slug: vs, label: variants.find((x) => x.slug === vs)?.label || '', ok: r.ok, reason: r.reason || undefined });
+      if (r.ok) {
+        // PWA/natif lisent le direct via notre proxy même-origine, avec le
+        // Referer Northlive exigé par le CDN (handleVStream : paramètre ref=).
+        const proxied = `/vstream?url=${encodeURIComponent(r.url)}&ref=northlive.lol`;
+        const v = { ok: true, url: proxied, upstream_url: null, referer_required: true, expires_at: new Date(Date.now() + 90_000).toISOString(), active_variant: vs, sources: tried };
+        liveStreamCache.set(cacheKey, { t: Date.now(), v });
+        return v;
+      }
+      console.warn(`[live] northlive variant ${vs} injoignable (${r.reason}) — ${allowFallback ? 'variant suivant' : 'stop'}`);
+      if (!allowFallback) break;
+    }
+    return { ...fail(tried.length ? `aucun variant ne répond (${tried.map((t) => `${t.slug}: ${t.reason || 'ok'}`).join('; ')})` : 'aucun variant'), sources: tried };
   } catch (e) {
     return fail(String(e && e.message).slice(0, 120));
+  }
+}
+
+// --- Bloc 5 — sonde ParaTV (placeholders [OFFLINE] détectés côté serveur) --
+// Les flux ParaTV renvoient parfois un manifeste factice [OFFLINE] : le
+// lecteur n'a plus à le découvrir tout seul, le BFF sonde le m3u8 de la même
+// façon que son /vstream le fera (même Referer), et signale la source morte.
+// Cache de sonde 45 s : ré-ouvrir une chaîne ne re-sonde pas inutilement.
+const paratvProbeCache = new Map();
+function paratvProbeCached(playerUrl) {
+  const hit = paratvProbeCache.get(playerUrl);
+  if (hit && Date.now() - hit.t < 45_000) return Promise.resolve(hit.v);
+  return paratvProbe(playerUrl).then((v) => {
+    paratvProbeCache.set(playerUrl, { t: Date.now(), v });
+    return v;
+  });
+}
+async function paratvProbe(playerUrl) {
+  if (!/^https?:\/\//i.test(playerUrl || '')) return { ok: false, reason: 'chaîne sans flux' };
+  let referer = 'https://www.google.com/';
+  try { referer = `${new URL(playerUrl).protocol}//${new URL(playerUrl).host}/`; } catch { /* garde le défaut */ }
+  try {
+    const r = await fetch(playerUrl, { headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36', Referer: referer, Accept: '*/*' }, signal: AbortSignal.timeout(6_000) });
+    if (!r.ok) return { ok: false, reason: `HTTP ${r.status}` };
+    const head = Buffer.from(await r.arrayBuffer()).subarray(0, 1024).toString('utf8');
+    if (/\[OFFLINE\]/i.test(head)) return { ok: false, reason: 'flux [OFFLINE] (placeholder amont)' };
+    if (!/#EXTM3U/.test(head)) return { ok: false, reason: 'réponse non-m3u8' };
+    return { ok: true, reason: '' };
+  } catch (e) {
+    return { ok: false, reason: String(e && e.message).slice(0, 90) };
   }
 }
 
@@ -1647,6 +1850,8 @@ function liveChannelShape(c) {
     category: c.category || 'Direct', category_id: c.category_id || '', player_url: c.player_url || '',
     country: c.country ?? null, country_code: c.country_code ?? null, quality: c.quality, live: true,
     source: c.source || 'paratv', epgId: c.epgId || null,
+    // Bloc 3 — sources multiples de la chaîne logique (self en premier).
+    sources: Array.isArray(c.sources) && c.sources.length > 1 ? c.sources : undefined,
   };
 }
 async function handleLiveChannels(req, res, u) {
@@ -1716,6 +1921,170 @@ async function handleLiveTrending(req, res) {
   };
   return send(res, 200, JSON.stringify(body), { ...liveCors(), 'Cache-Control': 'public, max-age=120' });
 }
+// --- Bloc 6 (mission 24/12) — ÉVÉNEMENTS CHAUDS avec vraies images --------
+// Sources gratuites réelles (testées du jour) :
+//   · TheSportsDB clé publique « 123 » (l'ancienne clé « 3 » est désactivée) :
+//     eventsday.php?d=YYYY-MM-DD&s=<Sport> → strEvent, strTimestamp, strThumb/
+//     strPoster/strBanner (sonde réelle : « Jake Paul vs Cédric Doumbé » du
+//     jour avec thumb 212 Ko) ;
+//   · ESPN site API publique (mma/ufc, soccer, etc.) avec têtes de combattants.
+// Matching avec NOTRE base : pour chaque événement, on cherche dans l'EPG
+// (programmes en cours et à venir, 5 jours) les chaînes qui diffusent un titre
+// partageant des mots-clés significatifs (équipes / combattants) — comme un
+// IMDb TV. Un événement sans chaîne reste affiché « à venir » sans CTA lecture.
+const SPORTSDB_KEY = (process.env.SPORTSDB_KEY || '123').trim();
+const hotEventsCache = { t: 0, v: null };
+async function fetchJsonSafe(url, timeoutMs = 12_000) {
+  try {
+    const r = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': NORTHLIVE_UA }, signal: AbortSignal.timeout(timeoutMs) });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch { return null; }
+}
+function eventTokens(title) {
+  const STOP = new Set(['vs', 'v', 'the', 'le', 'la', 'les', 'de', 'du', 'et', 'match', 'day', 'journée', 'week']);
+  return String(title || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .split(/[^a-z0-9]+/).filter((t) => t.length >= 4 && !STOP.has(t));
+}
+async function fetchHotEvents() {
+  if (hotEventsCache.v && Date.now() - hotEventsCache.t < 10 * 60_000) return hotEventsCache.v;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const seen = new Set();
+  const evs = [];
+  const mark = (title, ts) => `${liveNorm(title)}@${Math.floor(ts / 1800)}`;
+
+  // 1) Notre EPG d'abord : les retransmissions sportives de NOS chaînes sont
+  //    elles-mêmes des événements chauds (titre, heure, chaîne, icône
+  //    XMLTVFr) — base GARANTIE même si les sources externes sont lentes.
+  const cat = await loadLiveCatalog();
+  await loadLiveEpg();
+  const byEpg = new Map();
+  for (const c of cat.channels) if (c.epgId && !byEpg.has(c.epgId)) byEpg.set(c.epgId, c);
+  const windowEnd = nowSec + 5 * 86_400;
+  // \b obligatoire : sans lui « montgolfière » matche « golf », « navigate »
+  // matche « aviron »… FILTRE PROMO : les bandes-annonces de chaînes (« Chaîne
+  // événementielle pour suivre tous les matchs », « Ça se passe sur beIN »…)
+  // ne sont PAS des événements — exclues de la base et du matching.
+  const SPORT_PROG_RE = /\b(sport|match|foot(?:ball)?|rugby|tennis|basket(?:ball)?|combat|boxe|mma|ufc|course|cup|liga|championnat|hockey|baseball|cricket|golf|cyclisme|natation|athletisme|pfl|nba|nfl|f1|formule)\b/i;
+  const PROMO_RE = /chain(e|es)\s|chaine\b|pour suivre|suivez|retrouvez|abonne[zé]|abonnement|evenementiel|evenements? sportifs?|se passe sur|numerique, la chaine|rejoignez|ensembles? de/i;
+  const sportProgs = [];
+  if (liveEpg) {
+    for (const [epgId, ch] of liveEpg.channels) {
+      const chan = byEpg.get(epgId);
+      if (!chan) continue;
+      for (const p of (ch.p || [])) {
+        if (p[0] > windowEnd || p[1] < nowSec - 3600) continue;
+        const cats = String(p[4] || '');
+        const ptitle = String(p[2] || '');
+        if (PROMO_RE.test(ptitle)) continue; // promo de chaîne : jamais un événement
+        if (!SPORT_PROG_RE.test(cats) && !SPORT_PROG_RE.test(ptitle)) continue;
+        sportProgs.push({ epgId, chan, title: p[2], start: p[0], stop: p[1], tokens: new Set(eventTokens(p[2]).filter((t) => t.length >= 5)) });
+        const k = mark(p[2], p[0]);
+        if (!seen.has(k)) {
+          seen.add(k);
+          evs.push({ title: p[2], start: p[0], stop: p[1], sport: 'Sport', league: '', image: p[5] || '', fighters: [], teams: [], direct: chan });
+        }
+      }
+    }
+  }
+
+  // 2) TheSportsDB — aujourd'hui + demain, 6 sports à audience (12 requêtes,
+  //    cache 10 min : la clé publique de test est rate-limitée, on reste polie).
+  const days = [0, 1].map((d) => new Date(Date.now() + d * 86_400_000).toISOString().slice(0, 10));
+  const sports = ['Fighting', 'Soccer', 'Rugby', 'Basketball', 'Ice Hockey', 'American Football'];
+  const jobs = [];
+  for (const d of days) for (const s of sports) jobs.push(fetchJsonSafe(`https://www.thesportsdb.com/api/v1/json/${SPORTSDB_KEY}/eventsday.php?d=${d}&s=${encodeURIComponent(s)}`));
+  const results = await Promise.allSettled(jobs);
+  for (const r of results) {
+    const list = r.status === 'fulfilled' && r.value ? (r.value.events || []) : [];
+    for (const e of list) {
+      const title = String(e.strEvent || '').trim();
+      const tsRaw = String(e.strTimestamp || '');
+      if (!title || !tsRaw) continue;
+      const ts = Math.floor(new Date(tsRaw.endsWith('Z') ? tsRaw : `${tsRaw}Z`).getTime() / 1000);
+      if (!Number.isFinite(ts) || ts < nowSec - 3 * 3600) continue; // déjà passé ce matin → gardé 3 h
+      const k = mark(title, ts);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      evs.push({
+        title, start: ts, stop: ts + 3 * 3600,
+        sport: String(e.strSport || ''), league: String(e.strLeague || ''),
+        image: e.strThumb || e.strPoster || e.strBanner || '',
+        teams: [e.strHomeTeam, e.strAwayTeam].filter(Boolean).map((t) => String(t)),
+      });
+    }
+  }
+  // 3) ESPN UFC — combats avec têtes de combattants (images réelles).
+  const espn = await fetchJsonSafe('https://site.api.espn.com/apis/site/v2/sports/mma/ufc/scoreboard');
+  for (const e of (espn?.events || [])) {
+    const title = String(e.name || e.shortName || '').trim();
+    const ts = Math.floor(new Date(e.date).getTime() / 1000);
+    if (!title || !Number.isFinite(ts)) continue;
+    const k = mark(title, ts);
+    const competitors = (e.competitions?.[0]?.competitors || []).map((c) => c?.athlete?.headshot?.href).filter(Boolean);
+    const existing = evs.find((x) => mark(x.title, x.start) === k);
+    if (existing) { existing.fighters = competitors; continue; }
+    if (ts < nowSec - 3 * 3600) continue;
+    seen.add(k);
+    evs.push({ title, start: ts, stop: ts + 4 * 3600, sport: 'Fighting', league: 'UFC', image: '', fighters: competitors, teams: [] });
+  }
+  // 4) Événement → chaîne : les événements nés de NOTRE EPG portent déjà leur
+  //    chaîne (certaine) ; les externes sont appariés par mots-clés partagés
+  //    avec les programmes sportifs de l'EPG uniquement. Aucun candidat
+  //    crédible → affiché « à venir » SANS chaîne (jamais de chaîne au hasard).
+  const out = [];
+  for (const ev of evs) {
+    if (ev.direct) {
+      out.push({
+        title: ev.title, sport: ev.sport, league: ev.league,
+        start: ev.start, stop: ev.stop, image: ev.image || '', fighters: ev.fighters || [],
+        channels: [{ ...liveChannelShape(ev.direct), epg_match: { title: ev.title, start: ev.start, stop: ev.stop } }],
+      });
+      continue;
+    }
+    const etoks = eventTokens(ev.title).filter((t) => t.length >= 5);
+    const matches = [];
+    for (const sp of sportProgs) {
+      let hits = 0;
+      for (const t of etoks) if (sp.tokens.has(t)) hits++;
+      if (hits >= 1) matches.push({ channel: sp.chan, prog: { title: sp.title, start: sp.start, stop: sp.stop }, hits });
+    }
+    matches.sort((a, b) => b.hits - a.hits || a.prog.start - b.prog.start);
+    const seenCh = new Set();
+    const uniq = matches.filter((m) => { const k = m.channel.slug; if (seenCh.has(k)) return false; seenCh.add(k); return true; });
+    out.push({
+      title: ev.title, sport: ev.sport, league: ev.league,
+      start: ev.start, stop: ev.stop, image: ev.image || '', fighters: ev.fighters || [],
+      channels: uniq.slice(0, 2).map((m) => ({ ...liveChannelShape(m.channel), epg_match: { title: m.prog.title, start: m.prog.start, stop: m.prog.stop } })),
+    });
+  }
+  // Tri : vrais ÉVÉNEMENTS d'abord (vs / deux équipes / intitulé de renc-
+  // contre — pas « Le JT » ni une promo), puis en cours, puis diffusés chez
+  // nous, avec image, puis les plus proches.
+  const eventy = (t) => (/\bvs\b|\bvs\.\b|\s\/\s|\bcontre\b|\brematch\b|\bjournée\s*\d|\bmatch\b|\bderby\b/i.test(String(t)) ? 0 : 1);
+  out.sort((a, b) => {
+    const evA = eventy(a.title); const evB = eventy(b.title);
+    if (evA !== evB) return evA - evB;
+    const liveA = a.start <= nowSec && a.stop > nowSec ? 0 : 1;
+    const liveB = b.start <= nowSec && b.stop > nowSec ? 0 : 1;
+    if (liveA !== liveB) return liveA - liveB;
+    const chA = a.channels.length > 0 ? 0 : 1;
+    const chB = b.channels.length > 0 ? 0 : 1;
+    if (chA !== chB) return chA - chB;
+    const imgA = a.image ? 0 : 1;
+    const imgB = b.image ? 0 : 1;
+    if (imgA !== imgB) return imgA - imgB;
+    return a.start - b.start;
+  });
+  const v = { total: out.length, items: out.slice(0, 16), server_now: nowSec };
+  hotEventsCache.t = Date.now();
+  hotEventsCache.v = v;
+  return v;
+}
+async function handleLiveHotEvents(req, res) {
+  const v = await fetchHotEvents().catch(() => ({ total: 0, items: [] }));
+  return send(res, 200, JSON.stringify(v), { ...liveCors(), 'Cache-Control': 'public, max-age=300' });
+}
 // Événements : programmes à venir (sport d'abord) sur les 5 jours EPG.
 async function handleLiveEvents(req, res) {
   const cat = await loadLiveCatalog();
@@ -1773,19 +2142,62 @@ async function handleLiveForYou(req, res, u) {
   const body = { total: top.length, all_channels: top.map(liveChannelShape) };
   return send(res, 200, JSON.stringify(body), { ...liveCors(), 'Cache-Control': 'private, max-age=60' });
 }
-async function handleLiveStream(req, res, slug) {
+async function handleLiveStream(req, res, slug, u) {
   const cat = await loadLiveCatalog();
   const c = cat.bySlug.get(slug) || cat.byNewsid.get(slug);
   if (!c) return send(res, 404, JSON.stringify({ error: 'chaine_inconnue', reason: `slug ${slug} absent du catalogue` }), liveCors());
-  if (c.source === 'northlive') {
-    const v = await northliveResolveStream(String(c.slug).replace(/^nl-/, ''), c.player_url || '');
-    return send(res, v.ok ? 200 : 502, JSON.stringify(v.ok ? v : { error: v.error, reason: v.reason }), liveCors());
+  const prefer = u ? (u.searchParams.get('src') || '').trim() : '';
+  const preferVariant = u ? (u.searchParams.get('variant') || '').trim() : '';
+  // Bloc 5.6 — FALLBACK AUTOMATIQUE : on sonde les sources de la chaîne
+  // logique dans l'ordre (source demandée d'abord), jusqu'à la première
+  // SAINEMENT vérifiée. Fini le « Aucune source ne répond » au premier
+  // placeholder [OFFLINE] ou 403 CDN : le lecteur ne reçoit que du jouable.
+  const allSources = Array.isArray(c.sources) && c.sources.length
+    ? c.sources
+    : [{ slug: c.slug, source: c.source || 'paratv', label: 'Source 1' }];
+  const ordered = prefer
+    ? [...allSources].sort((a, b) => (String(a.slug) === prefer ? -1 : String(b.slug) === prefer ? 1 : 0))
+    : allSources;
+  const tried = [];
+  for (const s of ordered.slice(0, 5)) {
+    const sSlug = String(s.slug || '').replace(/^nl-/, '');
+    if ((s.source || 'paratv') === 'northlive') {
+      // NB : on ne passe JAMAIS le player_url de la chaîne canonique (qui peut
+      // être un m3u8 ParaTV) — northliveResolveStream reconstruit l'URL player
+      // officielle depuis le slug de la source. Si l'utilisateur a choisi
+      // cette source précise (?src=<slug>), son variant est tenté en premier,
+      // avec repli sur les variantes actives (Bloc 5.6).
+      const wantFirst = prefer && String(s.slug) === prefer;
+      const v = await northliveResolveStream(sSlug, '', { preferVariant: preferVariant || (wantFirst ? sSlug : ''), allowFallback: true });
+      if (v.ok) {
+        return send(res, 200, JSON.stringify({
+          ok: true, url: v.url, referer_required: true, expires_at: v.expires_at,
+          active_source: s, sources: tried.concat({ slug: s.slug, source: s.source, label: s.label || sSlug, ok: true }).concat((v.sources || []).filter((t) => t.ok && t.slug !== s.slug)),
+          upstream_tried: v.sources || [],
+        }), liveCors());
+      }
+      tried.push({ slug: s.slug, source: s.source, label: s.label || sSlug, ok: false, reason: v.reason });
+      console.warn(`[live] source northlive ${s.slug} injoignable (${v.reason}) — source suivante`);
+    } else {
+      // ParaTV : m3u8 public — sonde serveur (détecte les placeholders [OFFLINE]).
+      const probe = await paratvProbeCached(s.player_url || c.player_url || '');
+      if (probe.ok) {
+        return send(res, 200, JSON.stringify({
+          ok: true, url: s.player_url || c.player_url || '', referer_required: false, expires_at: null, source: 'paratv',
+          active_source: s, sources: tried.concat({ slug: s.slug, source: 'paratv', label: s.label || sSlug, ok: true }),
+        }), { ...liveCors(), 'Cache-Control': 'public, max-age=60' });
+      }
+      tried.push({ slug: s.slug, source: 'paratv', label: s.label || sSlug, ok: false, reason: probe.reason });
+      console.warn(`[live] source paratv ${s.slug} injoignable (${probe.reason}) — source suivante`);
+    }
   }
-  // ParaTV/Samsung : M3U8 public direct (aucun jeton) — servi tel quel,
-  // éventuellement via /vstream pour les players exigeant une même origine.
-  const url = c.player_url || c.url || '';
-  if (!url) return send(res, 502, JSON.stringify({ error: 'stream_indisponible', reason: 'chaîne sans flux' }), liveCors());
-  return send(res, 200, JSON.stringify({ ok: true, url, referer_required: false, expires_at: null, source: 'paratv' }), { ...liveCors(), 'Cache-Control': 'public, max-age=120' });
+  // Toutes les sources ont échoué : réponse 200 avec un diagnostic honnête
+  // (le client affiche son état propre ; jamais d'écran bloquant).
+  return send(res, 200, JSON.stringify({
+    ok: false, error: 'stream_indisponible',
+    reason: `Les ${tried.length} source(s) de cette chaîne ne répondent pas pour l'instant`,
+    sources: tried,
+  }), liveCors());
 }
 // Phase 3.1 (Bloc A) — fiche chaîne Live : TOUT ce dont /live/<slug> a besoin
 // en UNE requête (le client ne télécharge plus le catalogue de 3 390 chaînes
@@ -1832,11 +2244,14 @@ async function handleLiveChannel(req, res, slug) {
 }
 async function handleLiveStatus(req, res) {
   const epg = await loadLiveEpg();
-  const cat = API_UPSTREAM && API_KEY ? await loadLiveCatalog().catch(() => null) : null;
+  // Bloc 4 : le catalogue charge désormais même sans amont ParaTV (Northlive
+  // seul fonctionne grâce à la clé serveur) — le statut reflète la réalité.
+  const cat = await loadLiveCatalog().catch(() => null);
   return send(res, 200, JSON.stringify({
     epg: { loaded: Boolean(epg), generated_at: epg?.generated_at || null, channels: epg?.channels.size || 0, source: LIVE_EPG_URL ? 'url' : (fs.existsSync(LIVE_EPG_FILE) ? 'file' : 'none') },
-    catalog: { total: cat?.channels.length ?? 0, northlive: cat?.northliveCount ?? 0, matched_epg: cat?.matchedEpg ?? 0 },
+    catalog: { total: cat?.channels.length ?? 0, northlive: cat?.northliveCount ?? 0, matched_epg: cat?.matchedEpg ?? 0, dedup_merged: cat?.dedupMerged ?? 0 },
     northlive_key: Boolean(NORTHLIVE_API_KEY),
+    northlive_sidecar: nlSidecarUp,
   }), { ...liveCors(), 'Cache-Control': 'no-store' });
 }
 // =========================================================================
@@ -1909,8 +2324,9 @@ http.createServer((req, res) => {
   if (pathname === '/api/v2/live/epg') return void handleLiveEpg(req, res, new URL(req.url, 'http://x'));
   if (pathname === '/api/v2/live/trending') return void handleLiveTrending(req, res);
   if (pathname === '/api/v2/live/events') return void handleLiveEvents(req, res);
+  if (pathname === '/api/v2/live/hot-events') return void handleLiveHotEvents(req, res);
   if (pathname === '/api/v2/live/for-you') return void handleLiveForYou(req, res, new URL(req.url, 'http://x'));
-  if (pathname.startsWith('/api/v2/live/stream/')) return void handleLiveStream(req, res, decodeURIComponent(pathname.slice('/api/v2/live/stream/'.length)));
+  if (pathname.startsWith('/api/v2/live/stream/')) return void handleLiveStream(req, res, decodeURIComponent(pathname.slice('/api/v2/live/stream/'.length)), new URL(req.url, 'http://x'));
   if (pathname.startsWith('/audio-stream/')) return void handleAudioStream(req, res, pathname.slice('/audio-stream/'.length));
   if (pathname === '/api' || pathname.startsWith('/api/')) {
     // Phase 3.3 : barrière Jeunesse v2 sur les endpoints de liste v2.
@@ -1934,4 +2350,9 @@ http.createServer((req, res) => {
     // Route SPA (react-router) : on sert index.html
     serveFile(req, res, INDEX);
   });
-}).listen(PORT, () => console.log(`[server] PWA servie sur le port ${PORT} · BFF ${API_UPSTREAM && API_KEY ? 'actif' : 'désactivé'} · /probe actif`));
+}).listen(PORT, () => {
+  console.log(`[server] PWA servie sur le port ${PORT} · BFF ${API_UPSTREAM && API_KEY ? 'actif' : 'désactivé'} · /probe actif`);
+  // Bloc 4.1 : sidecar TLS Northlive — démarré AVEC le serveur (le repli
+  // « fetch direct » reste automatique si python3 ou curl_cffi manque).
+  nlSpawnSidecar();
+});

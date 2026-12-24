@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""
+Northlive TLS sidecar — mission Phase 3.2 (Bloc 4.1 / Bloc 5).
+
+Pourquoi ce sidecar existe : les nœuds média Northlive
+(node*.northlive.lol/api/tv_proxy.php) refusent les empreintes TLS non
+navigateur (testé réel 24/12 : Node fetch/undici → 403, urllib Python → 403,
+agent Node à ciphers « chrome-like » → socket reset) alors que curl_cffi avec
+impersonate="chrome124" obtient le 200 #EXTM3U (sonde réelle scripts/
+northlive_probe3.py). Le BFF Node (server.mjs) délègue donc les requêtes MÉDIA
+Northlive à ce sidecar local, qui les rejoue avec l'empreinte Chrome 124.
+
+Sécurité :
+  - écoute UNIQUEMENT sur 127.0.0.1 (jamais exposé) ;
+  - GET uniquement ;
+  - la clé api Northlive ne passe JAMAIS ici : le sidecar ne fait que
+    relayer des URL média déjà construites par server.mjs ;
+  - pas de dépendance au-delà de curl_cffi (pip install curl_cffi).
+"""
+import base64
+import json
+import os
+import sys
+import threading
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+try:
+    from curl_cffi import requests as creq
+except ImportError:
+    print("[nl-sidecar] curl_cffi absent — pip install curl_cffi", flush=True)
+    sys.exit(1)
+
+PORT = int(os.environ.get("NL_SIDECAR_PORT", "9467"))
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+# Referer exigé par le CDN Northlive pour les flux (Bloc 4.1 / Bloc 5.2).
+DEFAULT_REF = "https://northlive.lol/"
+
+_tls = threading.local()
+
+
+def session():
+    """Session curl_cffi chrome124 par thread (pool implicite, keep-alive)."""
+    s = getattr(_tls, "s", None)
+    if s is None:
+        s = creq.Session(impersonate="chrome124")
+        s.headers.update({
+            "User-Agent": UA,
+            "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8",
+        })
+        _tls.s = s
+    return s
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "nl-sidecar/1.0"
+
+    def log_message(self, fmt, *args):  # logs courts, une ligne
+        sys.stdout.write("[nl-sidecar] %s\n" % (fmt % args))
+        sys.stdout.flush()
+
+    # ---- utilitaires ----
+    def _send_json(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+
+    # ---- routes ----
+    def do_GET(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        q = urllib.parse.parse_qs(parsed.query)
+
+        if parsed.path in ("/health", "/"):
+            s = session()
+            return self._send_json(200, {"ok": True, "impersonate": "chrome124",
+                                         "curl_cffi": creq.__version__ if hasattr(creq, "__version__") else "ok"})
+
+        if parsed.path != "/get":
+            return self._send_json(404, {"ok": False, "error": "route inconnue"})
+
+        raw = (q.get("url") or [""])[0]
+        # Accepte base64url (recommandé) ou url encodée classique.
+        url = raw
+        try:
+            pad = "=" * (-len(raw) % 4)
+            decoded = base64.urlsafe_b64decode(raw + pad).decode("utf8")
+            if decoded.startswith("http://") or decoded.startswith("https://"):
+                url = decoded
+        except Exception:
+            pass
+        if not (url.startswith("https://") or url.startswith("http://")):
+            return self._send_json(400, {"ok": False, "error": "url invalide"})
+
+        ref = (q.get("ref") or [DEFAULT_REF])[0]
+        # Le Referer est restreint à un host propre (jamais interne).
+        ref_host = urllib.parse.urlsplit(ref if "://" in ref else "https://" + ref).hostname or "northlive.lol"
+        referer = f"https://{ref_host}/"
+        rng = self.headers.get("Range")
+
+        headers = {"Referer": referer, "Origin": referer.rstrip("/"), "Accept": "*/*"}
+        if rng:
+            headers["Range"] = rng
+
+        up = session()
+        try:
+            r = up.get(url, headers=headers, timeout=(10, 25), stream=True,
+                       allow_redirects=True)
+        except Exception as e:
+            return self._send_json(200, {"ok": False, "error": "upstream_fail",
+                                         "reason": str(e)[:200]})
+
+        # Réponse : soit JSON d'erreur (avec le statut amont pour le BFF),
+        # soit stream binaire transparent.
+        if r.status_code >= 400 and r.headers.get("content-length", "0") in ("", "0", "3"):
+            # cas « body '403' » du CDN : renvoyer le diagnostic proprement
+            try:
+                head = r.content[:64]
+            except Exception:
+                head = b""
+            return self._send_json(200, {"ok": False, "error": "upstream_http",
+                                         "status": r.status_code,
+                                         "body_head": head.decode("utf8", "ignore")})
+
+        self.send_response(r.status_code)
+        ctype = r.headers.get("content-type", "application/octet-stream")
+        self.send_header("Content-Type", ctype)
+        clen = r.headers.get("content-length")
+        if clen:
+            self.send_header("Content-Length", clen)
+        if r.headers.get("content-range"):
+            self.send_header("Content-Range", r.headers.get("content-range"))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            for chunk in r.iter_content(chunk_size=64 * 1024):
+                if chunk:
+                    self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # le lecteur a avorté : flux live, on coupe proprement
+        finally:
+            try:
+                r.close()
+            except Exception:
+                pass
+
+
+def main():
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    srv.daemon_threads = True
+    print(f"[nl-sidecar] écoute 127.0.0.1:{PORT} · impersonate=chrome124", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

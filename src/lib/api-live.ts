@@ -15,6 +15,22 @@ export interface LiveChannel extends Channel {
   source?: 'paratv' | 'northlive';
   /** Id de chaîne EPG XMLTVFr apparié côté serveur (ex. « TF1.fr »). */
   epgId?: string | null;
+  /**
+   * Bloc 3 (mission 24/12) — sources multiples de la chaîne LOGIQUE :
+   * les doublons dédoublonnés côté BFF deviennent des sources, comme les
+   * sources d'un film VOD. Absent si la chaîne n'a qu'un seul flux.
+   */
+  sources?: LiveChannelSource[];
+}
+
+/** Une source de flux d'une chaîne logique (Bloc 3). */
+export interface LiveChannelSource {
+  slug: string;
+  source?: 'paratv' | 'northlive';
+  /** « Serveur B · HD », « Source 1 », « Serveur 2 · FHD »… */
+  label?: string;
+  quality?: string;
+  player_url?: string;
 }
 
 export interface LiveProg {
@@ -96,6 +112,34 @@ export async function fetchLiveEvents(timeoutMs = 12_000): Promise<LiveEvent[]> 
   return d.items || [];
 }
 
+/* ---------- Bloc 6 (mission 24/12) — événements CHAUDS avec vraies images --- */
+
+/** Chaîne qui diffuse l'événement (matchée côté BFF via l'EPG). */
+export interface HotEventChannel extends LiveChannel {
+  epg_match?: { title: string; start: number; stop: number };
+}
+
+/** Événement chaud : TheSportsDB/ESPN + retransmissions de notre EPG. */
+export interface HotEvent {
+  title: string;
+  sport: string;
+  league: string;
+  start: number;
+  stop: number;
+  /** Affiche/thumb réelle (TheSportsDB) ou icône XMLTVFr du programme. */
+  image: string;
+  /** Têtes de combattants (ESPN) en complément d'affiche. */
+  fighters: string[];
+  /** Chaînes de notre base qui diffusent (vide = à venir sans CTA lecture). */
+  channels: HotEventChannel[];
+}
+
+/** Événements chauds (hero + rangée) : images réelles, heure, chaîne diffusante. */
+export async function fetchLiveHotEvents(timeoutMs = 20_000): Promise<HotEvent[]> {
+  const d = await jsonFetch<{ total: number; items: HotEvent[] }>(`${API_BASE_URL}/v2/live/hot-events`, timeoutMs, { total: 0, items: [] });
+  return d.items || [];
+}
+
 /** Rangées « Pour vous » : favoris d'abord puis catégories les plus vues. */
 export async function fetchLiveForYou(params: { favs?: string[]; hist?: string[]; cats?: string[]; maxAge?: number | null }, timeoutMs = 12_000): Promise<LiveChannel[]> {
   const qs = new URLSearchParams();
@@ -112,6 +156,10 @@ export interface LiveStreamResolve {
   url: string;
   referer_required?: boolean;
   expires_at?: string | null;
+  /** Source active renvoyée par le BFF (après fallback serveur). */
+  active_source?: LiveChannelSource;
+  /** Sources testées par le BFF : les ok:true sont jouables. */
+  sources?: Array<LiveChannelSource & { ok: boolean; reason?: string }>;
   error?: string;
   reason?: string;
 }
@@ -159,12 +207,18 @@ export function formatDayHour(start: number, nowSec: number): string {
   return `${d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' })} ${hm}`;
 }
 
-/** Résolution du flux d'une chaîne (Northlive : pipeline côté serveur, 90 s). */
-export async function resolveLiveStream(slug: string, timeoutMs = 25_000): Promise<LiveStreamResolve> {
+/**
+ * Résolution du flux d'une chaîne par le BFF (Bloc 5) : le serveur sonde les
+ * sources de la chaîne logique dans l'ordre et renvoie la PREMIÈRE SAINEMENT
+ * vérifiée (placeholders [OFFLINE] ParaTV écartés, variantes Northlive essayées
+ * avec empreinte navigateur). `src` : source précise demandée (sélecteur).
+ */
+export async function resolveLiveStream(slug: string, opts?: { src?: string; timeoutMs?: number }): Promise<LiveStreamResolve> {
+  const qs = opts?.src ? `?src=${encodeURIComponent(opts.src)}` : '';
   try {
     const c = new AbortController();
-    const timer = window.setTimeout(() => c.abort(), ms2timeout(timeoutMs));
-    const r = await fetch(`${API_BASE_URL}/v2/live/stream/${encodeURIComponent(slug)}`, { signal: c.signal });
+    const timer = window.setTimeout(() => c.abort(), opts?.timeoutMs ?? 25_000);
+    const r = await fetch(`${API_BASE_URL}/v2/live/stream/${encodeURIComponent(slug)}${qs}`, { signal: c.signal });
     window.clearTimeout(timer);
     const j = (await r.json()) as LiveStreamResolve;
     return j;
@@ -172,7 +226,6 @@ export async function resolveLiveStream(slug: string, timeoutMs = 25_000): Promi
     return { ok: false, url: '', error: 'stream_indisponible', reason: String(e instanceof Error ? e.message : e).slice(0, 120) };
   }
 }
-const ms2timeout = (ms: number) => ms;
 
 /* ---------- Helpers purs (testés par vitest) ---------- */
 
