@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
 import { toast } from 'sonner';
 import Navbar from '@/components/layout/Navbar';
@@ -79,7 +79,12 @@ export default function Index() {
   const [continueWatching, setContinueWatching] = useState<WatchingItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [catalogError, setCatalogError] = useState(false);
-  const [selectedChannel, setSelectedChannel] = useState<Channel | null>(null);
+  // Phase 3.1 : les cartes « Chaînes TV » ouvrent la FICHE de détail live
+  // (parité Films/Séries) — plus de pop-up direct depuis l'accueil.
+  const navigate = useNavigate();
+  const openLiveChannel = useCallback((channel: Channel) => {
+    navigate(`/live/${encodeURIComponent(String(channel.newsid || channel.name))}`);
+  }, [navigate]);
   const [resumePlayer, setResumePlayer] = useState<ResumeState | null>(null);
   const [resuming, setResuming] = useState<string | null>(null);
   const [clearArmed, setClearArmed] = useState(false);
@@ -219,6 +224,12 @@ export default function Index() {
    */
   const handleResumePlay = useCallback(async (item: WatchingItem) => {
     if (resuming) return;
+    // Phase 3.1 : reprise d'une CHAÎNE TV — ouvre la fiche /live/<slug> qui
+    // lance la lecture (?play=1). Aucun pipeline VOD n'est sollicité.
+    if (item.type === 'live' || item.url.startsWith('/live/')) {
+      navigate(`/live/${encodeURIComponent(item.url.slice('/live/'.length))}?play=1`);
+      return;
+    }
     const startAt = item.currentTime && item.currentTime > 10 ? Math.max(0, item.currentTime - 5) : 0;
     setResuming(item.url);
     try {
@@ -288,7 +299,7 @@ export default function Index() {
     } finally {
       setResuming(null);
     }
-  }, [resuming]);
+  }, [resuming, navigate]);
 
   const handleRemove = useCallback((item: WatchingItem) => {
     setContinueWatching(removeFromHistory(item.url));
@@ -461,7 +472,7 @@ export default function Index() {
         <Carousel title="Séries du moment" viewAllLink="/search">
           {isLoading
             ? Array.from({ length: 8 }).map((_, i) => <MediaCardSkeleton key={i} />)
-            : rowSeries.map((item) => <TitleCard key={item.id} item={item} />)}
+            : rowSeries.map((item) => <TitleCard key={`s-${item.id}`} item={item} />)}
         </Carousel>
 
         {!isKid && (
@@ -487,7 +498,7 @@ export default function Index() {
               {isLoading
                 ? Array.from({ length: 8 }).map((_, i) => <ChannelCardSkeleton key={i} />)
                 : channels.map((channel) => (
-                    <ChannelCard key={channel.newsid} channel={channel} onClick={setSelectedChannel} />
+                    <ChannelCard key={channel.newsid} channel={channel} onClick={openLiveChannel} />
                   ))}
             </div>
           </section>
@@ -497,27 +508,10 @@ export default function Index() {
           <Carousel title="Les mieux notés">
             {isLoading
               ? Array.from({ length: 8 }).map((_, i) => <MediaCardSkeleton key={i} />)
-              : topRated.map((item) => <TitleCard key={`top-${item.id}`} item={item} />)}
+              : topRated.map((item) => <TitleCard key={`top2-${item.id}`} item={item} />)}
           </Carousel>
         )}
       </div>
-
-      {selectedChannel && (
-        <PlayerModal
-          isOpen
-          live
-          onClose={() => setSelectedChannel(null)}
-          title={selectedChannel.name}
-          sub="En direct"
-          streamingOptions={[
-            {
-              url: selectedChannel.player_url,
-              player: 'Live',
-              version: selectedChannel.category,
-            },
-          ]}
-        />
-      )}
 
       {resumePlayer && (
         <PlayerModal
