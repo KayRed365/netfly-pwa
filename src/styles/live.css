@@ -561,3 +561,31 @@ html:not(.flip-enabled) .live-card-hint { display: none; }
 .live-src-pill:hover { color: #fff; border-color: rgba(210,174,109,.4); transform: translateY(-1px); }
 .live-src-pill.on { color: #f0d28f; background: rgba(210,174,109,.14); border-color: rgba(210,174,109,.5); }
 .live-src-pill.on small { color: rgba(240,210,143,.7); }
+
+/* ==================== Bloc F (Phase 3.3) — rotation auto du hero ==========
+ * Barre de progression DORÉE fine (3 px), linéaire, SANS glow : elle se
+ * remplit de gauche à droite sur la durée d'affichage de l'événement puis
+ * repart à zéro au suivant. Désactivée avec prefers-reduced-motion (aucune
+ * animation lancée côté JS non plus). Points discrets cliquables. */
+.live-hero-dots { display: flex; gap: 8px; margin-top: 14px; }
+.live-hero-dot {
+  width: 8px; height: 8px; border-radius: 999px; padding: 0;
+  background: rgba(255,255,255,.22); border: 0; cursor: pointer;
+  transition: background .25s, width .25s;
+}
+.live-hero-dot:hover { background: rgba(255,255,255,.45); }
+.live-hero-dot.on { background: var(--gold-bright); width: 20px; }
+.live-hero-progressbar {
+  margin-top: 10px; height: 3px; width: 100%;
+  border-radius: 999px; overflow: hidden;
+  background: rgba(255,255,255,.14);
+}
+.live-hero-progressbar-fill {
+  height: 100%; width: 0%;
+  background: var(--gold-bright);
+  border-radius: 999px;
+  will-change: width;
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-hero-progressbar-fill { transition: none; }
+}

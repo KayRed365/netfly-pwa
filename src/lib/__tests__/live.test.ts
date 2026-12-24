@@ -16,7 +16,7 @@ const store = () => {
 (globalThis as Record<string, unknown>).sessionStorage = store();
 (globalThis as Record<string, unknown>).localStorage = store();
 
-const { formatHours, kidAllowsChannel, liveSearchMatch, remainingLabel, formatDayHour } = await import('../api-live');
+const { formatHours, kidAllowsChannel, liveSearchMatch, remainingLabel, formatDayHour, liveProgramPhase, liveProgressPct, liveNowNextAt, logoProxyUrl } = await import('../api-live');
 const { toggleLiveFav, isLiveFav, readLiveFavs, pushLiveHistory, readLiveHistory, liveTasteCats, upsertLiveContinue } = await import('../live-favs');
 const ch = (slug: string, category_id?: string, name = 'TF1') => ({
   name, url: '', newsid: slug, logo: '', category: 'Généraliste', player_url: 'https://x/y.m3u8',
@@ -112,8 +112,57 @@ describe('remainingLabel (Phase 3.1)', () => {
   it('heures restantes format « 1 h 05 »', () => {
     expect(remainingLabel({ start: nowSec - 60 * 60, stop: nowSec + 65 * 60 }, nowSec)).toBe('1 h 05 restantes');
   });
-  it('programme terminé', () => {
-    expect(remainingLabel({ start: nowSec - 3600, stop: nowSec - 60 }, nowSec)).toBe('se termine');
+  it('programme terminé → « Terminé » (Bloc D, mission Phase 3.3)', () => {
+    expect(remainingLabel({ start: nowSec - 3600, stop: nowSec - 60 }, nowSec)).toBe('Terminé');
+  });
+  it('programme futur → « À venir à HH:MM » (Bloc D — barre à 0, jamais 1 h 07)', () => {
+    const label = remainingLabel({ start: nowSec + 42 * 60, stop: nowSec + 67 * 60 }, nowSec);
+    expect(label).toMatch(/^À venir à \d{2}:\d{2}$/);
+  });
+});
+
+describe('Bloc D — progression calculée côté client (mission Phase 3.3)', () => {
+  const nowSec = Math.floor(new Date(2026, 11, 23, 20, 55, 0).getTime() / 1000);
+
+  it('progression clamp 0-100 : un programme de 25 min reste cohérent', () => {
+    const p = { start: nowSec - 5 * 60, stop: nowSec + 20 * 60 }; // 25 min, 5 min écoulées
+    expect(liveProgressPct(p, nowSec)).toBe(20);
+    expect(liveProgressPct(p, p.start - 60)).toBe(0);       // futur → 0
+    expect(liveProgressPct(p, p.stop + 60)).toBe(100);      // terminé → 100
+    expect(liveProgressPct({ start: p.stop, stop: p.start }, nowSec)).toBe(0); // incohérent → 0
+  });
+
+  it('phases : live / upcoming / ended', () => {
+    const p = { start: nowSec - 10 * 60, stop: nowSec + 15 * 60 };
+    expect(liveProgramPhase(p, nowSec)).toBe('live');
+    expect(liveProgramPhase(p, p.start - 60)).toBe('upcoming');
+    expect(liveProgramPhase(p, p.stop + 60)).toBe('ended');
+    expect(liveProgramPhase(null, nowSec)).toBe('none');
+  });
+
+  it('now terminé → bascule sur next sans refetch (fin du « 1 h 07 »)', () => {
+    const epg = {
+      now: { title: 'A', desc: '', category: '', icon: '', start: nowSec - 60 * 60, stop: nowSec - 5 * 60 },
+      next: { title: 'B', desc: '', category: '', icon: '', start: nowSec - 5 * 60, stop: nowSec + 20 * 60 },
+    };
+    const r = liveNowNextAt(epg, nowSec);
+    expect(r.now?.title).toBe('B');
+    expect(r.phase).toBe('live');
+    expect(liveProgressPct(r.now, nowSec)).toBe(20);
+  });
+
+  it('epg vide → phase none (Programme non renseigné)', () => {
+    expect(liveNowNextAt(null, nowSec).phase).toBe('none');
+    expect(liveNowNextAt({ now: null, next: null }, nowSec).phase).toBe('none');
+  });
+});
+
+describe('Bloc B — proxy logos (mission Phase 3.3)', () => {
+  it('route les logos http(s) via /api/v2/live/logo', () => {
+    expect(logoProxyUrl('https://ex.tv/a.png')).toBe('/api/v2/live/logo?u=https%3A%2F%2Fex.tv%2Fa.png&w=96');
+    expect(logoProxyUrl('https://ex.tv/a.png', 128)).toContain('w=128');
+    expect(logoProxyUrl('')).toBe('');
+    expect(logoProxyUrl('/local.svg')).toBe('/local.svg'); // non http : tel quel
   });
 });
 

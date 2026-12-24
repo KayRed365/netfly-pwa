@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Flame, Play } from 'lucide-react';
 import type { HotEvent } from '@/lib/api-live';
 import { formatHours } from '@/lib/api-live';
@@ -6,14 +6,20 @@ import { formatHours } from '@/lib/api-live';
 /**
  * Bloc 6 (mission 24/12) — HERO basé sur les ÉVÉNEMENTS les plus chauds :
  * vraie image/affiche (TheSportsDB ou icône XMLTVFr), titre, heure, chaîne qui
- * diffuse, CTA « Regarder la chaîne ». ZÉRO rotation automatique : navigation
- * MANUELLE aux flèches (indicateur 1/N), comme le hero Live validé.
+ * diffuse, CTA « Regarder la chaîne ».
  *
- * Hiérarchie identique au hero VOD / fiche Live : aéré, aligné à gauche,
- * voile dégradé, mêmes typos/rayons — jamais de néon.
- * Profil Enfant (kidsMode) : aucune image d'événement (règle 2.4) — le parent
- * LiveHero « sans art » reste utilisé dans ce cas.
+ * Bloc F (mission Phase 3.3) — ROTATION AUTOMATIQUE remise :
+ *  - ~9 s par événement, barre de progression DORÉE (couleur boutons « Regarder »,
+ *    var(--gold-bright)) en bas du hero, qui se remplit de gauche à droite sur
+ *    la durée d'affichage puis repart à 0 à chaque changement ;
+ *  - pause au survol ET au focus clavier (l'utilisateur lit → le timer attend) ;
+ *  - `prefers-reduced-motion` : AUCUNE rotation auto (navigation manuelle) ;
+ *  - indicateurs discrets cliquables (points) + flèches ;
+ *  - PAS de glow, PAS d'effet lumineux : une barre fine (3 px) linéaire.
+ * Le reste du hero (image, titre, chaîne, heure, CTA) est inchangé — design validé.
  */
+const ROTATE_MS = 9_000;
+
 interface Props {
   events: HotEvent[];
   onWatch: (channelSlug: string, channelName: string) => void;
@@ -22,6 +28,36 @@ interface Props {
 export default function LiveEventsHero({ events, onWatch }: Props) {
   const usable = events.filter((e) => e.image || e.fighters.length).slice(0, 5);
   const [idx, setIdx] = useState(0);
+  const [paused, setPaused] = useState(false);
+  // Progression 0→100 sur ROTATE_MS : un state à 60 Hz coûterait trop — on
+  // anime via requestAnimationFrame uniquement quand la rotation est active.
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const reduced = useRef(false);
+
+  useEffect(() => {
+    try { reduced.current = window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { reduced.current = false; }
+  }, []);
+
+  const goNext = useCallback(() => setIdx((i) => (i + 1) % Math.max(1, usable.length)), [usable.length]);
+
+  useEffect(() => {
+    if (!usable.length || reduced.current || paused) return;
+    let raf = 0;
+    const t0 = performance.now();
+    const tick = (t: number) => {
+      const p = Math.min(1, (t - t0) / ROTATE_MS);
+      if (barRef.current) barRef.current.style.width = `${(p * 100).toFixed(1)}%`;
+      if (p >= 1) { goNext(); return; }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [idx, paused, usable.length, goNext]);
+
+  // Changement manuel ou automatique : la barre repart de 0 (le useEffect
+  // se réarme avec idx ; au premier frame la largeur est réinitialisée).
+  useEffect(() => { if (barRef.current) barRef.current.style.width = '0%'; }, [idx]);
+
   if (!usable.length) return null;
   const ev = usable[Math.min(idx, usable.length - 1)];
   const chan = ev.channels[0] || null;
@@ -29,7 +65,15 @@ export default function LiveEventsHero({ events, onWatch }: Props) {
   const isLive = ev.start <= Date.now() / 1000 && ev.stop > Date.now() / 1000;
 
   return (
-    <section className="live-hero live-hero-event" data-testid="live-events-hero" aria-label="Événement à la une">
+    <section
+      className="live-hero live-hero-event"
+      data-testid="live-events-hero"
+      aria-label="Événement à la une"
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      onFocusCapture={() => setPaused(true)}
+      onBlurCapture={() => setPaused(false)}
+    >
       <div className="live-hero-media">
         {img ? (
           <img
@@ -98,6 +142,27 @@ export default function LiveEventsHero({ events, onWatch }: Props) {
               </button>
             </div>
           )}
+        </div>
+
+        {/* Bloc F — indicateurs discrets + barre dorée (2 à 4 px, linéaire). */}
+        {usable.length > 1 && (
+          <div className="live-hero-dots" role="tablist" aria-label="Événements à la une" data-testid="live-hero-dots">
+            {usable.map((e, i) => (
+              <button
+                key={`${e.title}-${i}`}
+                type="button"
+                role="tab"
+                aria-selected={i === idx}
+                aria-label={`Événement ${i + 1} : ${e.title}`}
+                className={`live-hero-dot ${i === idx ? 'on' : ''}`}
+                onClick={() => setIdx(i)}
+                data-testid={`live-hero-dot-${i}`}
+              />
+            ))}
+          </div>
+        )}
+        <div className="live-hero-progressbar" aria-hidden>
+          <div ref={barRef} className="live-hero-progressbar-fill" data-testid="live-hero-rotate-bar" style={{ width: '0%' }} />
         </div>
       </div>
     </section>
