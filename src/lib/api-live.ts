@@ -57,6 +57,18 @@ export interface LiveCatalog {
   all_channels: LiveChannel[];
 }
 
+/**
+ * Bloc B (mission Phase 3.3) — logo servi par le BFF : redimensionné (WebP
+ * quand sharp est présent), mis en cache navigateur 7 j, jamais de hotlink
+ * refusé par l'hébergeur d'origine. `w` : 96 pour les cartes, 128 pour la fiche.
+ */
+export function logoProxyUrl(logo: string | null | undefined, w: 96 | 128 = 96): string {
+  const u = String(logo || '').trim();
+  if (!u) return '';
+  if (!/^https?:\/\//i.test(u)) return u;
+  return `${API_BASE_URL}/v2/live/logo?u=${encodeURIComponent(u)}&w=${w}`;
+}
+
 async function jsonFetch<T>(url: string, ms: number, fallback: T): Promise<T> {
   try {
     const c = new AbortController();
@@ -187,13 +199,68 @@ export function liveProgRemainingMin(prog: { start: number; stop: number }, nowS
   return Math.max(0, Math.round((prog.stop - nowSec) / 60));
 }
 
-/** « 42 min restantes » / « 1 h 05 restante » — pur, testé par vitest. */
+/**
+ * Bloc D (mission Phase 3.3) — libellé du temps, cohérent avec l'horloge :
+ *  - programme futur → « À venir à HH:MM » (barre à 0) ;
+ *  - en cours → « 42 min restantes » / « 1 h 05 restantes » ;
+ *  - terminé → « Terminé » (la barre passe à 100 % et la fiche bascule sur
+ *    le programme suivant).
+ * L'ancien libellé « 1 h 07 restantes » sur un programme de 25 min venait d'un
+ * mélange horloge figée/programmes dépassés — l'affichage est désormais
+ * recalculé à chaque tick de 30 s côté client (aucune valeur figée).
+ */
 export function remainingLabel(prog: { start: number; stop: number }, nowSec: number): string {
+  if (prog.start > nowSec) {
+    const d = new Date(prog.start * 1000);
+    return `À venir à ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
   const min = liveProgRemainingMin(prog, nowSec);
-  if (min <= 0) return 'se termine';
+  if (min <= 0) return 'Terminé';
   if (min < 60) return `${min} min restantes`;
   const h = Math.floor(min / 60);
   return `${h} h ${String(min % 60).padStart(2, '0')} restantes`;
+}
+
+/* ---------- Bloc D — progression calculée CÔTÉ CLIENT (jamais figée) ------- */
+
+export type LiveProgPhase = 'live' | 'upcoming' | 'ended' | 'none';
+
+/** Phase d'un programme à l'instant T : en cours / à venir / terminé. */
+export function liveProgramPhase(prog: { start: number; stop: number } | null | undefined, nowSec: number): LiveProgPhase {
+  if (!prog || !(prog.stop > prog.start)) return 'none';
+  if (nowSec >= prog.start && nowSec < prog.stop) return 'live';
+  if (nowSec < prog.start) return 'upcoming';
+  return 'ended';
+}
+
+/** progression_pct = clamp(0, 100, (now - début) / (fin - début) × 100). */
+export function liveProgressPct(prog: { start: number; stop: number } | null | undefined, nowSec: number): number {
+  if (!prog || prog.stop <= prog.start) return 0;
+  if (nowSec <= prog.start) return 0;
+  if (nowSec >= prog.stop) return 100;
+  return Math.min(100, Math.max(0, Math.round(((nowSec - prog.start) / (prog.stop - prog.start)) * 100)));
+}
+
+/**
+ * now/next RÉELS à l'instant T : si le programme « now » récupéré du serveur
+ * est déjà terminé (données vieilles de quelques minutes), on bascule sur
+ * « next » sans refetch ; si « now » est futur, il reste affiché « À venir ».
+ * Durée restante fausse (« 1 h 07 restantes » pour 25 min) éliminée : le
+ * couple {now, next} est réaligné sur l'horloge avant tout rendu.
+ */
+export function liveNowNextAt(epg: LiveNowNext | null | undefined, nowSec: number): { now: LiveProg | null; next: LiveProg | null; phase: LiveProgPhase } {
+  let now = epg?.now || null;
+  let next = epg?.next || null;
+  let phase = liveProgramPhase(now, nowSec);
+  if (phase === 'ended' || phase === 'none') {
+    // now dépassé : next devient l'affiché (À venir ou En cours).
+    const candidate = next;
+    next = null;
+    now = candidate;
+    phase = liveProgramPhase(now, nowSec);
+  }
+  if (!now) return { now: null, next: null, phase: 'none' };
+  return { now, next, phase };
 }
 
 /** « Aujourd'hui 20:55 » / « Demain 08:00 » / « jeu. 26 12:30 » — pur, testé. */
