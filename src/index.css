@@ -47,11 +47,9 @@
     --radius-hero: 28px;
 
     /* Échelle fluide : une seule source de vérité, pas de saut entre paliers. */
-    --page-x: clamp(14px, 3.6vw, 72px);
-    --gap-card: clamp(7px, 0.85vw, 18px);
-    --gap-row: clamp(26px, 3vw, 56px);
-    --safe-top: env(safe-area-inset-top, 0px);
-    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --page-x: clamp(16px, 4vw, 64px);
+    --gap-card: clamp(10px, 1vw, 16px);
+    --gap-row: clamp(28px, 3.4vw, 52px);
     --nav-h: 54px;
 
     --fs-display: clamp(26px, 1.9vw + 14px, 50px);
@@ -259,30 +257,36 @@
 
   .quality-badge, .rating-badge { @apply glass-badge; }
 
+  /* Phase 3.1 (Bloc B.1) : badge « En direct » sobre — point rouge uni, texte
+   * blanc semi-bold sur verre noir translucide. Zéro néon, zéro halo ; pulse
+   * d'opacité très douce (1 → .6, 1,6 s) désactivée si prefers-reduced-motion. */
   .live-badge {
-    @apply inline-flex items-center gap-1.5 font-bold uppercase;
+    @apply inline-flex items-center gap-1.5 font-semibold;
     border-radius: var(--radius-pill);
-    padding: 5px 11px;
+    padding: 4px 11px;
     font-size: 11px;
-    letter-spacing: .08em;
-    background: rgba(229, 35, 31, .16);
-    border: 1px solid rgba(229, 35, 31, .45);
-    color: #ff6b68;
-    box-shadow: 0 0 16px rgba(229, 35, 31, .25);
+    letter-spacing: .02em;
+    background: rgba(8, 8, 10, .55);
+    border: 1px solid rgba(255, 255, 255, .16);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+    color: #fff;
   }
 
   .live-dot {
     @apply inline-block h-1.5 w-1.5 rounded-full;
-    background: #ff6b68;
-    box-shadow: 0 0 8px var(--live-red);
-    animation: pulse-live 2s ease-in-out infinite;
+    background: #ff4a46;
+    animation: pulse-live 1.6s ease-in-out infinite;
   }
 
   .channel-live-dot {
     @apply inline-block h-1.5 w-1.5 rounded-full;
     background: var(--live-green);
-    box-shadow: 0 0 6px var(--live-green);
     animation: pulse-live 2.4s ease-in-out infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .live-dot, .channel-live-dot { animation: none; }
   }
 
   /* ====================== MISE EN PAGE ====================== */
@@ -764,8 +768,8 @@
 }
 
 @keyframes pulse-live {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: .55; transform: scale(1.25); }
+  0%, 100% { opacity: 1; }
+  50% { opacity: .6; }
 }
 
 @keyframes shimmer {
