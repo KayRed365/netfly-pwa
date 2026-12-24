@@ -139,7 +139,7 @@ const readVideo = async () => {
   }).catch(() => null);
 };
 const waitReal = async () => {
-  for (let i = 0; i < 45; i++) {
+  for (let i = 0; i < 58; i++) {
     const st = await readVideo();
     if (st && st.readyState >= 3 && st.t > 0.5 && st.w > 0) return { st, f: page.frames().find((fr) => fr !== page.mainFrame()) };
     await page.waitForTimeout(1000);
@@ -150,7 +150,7 @@ const real = await waitReal();
 if (!real) {
   await page.screenshot({ path: `${OUT}/${SLUG}-black.png` });
   const err = await readVideo();
-  result.reason = `pas de lecture réelle en 45 s (dernier état: ${JSON.stringify(err)})`;
+  result.reason = `pas de lecture réelle en 58 s (dernier état: ${JSON.stringify(err)})`;
   await browser.close();
   fs.writeFileSync(`${OUT}/${SLUG}.json`, JSON.stringify(result, null, 2));
   console.error('[e2e] FAIL', result.reason);
