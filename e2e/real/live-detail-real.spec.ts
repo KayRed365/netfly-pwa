@@ -27,21 +27,40 @@ test('PHASE 3.1 : clic carte → fiche /live/<slug> complète + lecture + repris
   await installRealSession(page, account.token, account.profile);
 
   // ---- 1. Cascade : aucun spinner plein écran, hero réel < 30 s ----
+  // Bloc 6 (mission 24/12) : le hero peut être l'ÉVÉNEMENT chaud
+  // (live-events-hero) ou le hero chaîne (live-hero) si aucun événement.
   const fullSpinner = page.locator('[data-testid="player-loading"]');
   await page.goto('/live');
-  const hero = page.locator('[data-testid="live-hero"]');
+  const hero = page.locator('[data-testid="live-hero"], [data-testid="live-events-hero"]').first();
   const heroSkeleton = page.locator('[data-testid="live-hero-skeleton"]');
   const t0 = Date.now();
   await expect(hero.or(heroSkeleton).first()).toBeVisible({ timeout: 10_000 });
   const skeletonAtT0 = await heroSkeleton.isVisible().catch(() => false);
   console.log(`[PHASE 3.1] t+${Math.round((Date.now() - t0) / 100) / 10}s : ${skeletonAtT0 ? 'squelette hero (cascade)' : 'hero réel'} — aucun spinner plein écran`);
-  await expect(page.locator('[data-testid="live-hero"]')).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('[data-testid="live-hero"], [data-testid="live-events-hero"]').first()).toBeVisible({ timeout: 60_000 });
   await page.screenshot({ path: 'e2e/real/artifacts/p31-live-cascade-t0.png', fullPage: false });
 
+  // ---- 1b. Bloc 6 — si le hero est un événement : badge + CTA réels ----
+  const eventsHero = page.locator('[data-testid="live-events-hero"]');
+  if (await eventsHero.isVisible().catch(() => false)) {
+    await expect(eventsHero.locator('[data-testid="live-hot-badge"]')).toContainText(/Événement/i);
+    await expect(eventsHero.locator('[data-testid="live-hot-title"]')).toBeVisible();
+    console.log(`[Bloc 6] hero événement : ${await eventsHero.locator('[data-testid="live-hot-title"]').textContent()}`);
+  }
+
   // ---- 2. Clic carte → fiche /live/<slug> ----
+  // Bloc 2 (mission 24/12) : au survol la carte SE RETOURNE (flip 3D) — le
+  // clic passe alors par « Voir la fiche » de la face arrière ; sans survol
+  // (mobile), le clic direct sur la carte ouvre la fiche.
   const firstCard = page.locator('[data-testid="live-card"]').first();
   await expect(firstCard).toBeVisible({ timeout: 30_000 });
-  await firstCard.click();
+  await firstCard.hover().catch(() => { /* tactile : pas de hover */ });
+  const flipDetailBtn = firstCard.locator('[data-testid="live-card-detail"]');
+  if (await flipDetailBtn.isVisible().catch(() => false)) {
+    await flipDetailBtn.click();
+  } else {
+    await firstCard.click();
+  }
   await expect(page).toHaveURL(/\/live\/[^/?#]+/, { timeout: 15_000 });
   const detailUrl = page.url();
   const slug = detailUrl.split('/live/')[1]?.replace(/[/?#].*$/, '') || '';
