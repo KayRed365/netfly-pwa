@@ -323,7 +323,9 @@ export default function LiveTV() {
     <div className="min-h-screen">
       <Navbar />
 
-      <main className="page-x pb-24 pt-[calc(var(--nav-h)+24px)]">
+      {/* Bloc 1 : padding-top inclut --safe-top (navbar fixe + encoche) —
+          aligné sur .pad-safe-top utilisé par les autres pages. */}
+      <main className="page-x pb-24" style={{ paddingTop: 'calc(var(--safe-top) + var(--nav-h) + 24px)' }}>
         <header className="mb-6 flex flex-wrap items-end justify-between gap-3">
           <div>
             <h1 className="flex items-center gap-2 text-[var(--fs-title)] font-bold leading-tight">

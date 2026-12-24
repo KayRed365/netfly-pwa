@@ -52,6 +52,16 @@
     --gap-row: clamp(28px, 3.4vw, 52px);
     --nav-h: 54px;
 
+    /* Bloc 1 (mission 24/12) — zones sûres définies POUR TOUS LES ÉCRANS.
+       Avant : --safe-top/--safe-bottom n'existaient qu'au-delà de 1920 px →
+       `calc(var(--safe-top) + var(--nav-h))` était invalide sur mobile/tablette
+       → padding-top: 0 → titre collé SOUS la navbar (Explorer, Live TV,
+       Watch Party) et padding-bottom du body invalide (contenu sous la
+       barre basse). env() vaut 0 sur écran sans encoche : aucun effet visuel
+       ailleurs ; la surcharge TV ≥1920 px ci-dessous reste en place. */
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+
     --fs-display: clamp(26px, 1.9vw + 14px, 50px);
     --fs-row: clamp(16px, 0.5vw + 12.5px, 22px);
     --fs-body: clamp(14px, 0.22vw + 12.6px, 16px);
