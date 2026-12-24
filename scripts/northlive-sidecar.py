@@ -144,6 +144,13 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(chunk)
         except (BrokenPipeError, ConnectionResetError):
             pass  # le lecteur a avorté : flux live, on coupe proprement
+        except Exception as e:
+            # Phase 3.4 : timeout lecture amont (nœud lent) ou erreur de
+            # transfert — la réponse déjà commencée ne peut pas être remplacée
+            # par un statut propre ; on TERMINE le corps ici (le BFF en
+            # chunked la retransmet tronquée et le player retentera le segment).
+            sys.stdout.write("[nl-sidecar] stream coupé: %s\n" % (str(e)[:120]))
+            sys.stdout.flush()
         finally:
             try:
                 r.close()

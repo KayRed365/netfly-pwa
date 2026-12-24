@@ -6,6 +6,7 @@ await ctx.addInitScript(() => { try { localStorage.setItem('nf_app_promo_off', '
 const page = await ctx.newPage();
 page.on('console', (m) => { const t = m.text(); if (/netfly|dbg|HLS|Error|error|warn|Live|lecture/i.test(t)) console.log('[console]', m.location().url?.slice(0,60), '::', t.slice(0, 220)); });
 page.on('requestfailed', (r) => console.log('[reqfail]', r.url().slice(0, 140), '::', r.failure()?.errorText));
+page.on('request', (r) => { const u=r.url(); if (/vstream/.test(u) && r.resourceType()!=='document') console.log('[REQ]', u.slice(0,120)); });
 page.on('response', (r) => { if (r.status() >= 400) console.log('[http'+r.status()+']', r.url().slice(0, 140)); });
 await ctx.route(/player\/stream\?url=/, async (route) => {
   const target = new URL(route.request().url()).searchParams.get('url') || '';

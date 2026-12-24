@@ -1190,14 +1190,18 @@ function vstreamWarm(masterUrl, origin) {
         // choisie — les fragments restaient froids).
         variantUrls.sort((a, b) => b.bw - a.bw);
         let warmed = 0;
-        for (const { url: vu } of variantUrls.slice(0, 2)) {
+        // Phase 3.4 (Bloc F) — les DEUX variantes chaudes en PARALLÈLE (l'ordre
+        // séquentiel doublait le délai) et 6 segments par variante (les nœuds
+        // lents servent des fragments de 6-8 Mo à ~7 s : 4 segments ne
+        // couvraient pas l'ABR + la reprise du live edge).
+        await Promise.all(variantUrls.slice(0, 2).map(async ({ url: vu }) => {
           try {
             const vr = await warmUpstreamFetch(vu);
-            if (!vr || !vr.ok) continue;
+            if (!vr || !vr.ok) return;
             const vtext = await vr.text();
-            if (!vtext.includes('#EXTM3U')) continue;
+            if (!vtext.includes('#EXTM3U')) return;
             const segLines = vtext.split('\n').map((l) => l.trim())
-              .filter((l) => l && !l.startsWith('#')).slice(0, 4);
+              .filter((l) => l && !l.startsWith('#')).slice(0, 6);
             await Promise.all(segLines.map(async (seg) => {
               const su = resolveUri(seg);
               try {
@@ -1208,8 +1212,8 @@ function vstreamWarm(masterUrl, origin) {
                 warmed++;
               } catch { /* segment indisponible : le player le re-demandera */ }
             }));
-          } catch { /* variante lente : on chauffe la suivante */ }
-        }
+          } catch { /* variante lente : ignorée */ }
+        }));
         console.log(`[vstream] warmed master + ${warmed} segment(s) : ${masterUrl.slice(0, 90)}`);
       } else {
         const segLines = text.split('\n').map((l) => l.trim())
@@ -1501,8 +1505,11 @@ async function handleVStream(req, res) {
     const headers = { ...SECURITY_HEADERS, ...cors, 'Content-Type': type, 'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes' };
     const contentRange = upstream.headers.get('content-range');
     if (status === 206 && contentRange) headers['Content-Range'] = contentRange;
-    const declaredLen = Number(upstream.headers.get('content-length') || 0);
-    if (declaredLen > 0) headers['Content-Length'] = declaredLen;
+    // Phase 3.4 — PAS de Content-Length en stream-through : le sidecar/amont
+    // peut couper avant la fin (timeout lecture 25 s sur un nœud lent). Une
+    // longueur déclarée non atteinte est une ERREUR DE PROTOCOLE en HTTP/2
+    // (ERR_HTTP2_PROTOCOL_ERROR constaté réel en prod sur Boomerang FHD) ;
+    // en chunked, une coupure amont est rétentable proprement par hls.js.
     if (req.method === 'HEAD') {
       res.writeHead(status, headers);
       try { upstream.body.cancel(); } catch { /* déjà fermé */ }
@@ -1835,16 +1842,30 @@ async function buildLiveCatalog() {
           northliveCount++;
         }
       };
-      const nlFetchPage = async (page) => {
+      const nlFetchPage = async (page, attempt = 1) => {
         try {
           const r = await fetch(`${NORTHLIVE_API}?route=tv&api_key=${encodeURIComponent(NORTHLIVE_API_KEY)}&page=${page}&per_page=50`, {
             headers: nlHeaders, signal: AbortSignal.timeout(15_000),
           });
-          if (!r.ok) { console.warn(`[live] northlive page ${page} HTTP ${r.status}`); return null; }
+          // Phase 3.4 — 5xx transitoire réel (24/12 : page 1 → HTTP 500 alors
+          // que la même URL répond 200 via curl 10 s plus tard) : UNE reprise
+          // après 2 s avant d'abandonner la page.
+          if (!r.ok) {
+            if (r.status >= 500 && attempt === 1) {
+              await new Promise((res) => setTimeout(res, 2000));
+              return nlFetchPage(page, 2);
+            }
+            console.warn(`[live] northlive page ${page} HTTP ${r.status}`);
+            return null;
+          }
           const j = await r.json();
           const items = Array.isArray(j?.data) ? j.data : (Array.isArray(j?.items) ? j.items : (Array.isArray(j?.channels) ? j.channels : []));
           return { items, totalPages: Number(j?.pagination?.total_pages || j?.meta?.total_pages || 0) };
         } catch (e) {
+          if (attempt === 1) {
+            await new Promise((res) => setTimeout(res, 2000));
+            return nlFetchPage(page, 2);
+          }
           console.warn(`[live] northlive page ${page} échec : ${String(e && e.message).slice(0, 80)}`);
           return null;
         }
@@ -2007,7 +2028,17 @@ async function loadLiveCatalog({ maxWaitMs = 0 } = {}) {
   if (liveCatCache.v) {
     if (!liveCatCache.inflight) {
       liveCatCache.inflight = buildLiveCatalog()
-        .then((v) => { liveCatCache.v = v; liveCatCache.t = Date.now(); return v; })
+        .then((v) => {
+          // Phase 3.4 — GARDE-FOU : une reconstruction qui aboutit à ZÉRO
+          // chaîne (amont + Northlive indisponibles simultanément, 5xx réel
+          // constaté 24/12) ne doit JAMAIS écraser le catalogue sain en cache
+          // — sinon toutes les rangées/fiches 404 jusqu'au redémarrage.
+          if (v.channels.length === 0 && liveCatCache.v && liveCatCache.v.channels.length > 0) {
+            console.warn(`[live] reconstruction vide ignorée — catalogue sain conservé (${liveCatCache.v.channels.length} chaînes)`);
+            return liveCatCache.v;
+          }
+          liveCatCache.v = v; liveCatCache.t = Date.now(); return v;
+        })
         .catch((e) => {
           console.warn(`[live] reconstruction catalogue échouée — cache périmé conservé : ${String(e && e.message).slice(0, 110)}`);
           return liveCatCache.v;
@@ -2126,7 +2157,11 @@ async function northliveResolveStream(slug, playerUrlHint, { preferVariant = '',
       // segment traverse relais → BFF → sidecar → nœud à froid (> 25 s sur
       // les chaînes lentes — Canal Family réel) : le watchdog tuait la
       // lecture avant la première image.
-      vstreamWarm(winner.url, `https://${req?.headers?.host || 'netfly.local'}`);
+      // Phase 3.4 — origine RÉELLE de la requête (le https forcé produisait
+      // un master mis en cache avec des URLs https://127.0.0.1:8321 en local
+      // — ERR_SSL_PROTOCOL_ERROR du lecteur ; en prod https partout, l'origine
+      // correcte reste neutre). Même logique que handleVStream.
+      vstreamWarm(winner.url, `${(req?.socket?.encrypted || req?.headers?.['x-forwarded-proto'] === 'https') ? 'https' : 'http'}://${req?.headers?.host || 'netfly.local'}`);
       return v;
     }
     for (const t of tried) console.warn(`[live] northlive variant ${t.slug} injoignable (${t.reason})`);
