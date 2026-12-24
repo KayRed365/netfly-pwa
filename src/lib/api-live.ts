@@ -62,7 +62,7 @@ export interface LiveCatalog {
  * quand sharp est présent), mis en cache navigateur 7 j, jamais de hotlink
  * refusé par l'hébergeur d'origine. `w` : 96 pour les cartes, 128 pour la fiche.
  */
-export function logoProxyUrl(logo: string | null | undefined, w: 96 | 128 = 96): string {
+export function logoProxyUrl(logo: string | null | undefined, w: 96 | 128 | 256 = 96): string {
   const u = String(logo || '').trim();
   if (!u) return '';
   if (!/^https?:\/\//i.test(u)) return u;

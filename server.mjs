@@ -7,6 +7,7 @@ import path from 'node:path';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import zlib from 'node:zlib';
+import { Readable } from 'node:stream';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 // Bloc 3 + 4.4 (mission 24/12) — canonisation/dédup + classement pays/catégorie
@@ -1071,7 +1072,26 @@ async function handleAudioStream(req, res, id) {
 // toutes les ~6 s) — seuls master et segments le sont.
 const VSTREAM_TTL = 8 * 60e3;
 const VSTREAM_MAX_BYTES = 96 * 1024 * 1024; // garde-fou mémoire (LRU)
-const vstreamCache = new Map(); // url -> { t, buf, type }
+// Phase 3.4 (Bloc F) — TTL court pour les playlists NORTHLIVE : leur URL
+// contient un jeton `tok=` valable ~300 s. L'ancienne TTL unique de 8 min
+// pouvait servir jusqu'à 8 min un master dont le jeton était EXPIRÉ (le
+// player bouclait sur un manifeste mort — « Aucune source ne répond » avec
+// un resolve pourtant ok). Le resolve re-fournit un master frais de toute
+// façon : 60 s de cache suffisent et couvrent le master + variantes.
+const VSTREAM_TTL_NORTHLIVE = 60e3;
+// Phase 3.4 (Bloc F) — plafond de mise en cache lors du STREAM-through : au-delà
+// (segments géants), on transmet sans cacher (le LRU de 96 Mo ne mérite pas
+// 3 segments de 7 Mo qui évinceraient 40 segments ParaTV utiles).
+const VSTREAM_TEE_MAX = 16 * 1024 * 1024;
+const vstreamCache = new Map(); // url -> { t, ttl, buf, type }
+
+function vstreamCacheTtl(url) {
+  try {
+    const h = new URL(url).hostname;
+    if (/(^|\.)northlive\.lol$/i.test(h)) return VSTREAM_TTL_NORTHLIVE;
+  } catch { /* URL déjà validée en amont */ }
+  return VSTREAM_TTL;
+}
 
 function vstreamCachePut(url, buf, type) {
   let total = 0;
@@ -1082,7 +1102,7 @@ function vstreamCachePut(url, buf, type) {
     total -= v ? v.buf.length : 0;
     vstreamCache.delete(oldest);
   }
-  vstreamCache.set(url, { t: Date.now(), buf, type });
+  vstreamCache.set(url, { t: Date.now(), ttl: vstreamCacheTtl(url), buf, type });
 }
 
 function vstreamTypeOf(url, ct) {
@@ -1372,7 +1392,9 @@ async function handleVStream(req, res) {
   const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Range', 'Access-Control-Expose-Headers': 'Content-Length, Content-Range' };
   const key = u.toString();
   const hit = vstreamCache.get(key);
-  if (hit && Date.now() - hit.t < VSTREAM_TTL) {
+  // Phase 3.4 — TTL PAR ENTRÉE (60 s Northlive, 8 min ailleurs) : un master
+  // dont le jeton est périmé n'est plus servi du cache.
+  if (hit && Date.now() - hit.t < (hit.ttl || vstreamCacheTtl(key))) {
     hit.t = Date.now();
     const type = hit.type;
     const full = hit.buf;
@@ -1425,7 +1447,14 @@ async function handleVStream(req, res) {
           timeoutMs: 30_000,
         });
       } else {
-        upstream = await fetch(key, { headers: upstreamHeaders, redirect: 'follow', signal: AbortSignal.timeout(30_000) });
+        // Phase 3.4 (Bloc F) — délai sur l'ENTÊTE seulement (time-to-first-
+        // byte) : le corps streamé vers le lecteur ne doit pas être avorté au
+        // bout de 30 s (VOD MP4 de plusieurs Go, segments live lents).
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(new Error('ttfb_timeout')), 30_000);
+        try {
+          upstream = await fetch(key, { headers: upstreamHeaders, redirect: 'follow', signal: ctrl.signal });
+        } finally { clearTimeout(t); }
       }
       if (upstream.ok && upstream.body) break;
       console.warn(`[vstream] upstream ${upstream.status} host=${u.host} essai=${attempt}/2 url=${u.pathname.slice(0, 80)}`);
@@ -1458,26 +1487,70 @@ async function handleVStream(req, res) {
       if (req.method === 'HEAD') return res.end();
       return res.end(body);
     }
-    // Segment / ressource binaire : cache + réponse (Range géré si demandé).
-    const buf = Buffer.from(await upstream.arrayBuffer());
-    if (buf.length < 24 * 1024 * 1024) vstreamCachePut(key, buf, vstreamTypeOf(key, ct));
+    // Phase 3.4 (Bloc F) — STREAM-THROUGH pour les segments : l'ancien code
+    // téléchargeait le segment ENTIERS avant de répondre (await arrayBuffer).
+    // Constat réel 24/12 (Boomerang FHD, node3.northlive.lol) : segments de
+    // 6,8 Mo — le player attendait le transfert COMPLET (jusqu'au timeout 30 s
+    // → 502 → « Aucune source ne répond »), alors que le premier octet arrive
+    // en ~1 s. On transmet désormais le corps à la volée (le player démarre
+    // pendant le transfert) tout en le « tee »-ant dans le cache pour les
+    // relectures/reprises — avec un plafond (VSTREAM_TEE_MAX) pour ne pas
+    // évincer le LRU des petits segments ParaTV.
     const type = vstreamTypeOf(key, ct);
-    const range = req.headers.range;
-    if (range) {
-      const m = /^bytes=(\d+)-(\d*)$/.exec(range);
-      if (m) {
-        const start = Number(m[1]);
-        const end = m[2] ? Math.min(Number(m[2]), buf.length - 1) : buf.length - 1;
-        if (start <= end && start < buf.length) {
-          res.writeHead(206, { ...SECURITY_HEADERS, ...cors, 'Content-Type': type, 'Content-Length': end - start + 1, 'Content-Range': `bytes ${start}-${end}/${buf.length}`, 'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes' });
-          return res.end(buf.subarray(start, end + 1));
-        }
-      }
+    const status = upstream.status === 206 ? 206 : 200;
+    const headers = { ...SECURITY_HEADERS, ...cors, 'Content-Type': type, 'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes' };
+    const contentRange = upstream.headers.get('content-range');
+    if (status === 206 && contentRange) headers['Content-Range'] = contentRange;
+    const declaredLen = Number(upstream.headers.get('content-length') || 0);
+    if (declaredLen > 0) headers['Content-Length'] = declaredLen;
+    if (req.method === 'HEAD') {
+      res.writeHead(status, headers);
+      try { upstream.body.cancel(); } catch { /* déjà fermé */ }
+      return res.end();
     }
-    res.writeHead(200, { ...SECURITY_HEADERS, ...cors, 'Content-Type': type, 'Content-Length': buf.length, 'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes' });
-    if (req.method === 'HEAD') return res.end();
-    return res.end(buf);
+    res.writeHead(status, headers);
+    await new Promise((resolvePipe) => {
+      const teeChunks = [];
+      let teeTotal = 0;
+      // Cache possible tant qu'on ne dépasse pas le plafond et qu'on connaît
+      // la fin (taille déclarée ou fin de flux).
+      let teeOk = !req.headers.range; // une requête Range partielle ne va pas en cache
+      let done = false;
+      const finish = () => { if (!done) { done = true; resolvePipe(); } };
+      // undici livre un Web ReadableStream : conversion en flux Node pour
+      // pipe + backpressure (pause/resume) vers la socket du lecteur.
+      const reader = Readable.fromWeb(upstream.body);
+      reader.on('error', () => { try { res.end(); } catch { /* socket morte */ } finish(); });
+      res.on('close', () => {
+        // Le lecteur a avorté (navigation, changement de chaîne) : on coupe
+        // l'amont pour libérer le nœud Northlive (segment de 7 Mo inutile).
+        try { reader.destroy(); } catch { /* déjà détruit */ }
+        finish();
+      });
+      reader.on('data', (chunk) => {
+        if (teeOk) {
+          teeTotal += chunk.length;
+          if (teeTotal > VSTREAM_TEE_MAX) { teeOk = false; teeChunks.length = 0; }
+          else teeChunks.push(chunk);
+        }
+        // backpressure : write() false → on met en pause le lecteur amont
+        const ok = res.write(chunk);
+        if (!ok) {
+          reader.pause();
+          res.once('drain', () => reader.resume());
+        }
+      });
+      reader.on('end', () => {
+        if (teeOk && teeTotal > 0) vstreamCachePut(key, Buffer.concat(teeChunks), type);
+        res.end();
+        finish();
+      });
+    });
+    return;
   } catch (e) {
+    // En-têtes déjà envoyés (stream-through) : impossible de renvoyer un statut
+    // propre — on coupe simplement la connexion (le player retentera le segment).
+    if (res.headersSent) { try { res.end(); } catch { /* socket morte */ } return; }
     return send(res, 502, `vstream error ${String(e && e.message).slice(0, 120)}`, { 'Content-Type': 'text/plain', ...cors });
   } finally {
     if (warm) vstreamWarm(key, origin);
@@ -1574,12 +1647,25 @@ setInterval(() => void nlSidecarCheck(), 30_000);
 /** Fetch d'une URL MÉDIA Northlive avec empreinte navigateur (sidecar).
  *  Les en-têtes (Range notamment) sont transmis tels quels au sidecar. */
 async function nlMediaFetch(url, { referer = 'northlive.lol', headers = {}, timeoutMs = 25_000 } = {}) {
-  if (nlSidecarUp) {
-    const b64 = Buffer.from(url).toString('base64url');
-    return fetch(`${NL_SIDECAR_URL}/get?url=${encodeURIComponent(b64)}&ref=${encodeURIComponent(referer)}`, { headers, signal: AbortSignal.timeout(timeoutMs) });
+  // Phase 3.4 (Bloc F) — le délai ne porte plus que sur l'ENTÊTE de réponse
+  // (time-to-first-byte). L'ancien AbortSignal.timeout(timeoutMs) tuait aussi
+  // le CORPS : un segment Northlive de 6,8 Mo qui mettait >30 s à transiter
+  // était avorté en pleine lecture → 502 côté /vstream → « Aucune source ne
+  // répond ». Désormais : abort si l'entête n'arrive pas à temps, puis le
+  // corps coule librement (borné par les timeouts socket et le lecteur).
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('ttfb_timeout')), timeoutMs);
+  try {
+    if (nlSidecarUp) {
+      const b64 = Buffer.from(url).toString('base64url');
+      const r = await fetch(`${NL_SIDECAR_URL}/get?url=${encodeURIComponent(b64)}&ref=${encodeURIComponent(referer)}`, { headers, signal: controller.signal });
+      return r;
+    }
+    // Repli : fetch direct (l'API JSON passe ; les nœuds média peuvent 403).
+    return await fetch(url, { headers: { 'User-Agent': NORTHLIVE_UA, Referer: referer ? `https://${referer}/` : undefined, Origin: referer ? `https://${referer}` : undefined, ...headers }, signal: controller.signal, redirect: 'follow' });
+  } finally {
+    clearTimeout(timer);
   }
-  // Repli : fetch direct (l'API JSON passe ; les nœuds média peuvent 403).
-  return fetch(url, { headers: { 'User-Agent': NORTHLIVE_UA, Referer: referer ? `https://${referer}/` : undefined, Origin: referer ? `https://${referer}` : undefined, ...headers }, signal: AbortSignal.timeout(timeoutMs) });
 }
 
 // Normalisation d'appariement EPG ↔ catalogue (identique côté build script) :
@@ -1678,10 +1764,13 @@ function liveEpgNowNext(epgId, nowSec = Math.floor(Date.now() / 1000)) {
 // --- Catalogue live fusionné (amont ParaTV + Northlive) ------------------
 const LIVE_CAT_TTL = 15 * 60 * 1000;
 const liveCatCache = { t: 0, v: null, inflight: null };
-async function loadLiveCatalog() {
-  if (liveCatCache.v && Date.now() - liveCatCache.t < LIVE_CAT_TTL) return liveCatCache.v;
-  if (liveCatCache.inflight) return liveCatCache.inflight;
-  liveCatCache.inflight = (async () => {
+// Phase 3.4 (Bloc A) — CONSTRUCTION décorrélée du chargement : la reconstruction
+// (amont ParaTV + 18 pages Northlive + Mewdew + dédup + appariement EPG) prend
+// 15-25 s mesuré réel. Elle ne doit JAMAIS être payée par une requête quand un
+// catalogue (même périmé) est disponible : les requêtes reçoivent le cache
+// périmé INSTANTANÉMENT pendant qu'un worker reconstruit en arrière-plan.
+async function buildLiveCatalog() {
+  {
     const channels = [];
     // 1) Catalogue amont (ParaTV/Samsung, ~3 400 chaînes M3U8 directs).
     if (API_UPSTREAM && API_KEY) {
@@ -1716,42 +1805,67 @@ async function loadLiveCatalog() {
     //    JSON répond au fetch Node standard (seuls les nœuds MÉDIA exigent le
     //    sidecar TLS). Pipelines résolus au clic, jamais d'URL m3u8 ni
     //    d'api_key exposées au client.
+    //    Phase 3.4 (Bloc A) — pages 2..N récupérées EN PARALLÈLE (paquets de
+    //    6) : l'ancienne boucle séquentielle faisait jusqu'à 30 × (latence
+    //    amont) — jusqu'à plusieurs MINUTES quand l'amont rame, c'était LA
+    //    cause des « Chauds maintenant » à ~10 min sans cache.
     let northliveCount = 0;
     if (NORTHLIVE_API_KEY) {
-      try {
-        const nlHeaders = {
-          Accept: 'application/json',
-          Referer: `${NORTHLIVE_ORIGIN}/`,
-          Origin: NORTHLIVE_ORIGIN,
-          'User-Agent': NORTHLIVE_UA,
-          'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.8',
-        };
-        for (let page = 1; page <= 30 && northliveCount < 2000; page++) {
+      const nlHeaders = {
+        Accept: 'application/json',
+        Referer: `${NORTHLIVE_ORIGIN}/`,
+        Origin: NORTHLIVE_ORIGIN,
+        'User-Agent': NORTHLIVE_UA,
+        'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.8',
+      };
+      const nlPushItems = (items) => {
+        for (const it of items) {
+          const slug = String(it?.slug || '').trim();
+          const name = String(it?.name || '').trim();
+          if (!slug || !name) continue;
+          const [cat, catId] = nlCategoryOf(name, it?.category);
+          channels.push({
+            name, newsid: `nl-${slug}`, slug: `nl-${slug}`, logo: String(it?.logo || ''),
+            category: cat, category_id: catId,
+            country: nlCountryOf(name, slug, it?.country) || null,
+            country_code: nlCountryOf(name, slug, it?.country),
+            player_url: String(it?.player_url || ''), url: '', live: true,
+            source: 'northlive', epgId: null,
+          });
+          northliveCount++;
+        }
+      };
+      const nlFetchPage = async (page) => {
+        try {
           const r = await fetch(`${NORTHLIVE_API}?route=tv&api_key=${encodeURIComponent(NORTHLIVE_API_KEY)}&page=${page}&per_page=50`, {
             headers: nlHeaders, signal: AbortSignal.timeout(15_000),
           });
-          if (!r.ok) { console.warn(`[live] northlive page ${page} HTTP ${r.status} — arrêt pagination`); break; }
+          if (!r.ok) { console.warn(`[live] northlive page ${page} HTTP ${r.status}`); return null; }
           const j = await r.json();
           const items = Array.isArray(j?.data) ? j.data : (Array.isArray(j?.items) ? j.items : (Array.isArray(j?.channels) ? j.channels : []));
-          for (const it of items) {
-            const slug = String(it?.slug || '').trim();
-            const name = String(it?.name || '').trim();
-            if (!slug || !name) continue;
-            const [cat, catId] = nlCategoryOf(name, it?.category);
-            channels.push({
-              name, newsid: `nl-${slug}`, slug: `nl-${slug}`, logo: String(it?.logo || ''),
-              category: cat, category_id: catId,
-              country: nlCountryOf(name, slug, it?.country) || null,
-              country_code: nlCountryOf(name, slug, it?.country),
-              player_url: String(it?.player_url || ''), url: '', live: true,
-              source: 'northlive', epgId: null,
-            });
-            northliveCount++;
-          }
-          const totalPages = Number(j?.pagination?.total_pages || j?.meta?.total_pages || 0);
-          if (!items.length || (totalPages && page >= totalPages)) break;
+          return { items, totalPages: Number(j?.pagination?.total_pages || j?.meta?.total_pages || 0) };
+        } catch (e) {
+          console.warn(`[live] northlive page ${page} échec : ${String(e && e.message).slice(0, 80)}`);
+          return null;
         }
-        console.log(`[live] northlive : ${northliveCount} chaînes récupérées (catalogue complet)`);
+      };
+      try {
+        // Page 1 d'abord : elle révèle total_pages pour paralléliser le reste.
+        const p1 = await nlFetchPage(1);
+        if (p1) {
+          nlPushItems(p1.items);
+          const totalPages = Math.min(p1.totalPages || 1, 30);
+          if (p1.items.length && totalPages > 1 && northliveCount < 2000) {
+            const restPages = [];
+            for (let p = 2; p <= totalPages && northliveCount < 2000; p++) restPages.push(p);
+            const BATCH = 6;
+            for (let i = 0; i < restPages.length; i += BATCH) {
+              const results = await Promise.all(restPages.slice(i, i + BATCH).map(nlFetchPage));
+              for (const res of results) if (res) nlPushItems(res.items);
+            }
+          }
+        }
+        console.log(`[live] northlive : ${northliveCount} chaînes récupérées (catalogue complet, pages parallèles)`);
       } catch (e) {
         console.warn(`[live] northlive injoignable : ${String(e && e.message).slice(0, 90)}`);
       }
@@ -1879,9 +1993,41 @@ async function loadLiveCatalog() {
     liveCatCache.t = Date.now();
     console.log(`[live] catalogue fusionné : ${channels.length} chaînes logiques (amont+nl brutes ${preDedup} · dédup ${dupMerged} · northlive ${northliveCount} · EPG apparié ${matched})`);
     return v;
-  })();
-  try { return await liveCatCache.inflight; }
-  finally { liveCatCache.inflight = null; }
+  }
+}
+// Phase 3.4 (Bloc A) — chargement « jamais > 2 s » :
+//  · cache frais        → servi immédiatement (chemin nominal, <1 ms) ;
+//  · cache PÉRMÉ        → servi immédiatement (stale) + reconstruction en
+//    tâche de fond (une seule à la fois) : aucune requête n'attend les
+//    15-25 s de build ;
+//  · AUCUN cache (boot) → on attend la construction, mais `maxWaitMs` borne
+//    l'attente d'un appelant (le préchauffage au boot rend ce cas rare).
+async function loadLiveCatalog({ maxWaitMs = 0 } = {}) {
+  if (liveCatCache.v && Date.now() - liveCatCache.t < LIVE_CAT_TTL) return liveCatCache.v;
+  if (liveCatCache.v) {
+    if (!liveCatCache.inflight) {
+      liveCatCache.inflight = buildLiveCatalog()
+        .then((v) => { liveCatCache.v = v; liveCatCache.t = Date.now(); return v; })
+        .catch((e) => {
+          console.warn(`[live] reconstruction catalogue échouée — cache périmé conservé : ${String(e && e.message).slice(0, 110)}`);
+          return liveCatCache.v;
+        })
+        .finally(() => { liveCatCache.inflight = null; });
+    }
+    return liveCatCache.v;
+  }
+  if (!liveCatCache.inflight) {
+    liveCatCache.inflight = buildLiveCatalog()
+      .then((v) => { liveCatCache.v = v; liveCatCache.t = Date.now(); return v; })
+      .finally(() => { liveCatCache.inflight = null; });
+  }
+  if (maxWaitMs > 0) {
+    return await Promise.race([
+      liveCatCache.inflight,
+      new Promise((resolve) => setTimeout(() => resolve(null), maxWaitMs)),
+    ]);
+  }
+  return await liveCatCache.inflight;
 }
 
 // --- Résolution de flux Northlive v2 (mission 4.3 + Bloc 5) ---------------
@@ -2073,9 +2219,13 @@ async function handleLiveEpg(req, res, u) {
 // Chauds : programmes EN COURS dans les catégories à forte audience
 // (Sport > Info > Cinéma), bonus prime time 19h-23h Paris + liste éditoriale.
 const LIVE_HOT_NAMES = ['tf1', 'france2', 'm6', 'bfmtv', 'cnews', 'lci', 'beinsports1', 'canal+', 'rmcsport', 'eurosport1', 'w9', 'tmc', 'rmcdecouverte'];
-async function handleLiveTrending(req, res) {
-  const cat = await loadLiveCatalog();
-  await loadLiveEpg();
+// Phase 3.4 (Bloc A) — INSTANTANÉ « Chauds maintenant » précalculé :
+// le scoring (parcours des ~2 800 chaînes × EPG) est fait en tâche de fond
+// (boot + toutes les 4 min), jamais pendant la requête. La requête répond en
+// <5 ms avec le dernier instantané — même périmé — tandis qu'une
+// reconstruction est lancée si besoin (stale-while-revalidate).
+const liveTrendingSnap = { t: 0, v: null, building: null };
+function buildTrendingPayload(cat) {
   const nowSec = Math.floor(Date.now() / 1000);
   const parisHour = Number(new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', hour12: false, timeZone: 'Europe/Paris' }).format(nowSec * 1000));
   const scored = [];
@@ -2095,11 +2245,37 @@ async function handleLiveTrending(req, res) {
   }
   scored.sort((a, b) => b.score - a.score);
   const top = scored.slice(0, 24);
-  const body = {
-    total: top.length,
-    items: top.map((x) => ({ ...liveChannelShape(x.channel), epg: { now: x.now, next: x.next } })),
-  };
-  return send(res, 200, JSON.stringify(body), { ...liveCors(), 'Cache-Control': 'public, max-age=120' });
+  return { total: top.length, items: top.map((x) => ({ ...liveChannelShape(x.channel), epg: { now: x.now, next: x.next } })), server_now: nowSec };
+}
+function refreshTrendingInBackground() {
+  if (liveTrendingSnap.building) return liveTrendingSnap.building;
+  liveTrendingSnap.building = (async () => {
+    const cat = await loadLiveCatalog();
+    if (!cat) return;
+    await loadLiveEpg();
+    liveTrendingSnap.v = buildTrendingPayload(cat);
+    liveTrendingSnap.t = Date.now();
+    console.log(`[live] instantané trending reconstruit : ${liveTrendingSnap.v.total} chaînes (${new Date().toISOString().slice(11, 19)})`);
+  })().catch((e) => console.warn(`[live] trending background échec : ${String(e && e.message).slice(0, 100)}`))
+    .finally(() => { liveTrendingSnap.building = null; });
+  return liveTrendingSnap.building;
+}
+async function handleLiveTrending(req, res) {
+  const FRESH_MS = 120_000; // l'EPG bouge : recalcul léger toutes les 2 min max
+  const age = Date.now() - liveTrendingSnap.t;
+  if (!liveTrendingSnap.v || age > FRESH_MS) refreshTrendingInBackground();
+  if (liveTrendingSnap.v) {
+    return send(res, 200, JSON.stringify(liveTrendingSnap.v), { ...liveCors(), 'Cache-Control': 'public, max-age=30' });
+  }
+  // Froid total (boot sans préchauffage terminé) : budget court — on ne fait
+  // JAMAIS attendre la construction complète au fil de la requête. Repli
+  // honnête `pending:true` : le client peut re-tenter dans quelques secondes.
+  const cat = await loadLiveCatalog({ maxWaitMs: 1500 });
+  if (!cat) return send(res, 200, JSON.stringify({ total: 0, items: [], pending: true }), { ...liveCors(), 'Cache-Control': 'no-store' });
+  const v = buildTrendingPayload(cat);
+  liveTrendingSnap.v = v;
+  liveTrendingSnap.t = Date.now();
+  return send(res, 200, JSON.stringify(v), { ...liveCors(), 'Cache-Control': 'public, max-age=30' });
 }
 // --- Bloc 6 (mission 24/12) — ÉVÉNEMENTS CHAUDS avec vraies images --------
 // Sources gratuites réelles (testées du jour) :
@@ -2504,6 +2680,14 @@ async function handleLiveStatus(req, res) {
     epg: { loaded: Boolean(epg), generated_at: epg?.generated_at || null, channels: epg?.channels.size || 0, source: LIVE_EPG_URL ? 'url' : (fs.existsSync(LIVE_EPG_FILE) ? 'file' : 'none') },
     catalog: { total: cat?.channels.length ?? 0, northlive: cat?.northliveCount ?? 0, matched_epg: cat?.matchedEpg ?? 0, dedup_merged: cat?.dedupMerged ?? 0 },
     logos: (() => { const l = cat?.channels || []; const withLogo = l.filter((c) => c.logo).length; return { with: withLogo, total: l.length }; })(),
+    // Phase 3.4 (Bloc A) — santé du précalcul : l'instantané trending doit
+    // être prêt (préchauffe boot) ; age_s révèle un worker bloqué.
+    trending: {
+      ready: Boolean(liveTrendingSnap.v),
+      total: liveTrendingSnap.v?.total ?? 0,
+      age_s: liveTrendingSnap.t ? Math.round((Date.now() - liveTrendingSnap.t) / 1000) : null,
+      building: Boolean(liveTrendingSnap.building),
+    },
     northlive_key: Boolean(NORTHLIVE_API_KEY),
     northlive_sidecar: nlSidecarUp,
     northlive_sidecar_error: nlSidecarError || null,
@@ -2616,4 +2800,35 @@ http.createServer((req, res) => {
   // Bloc 4.1 : sidecar TLS Northlive — démarré AVEC le serveur (le repli
   // « fetch direct » reste automatique si python3 ou curl_cffi manque).
   nlSpawnSidecar();
+  // Phase 3.4 (Bloc A) — PRÉCHAUFFE LIVE au démarrage : catalogue + EPG +
+  // instantané trending + événements chauds construits EN TÂCHE DE FOND dès
+  // le boot. Le premier utilisateur ne paie plus la chaîne froide (23 s
+  // mesuré réel, jusqu'à ~10 min quand la pagination amont rame) : les
+  // requêtes reçoivent l'instantané immédiatement (ou un repli `pending`).
+  const prewarmLive = async () => {
+    const t0 = Date.now();
+    try {
+      const cat = await loadLiveCatalog();
+      await loadLiveEpg();
+      if (cat) { liveTrendingSnap.v = buildTrendingPayload(cat); liveTrendingSnap.t = Date.now(); }
+      console.log(`[live] préchauffe terminée en ${((Date.now() - t0) / 1000).toFixed(1)} s (catalogue ${cat?.channels.length ?? 0} · trending ${liveTrendingSnap.v?.total ?? 0})`);
+    } catch (e) {
+      console.warn(`[live] préchauffe échec (non bloquant) : ${String(e && e.message).slice(0, 120)}`);
+    }
+    try { await fetchHotEvents(); } catch { /* non bloquant */ }
+  };
+  void prewarmLive();
+  // Rafraîchissement en tâche de fond : le catalogue TTL 15 min, l'instantané
+  // trending 2 min et les événements chauds (cache interne 10 min) sont
+  // recalculés HORS requête — plus jamais une rangée qui attend.
+  setInterval(() => {
+    void refreshTrendingInBackground();
+    void fetchHotEvents().catch(() => undefined);
+  }, 4 * 60_000);
+  // EPG XMLTVFr : le fichier amont est régénéré chaque jour (workflow) — on
+  // le re-télécharge toutes les 6 h pour rester à jour sans reboot.
+  setInterval(() => {
+    liveEpgPromise = null;
+    void loadLiveEpg();
+  }, 6 * 3600_000);
 });

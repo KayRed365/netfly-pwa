@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Info, Play, Star } from 'lucide-react';
 import type { LiveChannel, LiveNowNext } from '@/lib/api-live';
 import { formatHours, logoProxyUrl, liveNowNextAt, liveProgressPct } from '@/lib/api-live';
@@ -12,10 +13,14 @@ import { CountryFlag } from '@/components/ui/channel-card';
  *  - DESKTOP (hover/focus) : la carte se RETOURNE (flip 3D) pour révéler le
  *    programme en cours (titre, horaires, progression), une description courte,
  *    la catégorie/pays et les boutons « Voir la fiche » / « Regarder » ;
+ *    Phase 3.4 (Bloc B) : la MINIATURE du programme en cours se révèle en
+ *    fondu progressif (dégradé « graduation » type Apple) pendant le survol —
+ *    chargée UNIQUEMENT au survol (une requête par carte survolée, proxy BFF
+ *    cache 7 j : zéro coût au repos, même sur la grille de 2 800 chaînes) ;
  *  - MOBILE (pas de hover) : carte légère, TAP = fiche /live/<slug> (l'info
  *    complète vit sur la fiche, validée) ;
  *  - les visuels du programme restent dans le HERO et la FICHE /live/<slug>
- *    (autorisés et souhaités — jamais sur la grille).
+ *    (autorisés et souhaités — jamais au repos sur la grille).
  *
  * Phase 3.3 (Blocs B + D) : logo servi par le proxy BFF (WebP, cache 7 j) et
  * progression recalculée à chaque tick d'horloge (plus JAMAIS de barre figée
@@ -42,13 +47,34 @@ export function LiveChannelCard({ channel, epg, fav, nowSec, onClick, onPlay, on
   const pct = now ? liveProgressPct(now, t) : 0;
   const slug = String(channel.slug || channel.newsid || channel.name);
   const goDetail = () => onClick(channel);
+  // Phase 3.4 (Bloc B) — preview progressive : l'icône EPG du programme en
+  // cours n'est montée qu'au premier survol/focus (dégradé d'apparition en
+  // CSS). Une fois chargée elle reste (cache navigateur) — pas de re-fetch.
+  const [previewOn, setPreviewOn] = useState(false);
+  const previewUrl = now?.icon ? logoProxyUrl(now.icon, 256) : '';
 
   return (
     <div className="live-card-wrap" data-testid="live-card">
-      <div className="live-flip">
+      <div
+        className="live-flip"
+        onMouseEnter={() => { if (previewUrl) setPreviewOn(true); }}
+        onFocusCapture={() => { if (previewUrl) setPreviewOn(true); }}
+      >
         {/* ---------- Face avant : sobre (logo + nom + badge) ---------- */}
         <button type="button" className="live-card" onClick={goDetail} aria-label={`${channel.name} — voir la fiche de la chaîne`}>
           <span className="live-card-thumb">
+            {previewOn && previewUrl ? (
+              <img
+                src={previewUrl}
+                alt=""
+                loading="lazy"
+                decoding="async"
+                className="live-card-preview"
+                data-testid="live-card-preview"
+                onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
+              />
+            ) : null}
+            <span className="live-card-preview-shade" aria-hidden />
             {channel.logo ? (
               <img
                 src={logoProxyUrl(channel.logo)}
@@ -163,5 +189,74 @@ export function LiveRowSkeleton({ title, testId }: { title: string; testId?: str
         ))}
       </div>
     </section>
+  );
+}
+
+/**
+ * Phase 3.4 (Bloc D) — PAGINATION AVANCÉE de la grille TV en direct.
+ * Remplace le chargement incrémental (« Charger les chaînes », source de bugs
+ * de scroll) par un contrôle de page dans la DA Netfly : flèches ‹ ›, numéros
+ * de page avec ellipses (1 … p-1 p p+1 … N), libellé « Page X sur Y · N chaînes ».
+ * Accessible : aria-current sur la page courante, aria-labels explicites.
+ */
+export function LivePagination({ page, totalPages, total, onPage }: {
+  page: number;
+  totalPages: number;
+  total: number;
+  onPage: (p: number) => void;
+}) {
+  if (totalPages <= 1) return null;
+  // Fenêtre de numéros : toujours 1 et N visibles, 2 voisins autour de p.
+  const nums: (number | '…')[] = [];
+  const win = [page - 1, page, page + 1].filter((p) => p >= 1 && p <= totalPages);
+  let last = 0;
+  for (const p of [1, ...win, totalPages]) {
+    if (p - last > 1) nums.push('…');
+    if (!nums.includes(p)) nums.push(p);
+    last = p;
+  }
+  return (
+    <nav className="live-pagination" data-testid="live-pagination" aria-label="Pagination des chaînes">
+      <button
+        type="button"
+        className="live-page-arrow"
+        onClick={() => onPage(page - 1)}
+        disabled={page <= 1}
+        aria-label="Page précédente"
+        data-testid="live-page-prev"
+      >
+        ‹
+      </button>
+      {nums.map((n, i) =>
+        n === '…' ? (
+          <span key={`e${i}`} className="live-page-ellipsis" aria-hidden>…</span>
+        ) : (
+          <button
+            key={n}
+            type="button"
+            className={`live-page-num ${n === page ? 'on' : ''}`}
+            onClick={() => onPage(n)}
+            aria-current={n === page ? 'page' : undefined}
+            aria-label={`Page ${n}`}
+            data-testid={`live-page-${n}`}
+          >
+            {n}
+          </button>
+        )
+      )}
+      <button
+        type="button"
+        className="live-page-arrow"
+        onClick={() => onPage(page + 1)}
+        disabled={page >= totalPages}
+        aria-label="Page suivante"
+        data-testid="live-page-next"
+      >
+        ›
+      </button>
+      <span className="live-page-label" data-testid="live-page-label">
+        Page {page} sur {totalPages} · {total} chaînes
+      </span>
+    </nav>
   );
 }

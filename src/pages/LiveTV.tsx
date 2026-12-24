@@ -1,13 +1,13 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Radio, Search, ChevronDown, Globe, Tv, CalendarClock, LayoutGrid, Sparkles } from 'lucide-react';
+import { Radio, Search, ChevronDown, ChevronLeft, ChevronRight, Globe, Tv, CalendarClock, LayoutGrid, Sparkles, Play } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import ChannelCard, { CountryFlag } from '@/components/ui/channel-card';
 import { ChannelCardSkeleton } from '@/components/ui/custom-skeleton';
 import LivePlayer from '@/components/live/LivePlayer';
 import LiveHero from '@/components/live/LiveHero';
 import LiveEventsHero from '@/components/live/LiveEventsHero';
-import { LiveChannelCard, LiveRow, LiveRowSkeleton } from '@/components/live/live-cards';
+import { LiveChannelCard, LiveRow, LiveRowSkeleton, LivePagination } from '@/components/live/live-cards';
 import CreateRoomModal from '@/components/watch-party/CreateRoomModal';
 import WatchPartyPlayer from '@/components/watch-party/WatchPartyPlayer';
 import { type Channel, type LiveChannels } from '@/lib/api';
@@ -62,11 +62,14 @@ export default function LiveTV() {
   const [country, setCountry] = useState('all');
   const [query, setQuery] = useState('');
   const [flagsOpen, setFlagsOpen] = useState(false);
-  const [visibleCount, setVisibleCount] = useState(PAGE);
+  // Phase 3.4 (Bloc D) — pagination avancée : page courante de la grille
+  // (PAGE chaînes par page), contrôle numéros + flèches + « page X sur Y ».
+  const [page, setPage] = useState(1);
   const [selectedChannel, setSelectedChannel] = useState<LiveChannel | null>(null);
   const [showWatchPartyModal, setShowWatchPartyModal] = useState(false);
   const [activeWatchRoom, setActiveWatchRoom] = useState<WatchRoom | null>(null);
-  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  // Ancre de repositionnement au changement de page (zéro perte de scroll).
+  const gridTopRef = useRef<HTMLDivElement | null>(null);
 
   // Phase 3 — EPG « maintenant » (id EPG -> now/next), rafraîchi toutes les 45 s.
   const [epg, setEpg] = useState<Record<string, LiveNowNext | null>>({});
@@ -279,26 +282,27 @@ export default function LiveTV() {
     });
   }, [kidChannels, category, country, query, epg]);
 
-  useEffect(() => {
-    setVisibleCount(PAGE);
-  }, [category, country, query]);
-
-  useEffect(() => {
-    const node = sentinelRef.current;
-    if (!node) return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting) {
-          setVisibleCount((n) => Math.min(n + PAGE, filtered.length));
-        }
-      },
-      { rootMargin: '600px 0px' }
-    );
-    io.observe(node);
-    return () => io.disconnect();
+  /* Phase 3.4 (Bloc D) — PAGINATION AVANCÉE : le chargement incrémental au
+   * scroll (IntersectionObserver + « Charger les chaînes ») est remplacé par
+   * un contrôle de page complet (numéros + flèches + « page X sur Y ») dans
+   * la DA Netfly. Zéro bug de scroll/perte de position : chaque changement de
+   * page replace la grille en haut (scrollIntoView), le EPG suit la page
+   * affichée (cascade par lots, inchangée). */
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE));
+  const goToPage = useCallback((p: number) => {
+    setPage(Math.min(Math.max(1, p), Math.max(1, Math.ceil(filtered.length / PAGE))));
+    // Repositionnement stable : le haut de la grille reste visible.
+    gridTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, [filtered.length]);
 
-  const displayed = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount]);
+  useEffect(() => {
+    setPage(1);
+  }, [category, country, query]);
+
+  const displayed = useMemo(
+    () => filtered.slice((page - 1) * PAGE, (page - 1) * PAGE + PAGE),
+    [filtered, page]
+  );
 
   // EPG de la grille : uniquement la partiel affichée (cascade réelle — les
   // cartes se remplissent au fil du scroll, jamais 3 390 ids d'un coup).
@@ -496,13 +500,19 @@ export default function LiveTV() {
 
             {/* Bloc 6 — rangée « Chauds » : événements avec VRAIES images
                 (affiche TheSportsDB, icône XMLTVFr), heure et chaîne. Un
-                événement sans chaîne s'affiche sans CTA de lecture. */}
+                événement sans chaîne s'affiche sans CTA de lecture.
+                Phase 3.4 (Bloc B) — la carte se RETOURNE au survol comme les
+                cartes VOD/Live : face arrière = sport/ligue, horaires complets,
+                chaîne diffusante + bouton « Voir la fiche ». */}
             {!kidsMode && hotEvents.length > 0 ? (
               <LiveRow title="Événements chauds" testId="live-row-hotevents">
                 {hotEvents.slice(0, 14).map((ev, i) => {
                   const chan = ev.channels[0] || null;
                   const img = ev.image || ev.fighters[0] || '';
-                  const body = (
+                  // Comportement clic inchangé (non-régression Bloc 6) : fiche
+                  // de la chaîne diffusante avec lecture immédiate (?play=1).
+                  const openDetailEv = () => { if (chan) watchHotEvent(String(chan.slug || chan.newsid || chan.name)); };
+                  const front = (
                     <>
                       <span className="live-hotevent-media">
                         {img ? (
@@ -535,15 +545,40 @@ export default function LiveTV() {
                   );
                   return (
                     <div className="live-row-item" key={`hot-ev-${i}-${ev.start}`}>
-                      {chan ? (
-                        <button type="button" className="live-hotevent" onClick={() => watchHotEvent(String(chan.slug || chan.newsid || chan.name))} data-testid="live-hotevent-card">
-                          {body}
-                        </button>
-                      ) : (
-                        <div className="live-hotevent is-muted" data-testid="live-hotevent-card">
-                          {body}
+                      <div className="live-hotevent-wrap">
+                        <div className="live-hotevent-flip">
+                          {chan ? (
+                            <button type="button" className="live-hotevent" onClick={openDetailEv} data-testid="live-hotevent-card">
+                              {front}
+                            </button>
+                          ) : (
+                            <div className="live-hotevent is-muted" data-testid="live-hotevent-card">
+                              {front}
+                            </div>
+                          )}
+                          <div className="live-hotevent-back" aria-hidden>
+                            <span className="live-hotevent-back-sport">
+                              {ev.sport || 'Sport'}
+                              {ev.league ? ` · ${ev.league}` : ''}
+                            </span>
+                            <span className="live-hotevent-back-title">{ev.title}</span>
+                            <span className="live-hotevent-back-when">
+                              <CalendarClock className="h-3.5 w-3.5" strokeWidth={1.8} />
+                              {formatHours(ev.start, ev.stop)}
+                              {ev.start <= Date.now() / 1000 && ev.stop > Date.now() / 1000 ? ' · En direct' : ''}
+                            </span>
+                            <span className="live-hotevent-back-chan">
+                              {chan ? `Diffusé sur ${chan.name}` : 'Aucune chaîne de notre catalogue ne le diffuse'}
+                            </span>
+                            {chan ? (
+                              <span className="live-hotevent-back-cta">
+                                <Play className="h-3 w-3 fill-current" strokeWidth={1.8} />
+                                Voir la fiche
+                              </span>
+                            ) : null}
+                          </div>
                         </div>
-                      )}
+                      </div>
                     </div>
                   );
                 })}
@@ -653,8 +688,9 @@ export default function LiveTV() {
                     onClick={() => loadPluginChannels(query.trim())}
                     disabled={pluginLoading}
                     className="rounded-full border border-white/10 bg-white/[.05] px-4 py-1.5 text-[13px] text-white/80 transition-colors hover:text-white disabled:opacity-50"
+                    data-testid="plugin-iptv-load"
                   >
-                    {pluginLoading ? 'Chargement des plugins…' : pluginLoaded ? 'Recharger' : 'Charger les chaînes'}
+                    {pluginLoading ? 'Chargement des plugins…' : pluginLoaded ? 'Recharger' : 'Charger mes plugins IPTV'}
                   </button>
                 </div>
                 {pluginError && pluginChannels.length === 0 && (
@@ -707,11 +743,11 @@ export default function LiveTV() {
               </p>
             ) : (
               <>
-                <div className="grid-channels">
+                <div className="grid-channels" ref={gridTopRef}>
                   {displayed.map((channel) => (
                     <LiveChannelCard
-
-                      nowSec={nowSec}                      key={channel.slug || channel.newsid || `${channel.name}-${channel.player_url}`}
+                      nowSec={nowSec}
+                      key={channel.slug || channel.newsid || `${channel.name}-${channel.player_url}`}
                       channel={channel}
                       epg={channel.epgId ? epg[channel.epgId] : null}
                       fav={Boolean(favs[String(channel.slug || channel.newsid || channel.name)])}
@@ -721,7 +757,12 @@ export default function LiveTV() {
                     />
                   ))}
                 </div>
-                <div ref={sentinelRef} className="h-12" />
+                <LivePagination
+                  page={page}
+                  totalPages={totalPages}
+                  total={filtered.length}
+                  onPage={goToPage}
+                />
               </>
             )}
           </>
