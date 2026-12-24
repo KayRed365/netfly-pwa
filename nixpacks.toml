@@ -7,12 +7,13 @@ nixPkgs = ["nodejs_20", "python3"]
 [phases.install]
 # package-lock.json n'inclut pas react-window / @types/react-window : `npm ci` echoue.
 # On resynchronise le lockfile (sans toucher node_modules), puis installation stricte.
-# curl_cffi est installé pour le sidecar ; un échec pip n'annule PAS le déploiement
-# (le BFF replie proprement sur un fetch direct dans ce cas).
+# curl_cffi est installé dans un VENV DÉTERMINISTE (/app/.nl-venv) : le serveur
+# lance le sidecar avec ce python-là en priorité. Tout échec pip n'annule PAS
+# le déploiement (repli automatique « fetch direct », média Northlive dégradé).
 cmds = [
   "npm install --package-lock-only --no-audit --no-fund",
   "npm ci --no-audit --no-fund",
-  "python3 -m pip install --no-cache-dir curl_cffi || pip3 install --no-cache-dir curl_cffi || python3 -m ensurepip --upgrade || echo 'sidecar curl_cffi absent — repli fetch direct'"
+  "(python3 -m venv .nl-venv && .nl-venv/bin/pip install --no-cache-dir curl_cffi) || (python3 -m ensurepip --upgrade && python3 -m pip install --no-cache-dir curl_cffi) || echo 'sidecar curl_cffi absent — repli fetch direct'"
 ]
 
 [phases.build]

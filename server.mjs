@@ -1477,19 +1477,39 @@ const NORTHLIVE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.
 const NL_SIDECAR_PORT = Number(process.env.NL_SIDECAR_PORT || 9467);
 const NL_SIDECAR_URL = `http://127.0.0.1:${NL_SIDECAR_PORT}`;
 let nlSidecarUp = false;
+let nlSidecarError = '';
 function nlSpawnSidecar() {
-  const py = process.env.PYTHON_BIN || 'python3';
-  try {
-    const child = spawn(py, [path.join(REPO_DIR, 'scripts', 'northlive-sidecar.py')], {
-      stdio: ['ignore', 'inherit', 'inherit'],
-      env: { ...process.env, NL_SIDECAR_PORT: String(NL_SIDECAR_PORT) },
-    });
-    child.on('error', (e) => console.warn(`[live] sidecar Northlive indisponible (${String(e && e.message).slice(0, 90)}) — repli fetch direct (média dégradé)`));
-    child.on('exit', (c) => { nlSidecarUp = false; if (c && c !== 0) console.warn(`[live] sidecar Northlive quitté (code ${c}) — tenté au prochain démarrage seulement`); });
-    console.log(`[live] sidecar Northlive lancé (python3, port ${NL_SIDECAR_PORT})`);
-  } catch (e) {
-    console.warn(`[live] sidecar Northlive non lancé : ${String(e && e.message).slice(0, 90)}`);
-  }
+  // Candidats : venv déterministe du build (nixpacks), python3, python.
+  const candidates = [
+    process.env.NL_PYTHON,
+    '/app/.nl-venv/bin/python',
+    'python3',
+    'python',
+  ].filter(Boolean);
+  const args = [path.join(REPO_DIR, 'scripts', 'northlive-sidecar.py')];
+  const env = { ...process.env, NL_SIDECAR_PORT: String(NL_SIDECAR_PORT) };
+  let spawned = false;
+  const tryNext = (i) => {
+    if (spawned || i >= candidates.length) {
+      if (!spawned) nlSidecarError = `aucun interpréteur python disponible (${candidates.join(', ')})`;
+      return;
+    }
+    try {
+      const child = spawn(candidates[i], args, { stdio: ['ignore', 'inherit', 'inherit'], env });
+      child.on('error', (e) => {
+        nlSidecarError = `${candidates[i]} : ${String(e && e.message).slice(0, 90)}`;
+        console.warn(`[live] sidecar ${candidates[i]} indisponible (${nlSidecarError}) — essai suivant`);
+        tryNext(i + 1);
+      });
+      child.on('exit', (c) => { nlSidecarUp = false; if (spawned && c && c !== 0) nlSidecarError = `sidecar quitté (code ${c}) — curl_cffi absent ?`; });
+      spawned = true;
+      console.log(`[live] sidecar Northlive lancé (${candidates[i]}, port ${NL_SIDECAR_PORT})`);
+    } catch (e) {
+      nlSidecarError = `${candidates[i]} : ${String(e && e.message).slice(0, 90)}`;
+      tryNext(i + 1);
+    }
+  };
+  tryNext(0);
 }
 async function nlSidecarCheck() {
   try {
@@ -1517,7 +1537,7 @@ async function nlMediaFetch(url, { referer = 'northlive.lol', headers = {}, time
 // alphanumérique supprimé.
 function liveNorm(s) {
   let out = String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-  out = out.replace(/^\s*\d{1,3}\s*[.)\-–]\s*/, '');
+  out = out.replace(/^\s*\d{1,4}\s*[.)\-–]\s*/, '');
   return out.replace(/[^a-z0-9+]/g, '');
 }
 
@@ -2252,6 +2272,7 @@ async function handleLiveStatus(req, res) {
     catalog: { total: cat?.channels.length ?? 0, northlive: cat?.northliveCount ?? 0, matched_epg: cat?.matchedEpg ?? 0, dedup_merged: cat?.dedupMerged ?? 0 },
     northlive_key: Boolean(NORTHLIVE_API_KEY),
     northlive_sidecar: nlSidecarUp,
+    northlive_sidecar_error: nlSidecarError || null,
   }), { ...liveCors(), 'Cache-Control': 'no-store' });
 }
 // =========================================================================
