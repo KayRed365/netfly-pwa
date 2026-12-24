@@ -1,6 +1,6 @@
 import { Info, Play, Star } from 'lucide-react';
 import type { LiveChannel, LiveNowNext } from '@/lib/api-live';
-import { formatHours } from '@/lib/api-live';
+import { formatHours, logoProxyUrl, liveNowNextAt, liveProgressPct } from '@/lib/api-live';
 import { CountryFlag } from '@/components/ui/channel-card';
 
 /**
@@ -17,12 +17,16 @@ import { CountryFlag } from '@/components/ui/channel-card';
  *  - les visuels du programme restent dans le HERO et la FICHE /live/<slug>
  *    (autorisés et souhaités — jamais sur la grille).
  *
- * Phase 3.1 : le CLIC ouvre la FICHE ; « Regarder » reste le raccourci second.
+ * Phase 3.3 (Blocs B + D) : logo servi par le proxy BFF (WebP, cache 7 j) et
+ * progression recalculée à chaque tick d'horloge (plus JAMAIS de barre figée
+ * à 0 % — l'ancien `now.progress_pct` serveur était figé au moment du fetch).
  */
 interface CardProps {
   channel: LiveChannel;
   epg?: LiveNowNext | null;
   fav?: boolean;
+  /** Horloge partagée (tick 30 s du parent) : progression juste sans 60 intervalles. */
+  nowSec?: number;
   /** Ouvre la fiche de détail (comportement par défaut du clic). */
   onClick: (c: LiveChannel) => void;
   /** Raccourci secondaire : lecture directe en pop-up. */
@@ -30,8 +34,12 @@ interface CardProps {
   onToggleFav?: (c: LiveChannel) => void;
 }
 
-export function LiveChannelCard({ channel, epg, fav, onClick, onPlay, onToggleFav }: CardProps) {
-  const now = epg?.now || null;
+export function LiveChannelCard({ channel, epg, fav, nowSec, onClick, onPlay, onToggleFav }: CardProps) {
+  // Bloc D — now/next réalignés sur l'horloge : un programme terminé laisse
+  // place au suivant, la progression est recalculée (jamais figée au fetch).
+  const t = nowSec ?? Math.floor(Date.now() / 1000);
+  const { now } = liveNowNextAt(epg, t);
+  const pct = now ? liveProgressPct(now, t) : 0;
   const slug = String(channel.slug || channel.newsid || channel.name);
   const goDetail = () => onClick(channel);
 
@@ -43,7 +51,7 @@ export function LiveChannelCard({ channel, epg, fav, onClick, onPlay, onToggleFa
           <span className="live-card-thumb">
             {channel.logo ? (
               <img
-                src={channel.logo}
+                src={logoProxyUrl(channel.logo)}
                 alt=""
                 width={96}
                 height={54}
@@ -86,7 +94,7 @@ export function LiveChannelCard({ channel, epg, fav, onClick, onPlay, onToggleFa
                 <span className="live-flip-back-prog-hours">{formatHours(now.start, now.stop)}</span>
               </span>
               <span className="live-progress live-flip-progress" aria-hidden>
-                <span className="live-progress-fill" style={{ width: `${now.progress_pct ?? 0}%` }} />
+                <span className="live-progress-fill" style={{ width: `${pct}%` }} />
               </span>
               {now.desc ? <span className="live-flip-back-desc">{now.desc}</span> : null}
             </>

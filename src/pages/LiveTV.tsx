@@ -14,7 +14,7 @@ import { type Channel, type LiveChannels } from '@/lib/api';
 import { loadChannels, flattenChannels, countryOf } from '@/lib/channels';
 import {
   fetchLiveCatalog, fetchLiveEpgNow, fetchLiveTrending, fetchLiveEvents, fetchLiveForYou, fetchLiveHotEvents,
-  kidAllowsChannel, liveSearchMatch, formatHours,
+  kidAllowsChannel, liveSearchMatch, formatHours, logoProxyUrl,
   type LiveChannel, type LiveNowNext, type TrendingItem, type LiveEvent, type HotEvent,
 } from '@/lib/api-live';
 import { readLiveFavs, toggleLiveFav, pushLiveHistory, readLiveHistory, liveTasteCats, upsertLiveContinue } from '@/lib/live-favs';
@@ -70,6 +70,13 @@ export default function LiveTV() {
 
   // Phase 3 — EPG « maintenant » (id EPG -> now/next), rafraîchi toutes les 45 s.
   const [epg, setEpg] = useState<Record<string, LiveNowNext | null>>({});
+  // Bloc D (mission Phase 3.3) — horloge partagée tick 30 s : la progression
+  // des cartes avance ENTRE les refetchs EPG (plus aucune barre figée à 0 %).
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  useEffect(() => {
+    const t = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 30_000);
+    return () => window.clearInterval(t);
+  }, []);
   // Phase 3 — rangées BFF. Chacune a son état : elles s'affichent indépendamment.
   const [trending, setTrending] = useState<TrendingItem[]>([]);
   const [events, setEvents] = useState<LiveEvent[]>([]);
@@ -221,12 +228,16 @@ export default function LiveTV() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trackedIds.join(',')]);
 
-  // Refresh 45 s : re-fetch des ids SUIVIS uniquement (patch ciblé des cartes,
-  // aucun re-render du catalogue, aucune boucle infinie).
+  // Refresh 45 s : re-fetch des ids SUIVIS + de la GRILLE affichée. Constat
+  // Bloc D réel : les cartes de la grille chargeaient leur EPG UNE fois au
+  // scroll — leur barre restait à la valeur du chargement (souvent 0 %).
   const trackedRef = useRef<string[]>([]);
   trackedRef.current = trackedIds;
   useEffect(() => {
-    const t = window.setInterval(() => void loadEpg(trackedRef.current, true), EPG_REFRESH_MS);
+    const t = window.setInterval(() => {
+      void loadEpg(trackedRef.current, true);
+      void loadEpg(gridIdsRef.current, true);
+    }, EPG_REFRESH_MS);
     return () => window.clearInterval(t);
   }, [loadEpg]);
 
@@ -292,6 +303,8 @@ export default function LiveTV() {
   // EPG de la grille : uniquement la partiel affichée (cascade réelle — les
   // cartes se remplissent au fil du scroll, jamais 3 390 ids d'un coup).
   const gridIds = useMemo(() => displayed.map((c) => c.epgId).filter(Boolean) as string[], [displayed]);
+  const gridIdsRef = useRef<string[]>([]);
+  gridIdsRef.current = gridIds.slice(0, 80);
   useEffect(() => { void loadEpg(gridIds.slice(0, 80)); }, [gridIds.join(','), loadEpg]);
 
   // Rangées de l'onglet « À la une ».
@@ -426,7 +439,8 @@ export default function LiveTV() {
                 {nowPlaying.map((c) => (
                   <div className="live-row-item" key={`now-${c.slug || c.newsid}`}>
                     <LiveChannelCard
-                      channel={c}
+
+                      nowSec={nowSec}                      channel={c}
                       epg={c.epgId ? epg[c.epgId] : null}
                       fav={Boolean(favs[String(c.slug || c.newsid || c.name)])}
                       onClick={openDetail}
@@ -445,7 +459,8 @@ export default function LiveTV() {
                 {trending.map((t) => (
                   <div className="live-row-item" key={`hot-${t.slug || t.newsid}`}>
                     <LiveChannelCard
-                      channel={t}
+
+                      nowSec={nowSec}                      channel={t}
                       epg={t.epg}
                       fav={Boolean(favs[String(t.slug || t.newsid || t.name)])}
                       onClick={openDetail}
@@ -464,7 +479,8 @@ export default function LiveTV() {
                 {forYou.map((c) => (
                   <div className="live-row-item" key={`fy-${c.slug || c.newsid}`}>
                     <LiveChannelCard
-                      channel={c}
+
+                      nowSec={nowSec}                      channel={c}
                       epg={c.epgId ? epg[c.epgId] : null}
                       fav={Boolean(favs[String(c.slug || c.newsid || c.name)])}
                       onClick={openDetail}
@@ -694,7 +710,8 @@ export default function LiveTV() {
                 <div className="grid-channels">
                   {displayed.map((channel) => (
                     <LiveChannelCard
-                      key={channel.slug || channel.newsid || `${channel.name}-${channel.player_url}`}
+
+                      nowSec={nowSec}                      key={channel.slug || channel.newsid || `${channel.name}-${channel.player_url}`}
                       channel={channel}
                       epg={channel.epgId ? epg[channel.epgId] : null}
                       fav={Boolean(favs[String(channel.slug || channel.newsid || channel.name)])}

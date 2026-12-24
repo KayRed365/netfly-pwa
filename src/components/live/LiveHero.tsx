@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, Play } from 'lucide-react';
 import type { TrendingItem } from '@/lib/api-live';
-import { formatHours, remainingLabel } from '@/lib/api-live';
+import { formatHours, logoProxyUrl, liveNowNextAt, liveProgressPct, remainingLabel } from '@/lib/api-live';
 
 interface Props {
   items: TrendingItem[];
@@ -26,20 +26,18 @@ export default function LiveHero({ items, kidsMode = false, onWatch, onOpen }: P
   const [idx, setIdx] = useState(0);
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
 
-  // Horloge douce (60 s) : progression et « X min restantes » restent justes
-  // sans refetch ni re-render lourd.
+  // Horloge douce (30 s — Bloc D) : progression et « X min restantes » restent
+  // justes sans refetch ; now/next réalignés (programme terminé → suivant).
   useEffect(() => {
-    const t = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 60_000);
+    const t = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 30_000);
     return () => window.clearInterval(t);
   }, []);
 
   if (!usable.length) return null;
   const cur = usable[Math.min(idx, usable.length - 1)];
-  const now = cur.epg.now;
+  const { now } = liveNowNextAt(cur.epg, nowSec);
   const thumb = (!kidsMode && now?.icon) || cur.logo || '';
-  const pct = now
-    ? Math.min(100, Math.max(0, Math.round(((nowSec - now.start) / Math.max(1, now.stop - now.start)) * 100)))
-    : 0;
+  const pct = liveProgressPct(now, nowSec);
 
   return (
     <section className="live-hero" data-testid="live-hero" aria-label="Chaîne en vedette">
@@ -61,7 +59,7 @@ export default function LiveHero({ items, kidsMode = false, onWatch, onOpen }: P
         <div className="live-hero-top">
           <span className="live-badge"><span className="live-badge-dot" />En direct</span>
           <button type="button" className="live-hero-channel" onClick={() => onOpen(cur)} title="Voir la fiche de la chaîne">
-            {cur.logo ? <img src={cur.logo} alt="" className="live-hero-logo" loading="lazy" decoding="async" /> : null}
+            {cur.logo ? <img src={logoProxyUrl(cur.logo)} alt="" className="live-hero-logo" loading="lazy" decoding="async" /> : null}
             {cur.name}
             <ChevronRight className="h-3.5 w-3.5 opacity-60" strokeWidth={2} />
           </button>

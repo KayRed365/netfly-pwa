@@ -9,7 +9,8 @@ import Navbar from '@/components/layout/Navbar';
 import LivePlayer from '@/components/live/LivePlayer';
 import { LiveChannelCard } from '@/components/live/live-cards';
 import {
-  fetchLiveChannel, formatDayHour, formatHours, kidAllowsChannel, remainingLabel,
+  fetchLiveChannel, formatDayHour, formatHours, kidAllowsChannel, logoProxyUrl,
+  liveNowNextAt, liveProgressPct, remainingLabel,
   type LiveChannelFull, type LiveProg,
 } from '@/lib/api-live';
 import { isLiveFav, pushLiveHistory, toggleLiveFav, upsertLiveContinue } from '@/lib/live-favs';
@@ -92,7 +93,12 @@ export default function LiveDetail() {
 
   const channel = data?.channel || null;
   const epg = data?.epg || { now: null, next: null, list: [] };
-  const now = epg.now;
+  // Bloc D (mission Phase 3.3) — now/next RÉALIGNÉS sur l'horloge à chaque
+  // tick de 30 s : un programme terminé bascule sur le suivant SANS attendre
+  // le refetch, un programme futur s'affiche « À venir à HH:MM », la barre
+  // est recalculée (clamp 0-100). Plus jamais « 1 h 07 restantes » sur 25 min.
+  const realigned = liveNowNextAt(epg, nowSec);
+  const now = realigned.now;
   const nowEnded = Boolean(now && now.stop <= nowSec);
 
   const upcoming = useMemo(
@@ -289,9 +295,7 @@ export default function LiveDetail() {
   }
 
   const bgSrc = (!kidsMode && now?.icon) || channel.logo || '';
-  const nowPct = now
-    ? Math.min(100, Math.max(0, Math.round(((nowSec - now.start) / Math.max(1, now.stop - now.start)) * 100)))
-    : 0;
+  const nowPct = liveProgressPct(now, nowSec);
 
   const expandableDesc = (p: LiveProg) => {
     const bell = (
@@ -367,7 +371,7 @@ export default function LiveDetail() {
             <div className="flex flex-wrap items-center gap-3 animate-fade-in-up">
               {channel.logo ? (
                 <img
-                  src={channel.logo}
+                  src={logoProxyUrl(channel.logo, 128)}
                   alt=""
                   className="live-detail-logo"
                   loading="eager"
@@ -538,6 +542,7 @@ export default function LiveDetail() {
                   key={c.slug || c.newsid || c.name}
                   channel={c}
                   epg={c.epg || null}
+                  nowSec={nowSec}
                   onClick={(ch) => navigate(`/live/${encodeURIComponent(String(ch.slug || ch.newsid || ch.name))}`)}
                 />
               ))}
