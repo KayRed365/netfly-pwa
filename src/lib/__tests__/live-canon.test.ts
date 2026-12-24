@@ -52,10 +52,13 @@ describe('nlQualityOf / nlServerLetter — labels des sources', () => {
     expect(nlQualityOf('m6-s')).toBe('');
   });
 
-  it('extrait la lettre de serveur du slug', () => {
+  it('extrait la lettre de serveur du slug (suffixe uniquement)', () => {
     expect(nlServerLetter('france-2-hd-b')).toBe('B');
     expect(nlServerLetter('6ter-fhd-s')).toBe('S');
     expect(nlServerLetter('tf1')).toBe('');
+    // la lettre au MILIEU du slug ne compte pas (labels ParaTV propres)
+    expect(nlServerLetter('44_44__la_cha_ne_l__quipe')).toBe('');
+    expect(nlServerLetter('nl-tf1-fhd-b')).toBe('B');
   });
 });
 
