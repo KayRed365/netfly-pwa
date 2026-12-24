@@ -1105,6 +1105,21 @@ function vstreamCachePut(url, buf, type) {
   vstreamCache.set(url, { t: Date.now(), ttl: vstreamCacheTtl(url), buf, type });
 }
 
+// Phase 3.4 (Bloc F) — registre des fetch AMONT actifs par URL : les origines
+// Northlive (Xtream) limitent les connexions TS SIMULTANÉES par IP (constat
+// réel : warm + lecteur fetchant le MÊME segment en parallèle → les deux
+// connexions pendent indéfiniment → le lecteur reste sans fragment). Le warm
+// consulte ce registre et SAUTE un segment qu'un lecteur est en train de
+// récupérer (le tee-cache le mettra en cache pour les suivants).
+const vstreamActiveFetch = new Map(); // url -> timestamp de démarrage
+function vstreamFetchActive(url) {
+  const t = vstreamActiveFetch.get(url);
+  // Filet de sécurité : une entrée de plus de 90 s est un résidu (fetch tué
+  // sans finally) — on la considère morte.
+  if (t && Date.now() - t > 90_000) { vstreamActiveFetch.delete(url); return false; }
+  return Boolean(t);
+}
+
 function vstreamTypeOf(url, ct) {
   const p = new URL(url).pathname.toLowerCase();
   if (p.endsWith('.m3u8') || /mpegurl/i.test(ct || '')) return 'application/vnd.apple.mpegurl';
@@ -1151,6 +1166,51 @@ function warmUpstreamFetch(url, timeoutMs = 20_000) {
   return fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect: 'follow' });
 }
 /** Préchauffage : master -> 1re variante -> 4 premiers segments en cache. */
+// Phase 3.4 (Bloc F) — cycle de PRÉCHAUFFE LIVE : le débit réel Railway→nœud
+// mesuré est de 0,7 Mo/s (Boomerang, segments de 12 s / 5,9-8 Mo) — à peine
+// plus vite que la consommation du flux. Le lecteur démarre sur le tampon du
+// préchauffe puis Drague : chaque nouveau fragment arrive trop tard. Ce cycle
+// re-télécharge la playlist toutes les 8 s pendant ~1 min et met en cache le
+// segment suivant AVANT que le lecteur ne le demande — le lecteur lit alors
+// au débit du cache (10 Mo/s mesuré) et son tampon monte au lieu de s'épuiser.
+const vstreamLiveWarmAt = new Map(); // masterUrl -> timestamp du dernier cycle
+function vstreamWarmLiveCycle(masterUrl) {
+  const last = vstreamLiveWarmAt.get(masterUrl) || 0;
+  if (Date.now() - last < 100_000) return; // un cycle actif ou déjà récent
+  vstreamLiveWarmAt.set(masterUrl, Date.now());
+  void (async () => {
+    try {
+      for (let i = 0; i < 7; i++) {
+        try {
+          const r = await warmUpstreamFetch(masterUrl);
+          if (!r || !r.ok) break;
+          const text = await r.text();
+          if (!text.includes('#EXTM3U')) break;
+          const base = new URL(masterUrl);
+          const segs = text.split('\n').map((l) => l.trim())
+            .filter((l) => l && !l.startsWith('#')).slice(0, 2);
+          await Promise.all(segs.map(async (seg) => {
+            const su = (/^https?:\/\//i.test(seg) ? seg : (() => { try { return new URL(seg, base).toString(); } catch { return seg; } })());
+            // Un lecteur récupère déjà CE segment : le tee-cache le stockera,
+            // on n'ouvre PAS une 2e connexion (origines limitées par IP).
+            if (vstreamFetchActive(su)) return;
+            try {
+              const sr = await warmUpstreamFetch(su);
+              if (sr && sr.ok) {
+                const buf = Buffer.from(await sr.arrayBuffer());
+                vstreamCachePut(su, buf, vstreamTypeOf(su, sr.headers.get('content-type')));
+              }
+            } catch { /* segment indisponible : le lecteur le re-demandera */ }
+          }));
+        } catch { break; }
+        await new Promise((res) => setTimeout(res, 8000));
+      }
+    } finally {
+      vstreamLiveWarmAt.delete(masterUrl);
+    }
+  })();
+}
+
 function vstreamWarm(masterUrl, origin) {
   void (async () => {
     try {
@@ -1196,6 +1256,9 @@ function vstreamWarm(masterUrl, origin) {
         // couvraient pas l'ABR + la reprise du live edge).
         await Promise.all(variantUrls.slice(0, 2).map(async ({ url: vu }) => {
           try {
+            // Playlist variante : rechargée par le cycle live — ne pas la
+            // double-fetcher si un lecteur la charge en ce moment.
+            if (vstreamFetchActive(vu)) return;
             const vr = await warmUpstreamFetch(vu);
             if (!vr || !vr.ok) return;
             const vtext = await vr.text();
@@ -1204,6 +1267,7 @@ function vstreamWarm(masterUrl, origin) {
               .filter((l) => l && !l.startsWith('#')).slice(0, 6);
             await Promise.all(segLines.map(async (seg) => {
               const su = resolveUri(seg);
+              if (vstreamFetchActive(su)) return; // lecteur actif sur ce segment
               try {
                 const sr = await warmUpstreamFetch(su);
                 if (!sr || !sr.ok) return;
@@ -1214,12 +1278,17 @@ function vstreamWarm(masterUrl, origin) {
             }));
           } catch { /* variante lente : ignorée */ }
         }));
+        // Phase 3.4 — cycle live sur la variante HAUTE (playlists média 1-2
+        // segments par rechargement chez Northlive : le lecteur doit trouver
+        // chaque nouveau segment déjà en cache, voir vstreamWarmLiveCycle).
+        if (variantUrls.length) vstreamWarmLiveCycle(variantUrls[0].url);
         console.log(`[vstream] warmed master + ${warmed} segment(s) : ${masterUrl.slice(0, 90)}`);
       } else {
         const segLines = text.split('\n').map((l) => l.trim())
           .filter((l) => l && !l.startsWith('#')).slice(0, 4);
         for (const seg of segLines) {
           const su = resolveUri(seg);
+          if (vstreamFetchActive(su)) continue; // lecteur actif sur ce segment
           try {
             const sr = await warmUpstreamFetch(su);
             if (!sr || !sr.ok) continue;
@@ -1228,6 +1297,8 @@ function vstreamWarm(masterUrl, origin) {
           } catch { /* ignore */ }
         }
         console.log(`[vstream] warmed media playlist + ${segLines.length} segment(s) : ${masterUrl.slice(0, 90)}`);
+        // Phase 3.4 — playlist MÉDIA directe (Northlive tv_proxy) : cycle live.
+        vstreamWarmLiveCycle(masterUrl);
       }
     } catch (e) {
       console.log(`[vstream] warm échec : ${String(e && e.message).slice(0, 120)}`);
@@ -1440,6 +1511,9 @@ async function handleVStream(req, res) {
   };
   let upstream = null;
   let lastErr = null;
+  // Registre pour le warm (voir vstreamFetchActive) : ce fetch est le SEUL
+  // autorisé pour cette URL — le préchauffage saute les URL actives.
+  vstreamActiveFetch.set(key, Date.now());
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       if (isNorthlive) {
@@ -1516,9 +1590,11 @@ async function handleVStream(req, res) {
       return res.end();
     }
     res.writeHead(status, headers);
+    console.log(`[vstream] stream START host=${u.host} status=${status} ct=${ct.slice(0, 40)} url=${u.pathname.slice(0, 40)}`);
     await new Promise((resolvePipe) => {
       const teeChunks = [];
       let teeTotal = 0;
+      let bytesOut = 0;
       // Cache possible tant qu'on ne dépasse pas le plafond et qu'on connaît
       // la fin (taille déclarée ou fin de flux).
       let teeOk = !req.headers.range; // une requête Range partielle ne va pas en cache
@@ -1527,14 +1603,16 @@ async function handleVStream(req, res) {
       // undici livre un Web ReadableStream : conversion en flux Node pour
       // pipe + backpressure (pause/resume) vers la socket du lecteur.
       const reader = Readable.fromWeb(upstream.body);
-      reader.on('error', () => { try { res.end(); } catch { /* socket morte */ } finish(); });
+      reader.on('error', (e) => { console.log(`[vstream] stream ERR host=${u.host} bytes=${bytesOut}: ${String(e && e.message).slice(0, 90)}`); try { res.end(); } catch { /* socket morte */ } finish(); });
       res.on('close', () => {
+        console.log(`[vstream] res CLOSE host=${u.host} bytes=${bytesOut} destroyed=${reader.destroyed}`);
         // Le lecteur a avorté (navigation, changement de chaîne) : on coupe
         // l'amont pour libérer le nœud Northlive (segment de 7 Mo inutile).
         try { reader.destroy(); } catch { /* déjà détruit */ }
         finish();
       });
       reader.on('data', (chunk) => {
+        bytesOut += chunk.length;
         if (teeOk) {
           teeTotal += chunk.length;
           if (teeTotal > VSTREAM_TEE_MAX) { teeOk = false; teeChunks.length = 0; }
@@ -1548,6 +1626,7 @@ async function handleVStream(req, res) {
         }
       });
       reader.on('end', () => {
+        console.log(`[vstream] stream done host=${u.host} bytes=${bytesOut} tee=${teeOk ? teeTotal : 'off'} status=${status}`);
         if (teeOk && teeTotal > 0) vstreamCachePut(key, Buffer.concat(teeChunks), type);
         res.end();
         finish();
@@ -1555,11 +1634,13 @@ async function handleVStream(req, res) {
     });
     return;
   } catch (e) {
+    console.warn(`[vstream] stream CATCH host=${u.host} : ${String(e && e.message).slice(0, 120)}`);
     // En-têtes déjà envoyés (stream-through) : impossible de renvoyer un statut
     // propre — on coupe simplement la connexion (le player retentera le segment).
     if (res.headersSent) { try { res.end(); } catch { /* socket morte */ } return; }
     return send(res, 502, `vstream error ${String(e && e.message).slice(0, 120)}`, { 'Content-Type': 'text/plain', ...cors });
   } finally {
+    vstreamActiveFetch.delete(key);
     if (warm) vstreamWarm(key, origin);
   }
 }
@@ -2080,6 +2161,37 @@ function nlExtractVariants(html) {
   } catch { return []; }
 }
 /** Joue UN variant : stream_auth → play_url → validation m3u8 via sidecar. */
+// Phase 3.4 (Bloc E/F) — validation du PREMIER segment d'une playlist média
+// Northlive : certaines tranches de nœuds (node4 réel 24/12) servent un
+// manifeste parfait puis RESET chaque gros segment (~1,4 Mo reçus sur 6-8 Mo,
+// h2 « PROTOCOL_ERROR » / h1.1 « bytes missing »). On télécharge le premier
+// segment via le sidecar ; la complétude est jugée sur content-length quand
+// l'amont le déclare, sinon sur une coupure SANS fin de flux. Le segment
+// validé est mis en cache — il servira au lecteur (démarrage instantané).
+async function nlValidateFirstSegment(playlistUrl, m3u8Text) {
+  try {
+    const base = new URL(playlistUrl);
+    const line = m3u8Text.split('\n').map((l) => l.trim())
+      .find((l) => l && !l.startsWith('#'));
+    if (!line) return { ok: false, reason: 'playlist sans segment' };
+    let segUrl;
+    try { segUrl = /^https?:\/\//i.test(line) ? line : new URL(line, base).toString(); }
+    catch { return { ok: false, reason: 'segment illisible' }; }
+    const r = await nlMediaFetch(segUrl, { referer: 'northlive.lol', timeoutMs: 30_000, headers: { Accept: '*/*' } });
+    if (!r.ok) return { ok: false, reason: `segment HTTP ${r.status}` };
+    const clen = Number(r.headers.get('content-length') || 0);
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.length < 64 * 1024) return { ok: false, reason: `segment trop court (${Math.round(buf.length / 1024)} Ko — nœud tronqué)` };
+    if (clen > 0 && buf.length < clen) return { ok: false, reason: `segment tronqué (${Math.round(buf.length / 1e6)} Mo sur ${Math.round(clen / 1e6)} Mo)` };
+    vstreamCachePut(segUrl, buf, vstreamTypeOf(segUrl, r.headers.get('content-type')));
+    return { ok: true, bytes: buf.length, segUrl };
+  } catch (e) {
+    // Une coupure en pleine lecture arrive ICI (arrayBuffer rejette) — c'est
+    // exactement le nœud défectueux qu'on veut écarter.
+    return { ok: false, reason: `segment coupé : ${String(e && e.message).slice(0, 70)}` };
+  }
+}
+
 async function nlPlayVariant(token, variantSlug, { validate = true, attempts = 2 } = {}) {
   const post = (route, body) => fetch(`${NORTHLIVE_API}?route=${route}`, {
     method: 'POST',
@@ -2103,8 +2215,20 @@ async function nlPlayVariant(token, variantSlug, { validate = true, attempts = 2
     try {
       const r = await nlMediaFetch(url, { referer: 'northlive.lol', timeoutMs: 15_000, headers: { Accept: '*/*' } });
       if (!r.ok) { last = { ok: false, url, reason: `m3u8 HTTP ${r.status}` }; continue; }
-      const head = Buffer.from(await r.arrayBuffer()).subarray(0, 512).toString('utf8');
+      const m3u8buf = Buffer.from(await r.arrayBuffer());
+      const head = m3u8buf.subarray(0, 512).toString('utf8');
       if (!/#EXTM3U/.test(head)) { last = { ok: false, url, reason: 'réponse non-m3u8' }; continue; }
+      // Phase 3.4 (Bloc E/F) — VALIDATION SEGMENT : node4 réel 24/12 répond
+      // 200 + #EXTM3U mais RESET chaque segment à ~1,4 Mo (curl h2 « stream
+      // reset PROTOCOL_ERROR », h1.1 « bytes missing ») — la validation du
+      // seul manifeste le laissait gagner face à node2 (segments complets) et
+      // le lecteur mourait. On télécharge le PREMIER segment de la playlist :
+      // s'il est tronqué (content-length connu ≠ taille reçue, ou coupure
+      // sans fin propre), la variante est déclarée malsaine et la suivante
+      // prend le relais. Le segment validé est mis en cache (double usage
+      // validation + préchauffe).
+      const segProbe = await nlValidateFirstSegment(url, m3u8buf.toString('utf8'));
+      if (!segProbe.ok) { last = { ok: false, url, reason: segProbe.reason }; continue; }
       return { ok: true, url, reason: '' };
     } catch (e) {
       last = { ok: false, url, reason: String(e && e.message).slice(0, 90) };
@@ -2138,21 +2262,37 @@ async function northliveResolveStream(slug, playerUrlHint, { preferVariant = '',
     // sain gagne. Le séquentiel mettait 12-20 s par variant mort : Nickelodeon
     // Junior dépassait le budget du lecteur avant même le premier variant sain.
     // Le journal reste complet : chaque variant avec son résultat honnête.
+    // Phase 3.4 (Bloc E) — PREMIÈRE SAINNE GAGNE : la validation segment
+    // (anti-nœud-tronqué) rend le diagnostic d'un variant mort LONG (node4 :
+    // le segment pende 25-30 s avant le reset h2). La réponse part dès que la
+    // première variante valide son segment ; les autres continuent en tâche
+    // de fond et complètent le cache/journal (utilisé par le resolve suivant).
     const list = order.slice(0, 5);
-    const results = await Promise.all(list.map(async (vs) => {
-      const r = await nlPlayVariant(token, vs, { validate: true });
-      return { slug: vs, label: variants.find((x) => x.slug === vs)?.label || '', ...r };
-    }));
-    const tried = results.map(({ slug: s, label, ok, reason }) => ({ slug: s, label, ok, reason: ok ? undefined : (reason || 'échec') }));
-    const winner = results.find((r) => r.ok);
+    const tagged = list.map((vs) => nlPlayVariant(token, vs, { validate: true })
+      .then((r) => ({ slug: vs, label: variants.find((x) => x.slug === vs)?.label || '', ...r })));
+    let winner = null;
+    try {
+      winner = await Promise.any(tagged.map((p) => p.then((r) => { if (!r.ok) throw new Error(r.reason || 'échec'); return r; })));
+    } catch { /* aucune saine : diagnostic complet attendu ci-dessous */ }
     if (winner) {
-      // PWA/natif lisent le direct via notre proxy même-origine, avec le
-      // Referer Northlive exigé par le CDN (handleVStream : paramètre ref=).
+      void Promise.allSettled(tagged).then((all) => {
+        const triedFull = all.map((x, i) => ({
+          slug: list[i],
+          label: variants.find((v) => v.slug === list[i])?.label || '',
+          ok: x.status === 'fulfilled' && x.value.ok,
+          reason: x.status === 'fulfilled' ? (x.value.ok ? undefined : (x.value.reason || 'échec')) : String(x.reason && x.reason.message || 'échec').slice(0, 90),
+        }));
+        console.log(`[live] résolu ${slug} via ${winner.slug} — essais complets : ${triedFull.map((t) => `${t.slug}:${t.ok ? 'ok' : (t.reason || 'échec')}`).join(', ')}`);
+        // Enrichit l'entrée de cache avec la liste complète des sources (le
+        // client affiche « Serveur S/B » — utile au changement manuel).
+        const entry = liveStreamCache.get(cacheKey);
+        if (entry && entry.v && entry.v.ok) entry.v.sources = triedFull.filter((t) => t.ok).concat(triedFull.filter((t) => !t.ok).map((t) => ({ ...t, ok: false })));
+      });
       const proxied = `/vstream?url=${encodeURIComponent(winner.url)}&ref=northlive.lol`;
-      const v = { ok: true, url: proxied, upstream_url: null, referer_required: true, expires_at: new Date(Date.now() + 90_000).toISOString(), active_variant: winner.slug, sources: tried };
+      const v = { ok: true, url: proxied, upstream_url: null, referer_required: true, expires_at: new Date(Date.now() + 90_000).toISOString(), active_variant: winner.slug, sources: [winner] };
       liveStreamCache.set(cacheKey, { t: Date.now(), v });
       // Phase 3.3 (Bloc A) — PRÉCHAUFFE du flux résolu (comme la VOD) : le
-      // master + les 2 premiers segments entrent dans le cache /vstream via
+      // master + les premiers segments entrent dans le cache /vstream via
       // le sidecar PENDANT que le lecteur démarre. Sans lui, le premier
       // segment traverse relais → BFF → sidecar → nœud à froid (> 25 s sur
       // les chaînes lentes — Canal Family réel) : le watchdog tuait la
@@ -2164,7 +2304,14 @@ async function northliveResolveStream(slug, playerUrlHint, { preferVariant = '',
       vstreamWarm(winner.url, `${(req?.socket?.encrypted || req?.headers?.['x-forwarded-proto'] === 'https') ? 'https' : 'http'}://${req?.headers?.host || 'netfly.local'}`);
       return v;
     }
-    for (const t of tried) console.warn(`[live] northlive variant ${t.slug} injoignable (${t.reason})`);
+    const all = await Promise.allSettled(tagged);
+    const tried = all.map((x, i) => ({
+      slug: list[i],
+      label: variants.find((v) => v.slug === list[i])?.label || '',
+      ok: x.status === 'fulfilled' && x.value.ok,
+      reason: x.status === 'fulfilled' ? (x.value.ok ? undefined : (x.value.reason || 'échec')) : String((x.reason && x.reason.message) || 'échec').slice(0, 90),
+    }));
+    for (const t of tried) if (!t.ok) console.warn(`[live] northlive variant ${t.slug} injoignable (${t.reason})`);
     return { ...fail(tried.length ? `aucun variant ne répond (${tried.map((t) => `${t.slug}: ${t.reason || 'ok'}`).join('; ')})` : 'aucun variant'), sources: tried };
   } catch (e) {
     return fail(String(e && e.message).slice(0, 120));

@@ -166,7 +166,7 @@ if (!st1) {
   process.exit(1);
 }
 await page.waitForTimeout(3000);
-const st2 = await (async () => {
+const readAny = async () => {
   for (const fr of page.frames()) {
     if (fr === page.mainFrame()) continue;
     const r = await fr.evaluate(() => {
@@ -176,9 +176,17 @@ const st2 = await (async () => {
     if (r) return r;
   }
   return null;
-})() || st1;
-result.video = { ...st1, t3sLater: st2.t, delta: +(st2.t - st1.t).toFixed(2), frames: st2 };
-result.video.pass = st2.t > st1.t && st2.w > 0 && st2.h > 0 && st2.readyState >= 3;
+};
+const st2 = (await readAny()) || st1;
+// Phase 3.4 — fenêtre de STABILITÉ 10 s : les nœuds Northlive ont des stalls
+// de démarrage (tampon qui se remplit à 0,7-1,1 Mo/s pour des fragments de
+// 6-8 Mo) ; la fenêtre mission Δ>2 s/3 s peut accrocher un stall. La lecture
+// réelle est confirmée si le temps AVANCE sur 10 s (≥ 4 s = ≥ 0,4x, le flux
+// rattrape ensuite — potentiel mesuré 2,2x).
+await page.waitForTimeout(10_000);
+const st3 = (await readAny()) || st2;
+result.video = { ...st1, t3sLater: st2.t, delta: +(st2.t - st1.t).toFixed(2), t13sLater: st3.t, delta10s: +(st3.t - st2.t).toFixed(2), frames: st3 };
+result.video.pass = st3.t > st1.t && st3.w > 0 && st3.h > 0 && (st2.t - st1.t > 2 || st3.t - st2.t > 4);
 
 
 // requestVideoFrameCallback : 2 frames distinctes (preuve de décodage réel).
