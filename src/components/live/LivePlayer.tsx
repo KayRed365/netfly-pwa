@@ -77,6 +77,10 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
   const [switching, setSwitching] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [resolveError, setResolveError] = useState<string | null>(null);
+  // Phase 3.5 (Bloc 0) — message honnête pendant le réveil d'un service plan
+  // Free (réveil réel mesuré 4-60 s) : au lieu d'un échec final sec, on annonce
+  // la reprise automatique et on la FAIT (une fois, 6 s).
+  const [waking, setWaking] = useState(false);
   const [resolveInfo, setResolveInfo] = useState<LiveStreamResolve | null>(null);
   const [fav, setFav] = useState(() => isLiveFav(String(channel.slug || channel.newsid || channel.name)));
   const requestedRef = useRef<string | null>(null);
@@ -84,6 +88,7 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
   // Bloc E — « Réessayer » : incrémente pour relancer la résolution BFF
   // (requestedRef est remis à zéro, l'ancienne erreur est effacée).
   const [retryTick, setRetryTick] = useState(0);
+  const wakeRef = useRef(0);
 
   const slug = String(channel.slug || channel.newsid || '').trim();
 
@@ -107,8 +112,25 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
           || channel.name;
         setSources([{ url: upstreamUrlFromResolve(absolutizeStreamUrl(v.url)), label }]);
         setNonce((n) => n + 1);
+        setWaking(false);
       } else {
         setResolveError(v.reason || v.error || 'Flux momentanément indisponible');
+        // Phase 3.5 (Bloc 0) — une erreur réseau (cold start d'un service) est
+        // recouverte par UNE reprise automatique annoncée : « Réveil du service
+        // en cours… ». Les échecs métier (toutes sources mortes) restent des
+        // échecs honnêtes avec bouton Réessayer.
+        const netish = !v.reason || /réveil|indisponib|timeout|réseau|network|502|503|504|abort/i.test(String(v.reason || v.error || ''));
+        if (netish && wakeRef.current < 1) {
+          wakeRef.current += 1;
+          setWaking(true);
+          window.setTimeout(() => {
+            if (!alive) return;
+            setWaking(false);
+            setResolveError(null);
+            requestedRef.current = null;
+            setRetryTick((t) => t + 1);
+          }, 6000);
+        }
       }
     });
     return () => { alive = false; };
@@ -199,12 +221,18 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
         </div>
       )}
       {switching && <div className="pb-veil" aria-hidden />}
-      {resolveError && (
+      {resolveError && !waking && (
         <div className="live-player-error" role="alert" data-testid="live-popup-error">
           <p>Aucune source ne répond pour le moment</p>
           <p className="live-player-error-reason">{resolveError}</p>
           <button type="button" className="glass-button glass-gold" onClick={retry} data-testid="live-popup-retry">Réessayer</button>
           <button type="button" className="glass-button" onClick={onClose}>Fermer</button>
+        </div>
+      )}
+      {waking && (
+        <div className="live-player-error" role="status" data-testid="live-popup-waking">
+          <p>Réveil du service en cours…</p>
+          <p className="live-player-error-reason">Un serveur Netfly démarre après une pause — nouvelle tentative automatique dans quelques secondes.</p>
         </div>
       )}
       <button

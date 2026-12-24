@@ -7,6 +7,7 @@ import { ChannelCardSkeleton } from '@/components/ui/custom-skeleton';
 import LivePlayer from '@/components/live/LivePlayer';
 import LiveHero from '@/components/live/LiveHero';
 import LiveEventsHero from '@/components/live/LiveEventsHero';
+import ErrorBoundary from '@/components/ErrorBoundary';
 import { LiveChannelCard, LiveRow, LiveRowSkeleton, LivePagination } from '@/components/live/live-cards';
 import CreateRoomModal from '@/components/watch-party/CreateRoomModal';
 import WatchPartyPlayer from '@/components/watch-party/WatchPartyPlayer';
@@ -161,28 +162,53 @@ export default function LiveTV() {
 
   /* ---------- CASCADE 2/2 : catalogue complet en ARRIÈRE-PLAN ----------
    * Il alimente les filtres, la grille (onglet « Toutes les chaînes ») et la
-   * rangée « En ce moment ». Son arrivée ne bloque plus AUCUN rendu. */
+   * rangée « En ce moment ». Son arrivée ne bloque plus AUCUN rendu.
+   * Phase 3.5 (Bloc 3) — un catalogue VIDE n'est JAMAIS un succès accepté
+   * (panne réelle 24/12 : amont endormi → « 0 chaîne dans ce pays » affiché
+   * comme un état normal). Liste vide = échec → reprises espacées (8 s),
+   * puis carte d'erreur avec Réessayer — jamais une grille vide silencieuse. */
   useEffect(() => {
     let alive = true;
-    const attempt = async (): Promise<LiveChannel[] | null> => {
-      const merged = await fetchLiveCatalog();
-      if (merged && merged.all_channels?.length) return merged.all_channels;
+    const attempt = async (): Promise<LiveChannel[]> => {
+      try {
+        const merged = await fetchLiveCatalog();
+        if (merged && merged.all_channels?.length) return merged.all_channels;
+      } catch { /* repli ci-dessous */ }
       // Repli : ancien endpoint (Watch Party et CI en dépendent — non-régression).
       const { data } = await loadChannels();
-      return flattenChannels(data) as LiveChannel[];
+      const flat = flattenChannels(data) as LiveChannel[];
+      if (flat.length) return flat;
+      throw new Error('catalogue vide');
     };
     (async () => {
-      try {
-        const list = await attempt();
-        if (alive && list) { setChannels(list); setHasError(false); }
-      } catch {
-        await new Promise((r) => setTimeout(r, 3000));
+      setCatalogDone(false);
+      // Phase 3.5 — reprises espacées pendant la fenêtre de réveil Railway
+      // (l'amont dormant répond 502 → 30-60 s de réveil) : 3 essais internes
+      // avant la carte d'erreur, puis Réessayer manuel + reprise auto 20 s.
+      let lastErr: unknown = null;
+      for (let i = 0; i < 3; i++) {
         try {
           const list = await attempt();
-          if (alive && list) { setChannels(list); setHasError(false); }
-          else if (alive) setHasError(true);
-        } catch { if (alive) setHasError(true); }
-      } finally { if (alive) setCatalogDone(true); }
+          if (alive && list.length) { setChannels(list); setHasError(false); lastErr = null; break; }
+          lastErr = new Error('catalogue vide');
+        } catch (e) { lastErr = e; }
+        await new Promise((r) => setTimeout(r, 8000));
+      }
+      if (!alive) return;
+      if (!lastErr) { setCatalogDone(true); return; }
+      setHasError(true);
+      setCatalogDone(true);
+      // Reprise automatique silencieuse : tant que le catalogue est vide, on
+      // retente toutes les 20 s (jusqu'à 5 fois) — l'utilisateur voit la
+      // grille se remplir SEULE après le réveil du service, sans cliquer.
+      for (let k = 0; k < 5; k++) {
+        await new Promise((r) => setTimeout(r, 20_000));
+        if (!alive) return;
+        try {
+          const list = await attempt();
+          if (list.length) { setChannels(list); setHasError(false); return; }
+        } catch { /* reprise suivante */ }
+      }
     })();
     return () => { alive = false; };
   }, [catalogAttempt]);
@@ -272,6 +298,15 @@ export default function LiveTV() {
     if (maxAge === null || !catalogDone) return;
     if (category !== 'all' && !categories.includes(category)) setCategory('all');
   }, [maxAge, catalogDone, categories, category]);
+
+  // Phase 3.5 (Bloc 3) — pays STALE : un code de pays mémorisé qui disparaît
+  // du filtre (changement de catégorie, catalogue raccourci) produisait un
+  // état « 0 chaîne dans ce pays » permanent avec le pill « Tous » pourtant
+  // visuellement correct. Un pays absent de la liste est réinitialisé.
+  useEffect(() => {
+    if (!catalogDone || country === 'all') return;
+    if (countries.length && !countries.some(([code]) => code === country)) setCountry('all');
+  }, [catalogDone, countries, country]);
 
   const filtered = useMemo(() => {
     return kidChannels.filter((c) => {
@@ -507,8 +542,12 @@ export default function LiveTV() {
             {!kidsMode && hotEvents.length > 0 ? (
               <LiveRow title="Événements chauds" testId="live-row-hotevents">
                 {hotEvents.slice(0, 14).map((ev, i) => {
-                  const chan = ev.channels[0] || null;
-                  const img = ev.image || ev.fighters[0] || '';
+                  // Phase 3.5 (Blocs 2/3) — défense anti-crash : une source
+                  // externe (TheSportsDB) sans tableau channels provoquait un
+                  // TypeError qui démontait TOUTE la page (page blanche réelle
+                  // du 24/12). Optional chaining + repli propre.
+                  const chan = ev.channels?.[0] || null;
+                  const img = ev.image || ev.fighters?.[0] || '';
                   // Comportement clic inchangé (non-régression Bloc 6) : fiche
                   // de la chaîne diffusante avec lecture immédiate (?play=1).
                   const openDetailEv = () => { if (chan) watchHotEvent(String(chan.slug || chan.newsid || chan.name)); };
@@ -738,9 +777,23 @@ export default function LiveTV() {
                 </button>
               </div>
             ) : filtered.length === 0 ? (
-              <p className="py-16 text-center text-[var(--fs-body)] text-muted-foreground">
-                Aucune chaîne ne correspond à ce filtre.
-              </p>
+              <div className="py-16 text-center" data-testid="live-grid-empty">
+                <p className="text-[var(--fs-body)] text-muted-foreground">
+                  Aucune chaîne ne correspond à ce filtre.
+                </p>
+                {/* Phase 3.5 (Bloc 3) — réinitialisation à un clic : l'état vide
+                    doit toujours avoir une sortie visible (jamais un cul-de-sac). */}
+                {(country !== 'all' || category !== 'all' || query.trim()) && (
+                  <button
+                    type="button"
+                    className="glass-button mt-4 !justify-center"
+                    onClick={() => { setCountry('all'); setCategory('all'); setQuery(''); }}
+                    data-testid="live-grid-reset-filters"
+                  >
+                    Réinitialiser les filtres
+                  </button>
+                )}
+              </div>
             ) : (
               <>
                 <div className="grid-channels" ref={gridTopRef}>
@@ -770,12 +823,18 @@ export default function LiveTV() {
       </main>
 
       {selectedChannel && !showWatchPartyModal && (
-        <LivePlayer
-          channel={selectedChannel}
-          epg={selectedChannel.epgId ? epg[selectedChannel.epgId] : null}
+        <ErrorBoundary
+          label="lecteur-live"
+          compact
           onClose={() => setSelectedChannel(null)}
-          onWatchParty={() => setShowWatchPartyModal(true)}
-        />
+        >
+          <LivePlayer
+            channel={selectedChannel}
+            epg={selectedChannel.epgId ? epg[selectedChannel.epgId] : null}
+            onClose={() => setSelectedChannel(null)}
+            onWatchParty={() => setShowWatchPartyModal(true)}
+          />
+        </ErrorBoundary>
       )}
 
       {showWatchPartyModal && selectedChannel && (

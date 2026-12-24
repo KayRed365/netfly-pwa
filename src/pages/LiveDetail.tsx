@@ -7,6 +7,7 @@ import {
 import { toast } from 'sonner';
 import Navbar from '@/components/layout/Navbar';
 import LivePlayer from '@/components/live/LivePlayer';
+import ErrorBoundary from '@/components/ErrorBoundary';
 import { LiveChannelCard } from '@/components/live/live-cards';
 import {
   fetchLiveChannel, formatDayHour, formatHours, kidAllowsChannel, logoProxyUrl,
@@ -558,12 +559,14 @@ export default function LiveDetail() {
       </div>
 
       {showPlayer && channel && (
-        <LivePlayer
-          channel={channel}
-          epg={epg}
-          initialSrc={srcChoice}
-          onClose={() => setShowPlayer(false)}
-        />
+        <ErrorBoundary label="lecteur-fiche" compact onClose={() => setShowPlayer(false)}>
+          <LivePlayer
+            channel={channel}
+            epg={epg}
+            initialSrc={srcChoice}
+            onClose={() => setShowPlayer(false)}
+          />
+        </ErrorBoundary>
       )}
     </div>
   );

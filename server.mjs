@@ -1857,17 +1857,42 @@ const liveCatCache = { t: 0, v: null, inflight: null };
 // 15-25 s mesuré réel. Elle ne doit JAMAIS être payée par une requête quand un
 // catalogue (même périmé) est disponible : les requêtes reçoivent le cache
 // périmé INSTANTANÉMENT pendant qu'un worker reconstruit en arrière-plan.
+/** Phase 3.5 (Bloc 0/3) — fenêtre de RÉVEIL Railway plan Free : le service
+ *  amont (netfly-api-temp) s'endort après ~5 min d'inactivité ; sa première
+ *  requête de réveil traîne 30-60 s (cold start réel mesuré : 4-12 s, jusqu'à
+ *  60 s sur un nœud froid). Un seul fetch sans retry = catalogue amont à 0
+ *  pendant un cycle TTL complet → « 0 chaîne », « À la une » vide, fiches 404
+ *  (panne réelle 24/12 15:58-16:12). On retente dans la fenêtre de réveil :
+ *  2 reprises après 8 s / 15 s (30_000 s timeout inchangé par tentative). */
+async function fetchUpstreamChannelsWithWake() {
+  const delays = [0, 8_000, 15_000];
+  let lastErr = '';
+  for (const d of delays) {
+    if (d) await new Promise((res) => setTimeout(res, d));
+    try {
+      const r = await fetch(`${API_UPSTREAM}/live/channels`, {
+        headers: { 'X-API-Key': API_KEY }, signal: AbortSignal.timeout(30_000),
+      });
+      if (r.ok) return r.json();
+      lastErr = `HTTP ${r.status}`;
+      // 502/503/504 = réveil en cours : on retente ; 401/404 = inutile.
+      if (r.status !== 502 && r.status !== 503 && r.status !== 504) break;
+    } catch (e) {
+      lastErr = String(e && e.message).slice(0, 90);
+    }
+  }
+  console.warn(`[live] catalogue amont injoignable après reprises de réveil : ${lastErr}`);
+  return null;
+}
+
 async function buildLiveCatalog() {
   {
     const channels = [];
     // 1) Catalogue amont (ParaTV/Samsung, ~3 400 chaînes M3U8 directs).
     if (API_UPSTREAM && API_KEY) {
       try {
-        const r = await fetch(`${API_UPSTREAM}/live/channels`, {
-          headers: { 'X-API-Key': API_KEY }, signal: AbortSignal.timeout(30_000),
-        });
-        if (r.ok) {
-          const j = await r.json();
+        const j = await fetchUpstreamChannelsWithWake();
+        if (j) {
           const list = Array.isArray(j?.all_channels) ? j.all_channels : [];
           for (const c of list) {
             if (!c?.name || !c?.player_url) continue;
@@ -1881,8 +1906,6 @@ async function buildLiveCatalog() {
               source: 'paratv', slug: String(c.newsid || c.name).slice(0, 80), epgId: null,
             });
           }
-        } else {
-          console.warn(`[live] catalogue amont HTTP ${r.status}`);
         }
       } catch (e) {
         console.warn(`[live] catalogue amont injoignable : ${String(e && e.message).slice(0, 90)}`);
@@ -1931,10 +1954,13 @@ async function buildLiveCatalog() {
           // Phase 3.4 — 5xx transitoire réel (24/12 : page 1 → HTTP 500 alors
           // que la même URL répond 200 via curl 10 s plus tard) : UNE reprise
           // après 2 s avant d'abandonner la page.
+          // Phase 3.5 (Bloc 0) — DEUX reprises (2 s puis 8 s) : la fenêtre
+          // 5xx Northlive a duré >10 s le 24/12 (page 1 échouée = catalogue
+          // privé de 891 chaînes Northlive).
           if (!r.ok) {
-            if (r.status >= 500 && attempt === 1) {
-              await new Promise((res) => setTimeout(res, 2000));
-              return nlFetchPage(page, 2);
+            if (r.status >= 500 && attempt <= 2) {
+              await new Promise((res) => setTimeout(res, attempt === 1 ? 2000 : 8000));
+              return nlFetchPage(page, attempt + 1);
             }
             console.warn(`[live] northlive page ${page} HTTP ${r.status}`);
             return null;
@@ -1943,9 +1969,9 @@ async function buildLiveCatalog() {
           const items = Array.isArray(j?.data) ? j.data : (Array.isArray(j?.items) ? j.items : (Array.isArray(j?.channels) ? j.channels : []));
           return { items, totalPages: Number(j?.pagination?.total_pages || j?.meta?.total_pages || 0) };
         } catch (e) {
-          if (attempt === 1) {
-            await new Promise((res) => setTimeout(res, 2000));
-            return nlFetchPage(page, 2);
+          if (attempt <= 2) {
+            await new Promise((res) => setTimeout(res, attempt === 1 ? 2000 : 8000));
+            return nlFetchPage(page, attempt + 1);
           }
           console.warn(`[live] northlive page ${page} échec : ${String(e && e.message).slice(0, 80)}`);
           return null;
@@ -2106,6 +2132,13 @@ async function buildLiveCatalog() {
 //    l'attente d'un appelant (le préchauffage au boot rend ce cas rare).
 async function loadLiveCatalog({ maxWaitMs = 0 } = {}) {
   if (liveCatCache.v && Date.now() - liveCatCache.t < LIVE_CAT_TTL) return liveCatCache.v;
+  // Phase 3.5 (Bloc 0/3) — un build VIDE n'est plus un succès cachable : panne
+  // réelle 24/12 15:58→16:12, le catalogue 0 (amont endormi) restait collé en
+  // cache 15 min alors même que l'amont était réveillé. Désormais :
+  //  · build vide → PAS de cache, cooldown 45 s (anti-tempête), la requête
+  //    suivante retentera — le réveil de l'amont est donc récupéré automatiquement ;
+  //  · build non vide → comportement inchangé (garde-fou anti-écrasement conservé).
+  if (liveCatEmptyCooldown.t > Date.now() && liveCatCache.v && liveCatCache.v.channels.length > 0) return liveCatCache.v;
   if (liveCatCache.v) {
     if (!liveCatCache.inflight) {
       liveCatCache.inflight = buildLiveCatalog()
@@ -2116,6 +2149,11 @@ async function loadLiveCatalog({ maxWaitMs = 0 } = {}) {
           // — sinon toutes les rangées/fiches 404 jusqu'au redémarrage.
           if (v.channels.length === 0 && liveCatCache.v && liveCatCache.v.channels.length > 0) {
             console.warn(`[live] reconstruction vide ignorée — catalogue sain conservé (${liveCatCache.v.channels.length} chaînes)`);
+            return liveCatCache.v;
+          }
+          if (v.channels.length === 0) {
+            // Phase 3.5 — cache vide déjà présent : on ne rafraîchit pas le
+            // timestamp (rebuild 45 s au lieu de 15 min) pour sortir vite de l'état 0.
             return liveCatCache.v;
           }
           liveCatCache.v = v; liveCatCache.t = Date.now(); return v;
@@ -2129,8 +2167,23 @@ async function loadLiveCatalog({ maxWaitMs = 0 } = {}) {
     return liveCatCache.v;
   }
   if (!liveCatCache.inflight) {
+    if (liveCatEmptyCooldown.t > Date.now()) {
+      // Phase 3.5 — juste après un build vide : réponse immédiate vide (les
+      // rangées restent en squelette), la reconstruction repart au prochain appel
+      // après cooldown — sans marteler les amonts en réveil.
+      return buildLiveCatalog.__lastEmpty || { at: Date.now(), channels: [], bySlug: new Map(), byNewsid: new Map(), byAnySlug: new Map(), northliveCount: 0, matchedEpg: 0, dedupMerged: 0 };
+    }
     liveCatCache.inflight = buildLiveCatalog()
-      .then((v) => { liveCatCache.v = v; liveCatCache.t = Date.now(); return v; })
+      .then((v) => {
+        if (!v.channels.length) {
+          liveCatEmptyCooldown.t = Date.now() + 45_000;
+          buildLiveCatalog.__lastEmpty = v;
+          console.warn(`[live] catalogue reconstruit VIDE (amont/northlive indisponibles) — nouvelles tentatives dans 45 s`);
+          return v;
+        }
+        buildLiveCatalog.__lastEmpty = null;
+        liveCatCache.v = v; liveCatCache.t = Date.now(); return v;
+      })
       .finally(() => { liveCatCache.inflight = null; });
   }
   if (maxWaitMs > 0) {
@@ -2150,6 +2203,8 @@ async function loadLiveCatalog({ maxWaitMs = 0 } = {}) {
 // répond pas, on essaie les VARIANTS dans l'ordre (Bloc 5.6) avant d'échouer.
 // Cache 90 s (jetons ~300 s) ; échec → {ok:false, reason} propre.
 const liveStreamCache = new Map();
+// Phase 3.5 (Bloc 0/3) — cooldown anti-tempête après un build catalogue vide.
+const liveCatEmptyCooldown = { t: 0 };
 function nlExtractVariants(html) {
   try {
     const m = /const\s+VARIANTS\s*=\s*(\[[\s\S]*?\])\s*;/.exec(html);
@@ -2206,7 +2261,7 @@ async function nlValidateFirstSegment(playlistUrl, m3u8Text, depth = 0) {
   }
 }
 
-async function nlPlayVariant(token, variantSlug, { validate = true, attempts = 2 } = {}) {
+async function nlPlayVariant(token, variantSlug, { validate = true, attempts = 2, quick = false } = {}) {
   const post = (route, body) => fetch(`${NORTHLIVE_API}?route=${route}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json', Referer: `${NORTHLIVE_ORIGIN}/`, Origin: NORTHLIVE_ORIGIN, 'User-Agent': NORTHLIVE_UA, 'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.8' },
@@ -2241,8 +2296,13 @@ async function nlPlayVariant(token, variantSlug, { validate = true, attempts = 2
       // sans fin propre), la variante est déclarée malsaine et la suivante
       // prend le relais. Le segment validé est mis en cache (double usage
       // validation + préchauffe).
-      const segProbe = await nlValidateFirstSegment(url, m3u8buf.toString('utf8'));
-      if (!segProbe.ok) { last = { ok: false, url, reason: segProbe.reason }; continue; }
+      // Phase 3.5 (Bloc 1) — mode `quick` (sonde CTA hero) : le MANIFESTE seul
+      // suffit à établir la joignabilité — pas de téléchargement de segment
+      // (la lecture réelle refait la validation complète au clic).
+      if (!quick) {
+        const segProbe = await nlValidateFirstSegment(url, m3u8buf.toString('utf8'));
+        if (!segProbe.ok) { last = { ok: false, url, reason: segProbe.reason }; continue; }
+      }
       return { ok: true, url, reason: '' };
     } catch (e) {
       last = { ok: false, url, reason: String(e && e.message).slice(0, 90) };
@@ -2250,7 +2310,7 @@ async function nlPlayVariant(token, variantSlug, { validate = true, attempts = 2
   }
   return last;
 }
-async function northliveResolveStream(slug, playerUrlHint, { preferVariant = '', allowFallback = true, req = null } = {}) {
+async function northliveResolveStream(slug, playerUrlHint, { preferVariant = '', allowFallback = true, req = null, quick = false } = {}) {
   const cacheKey = preferVariant ? `${slug}::${preferVariant}` : slug;
   const cached = liveStreamCache.get(cacheKey);
   if (cached && Date.now() - cached.t < 90_000) return cached.v;
@@ -2282,7 +2342,7 @@ async function northliveResolveStream(slug, playerUrlHint, { preferVariant = '',
     // première variante valide son segment ; les autres continuent en tâche
     // de fond et complètent le cache/journal (utilisé par le resolve suivant).
     const list = order.slice(0, 5);
-    const tagged = list.map((vs) => nlPlayVariant(token, vs, { validate: true })
+    const tagged = list.map((vs) => nlPlayVariant(token, vs, { validate: true, quick })
       .then((r) => ({ slug: vs, label: variants.find((x) => x.slug === vs)?.label || '', ...r })));
     let winner = null;
     try {
@@ -2498,6 +2558,52 @@ function eventTokens(title) {
   return String(title || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
     .split(/[^a-z0-9]+/).filter((t) => t.length >= 4 && !STOP.has(t));
 }
+// Phase 3.5 (Bloc 1.2) — le matching événement→chaîne exige un NOM (combattant,
+// équipe) : les mots GÉNÉRIQUES du sport (« boxing », « soccer », « ligue »…)
+// ne sont PAS discriminants et produisaient des diffuseurs hors sujet (hero
+// « Jake Paul vs Cédric Doumbé » matché sur une chaîne de boxe générique).
+const GENERIC_SPORT_TOKENS = new Set([
+  'boxing', 'boxe', 'soccer', 'football', 'foot', 'rugby', 'tennis', 'basket', 'basketball',
+  'hockey', 'baseball', 'cricket', 'golf', 'combat', 'mma', 'ufc', 'pfl', 'liga', 'cup',
+  'coupe', 'league', 'ligue', 'championnat', 'championship', 'finale', 'final', 'match',
+  'live', 'direct', 'sport', 'sports', 'sportif', 'evenement', 'evenements', 'nfl', 'nba',
+  'grand', 'prix', 'formule', 'formula', 'race', 'course', 'day', 'week', 'night', 'event',
+]);
+
+// Phase 3.5 (Bloc 1.3) — sonde de JOUABILITÉ d'une chaîne (cache 10 min).
+// Règle absolue : le hero n'affiche « Regarder la chaîne » QUE si la chaîne
+// a au moins une source joignable VÉRIFIÉE côté serveur (panne réelle 24/12 :
+// le hero proposait BLUE ZOOM DE dont le flux ParaTV timeout → « Aucune
+// source disponible » au clic). ParaTV : sonde m3u8 existante. Northlive :
+// resolve en mode `quick` (manifeste seul — la lecture refait la validation
+// complète au clic, et le resolve préchauffe le flux : double bénéfice).
+const liveChanProbeCache = new Map();
+async function liveChannelPlayProbe(chan) {
+  const slug = String(chan?.slug || chan?.newsid || '').trim();
+  if (!slug) return false;
+  const hit = liveChanProbeCache.get(slug);
+  if (hit && Date.now() - hit.t < 10 * 60_000) return hit.ok;
+  let ok = false;
+  try {
+    const cat = await loadLiveCatalog({ maxWaitMs: 1500 });
+    const c = cat ? (cat.byAnySlug.get(slug) || cat.bySlug.get(slug) || cat.byNewsid.get(slug)) : null;
+    const allSources = (Array.isArray(c?.sources) && c.sources.length)
+      ? c.sources
+      : (c ? [{ slug: c.slug, source: c.source || 'paratv', player_url: c.player_url }] : []);
+    for (const s of allSources.slice(0, 2)) {
+      if ((s.source || 'paratv') === 'northlive') {
+        const v = await northliveResolveStream(String(s.slug || '').replace(/^nl-/, ''), '', { allowFallback: true, quick: true });
+        ok = Boolean(v?.ok);
+      } else {
+        const probe = await paratvProbeCached(s.player_url || c?.player_url || '');
+        ok = Boolean(probe?.ok);
+      }
+      if (ok) break;
+    }
+  } catch { ok = false; }
+  liveChanProbeCache.set(slug, { t: Date.now(), ok });
+  return ok;
+}
 async function fetchHotEvents() {
   if (hotEventsCache.v && Date.now() - hotEventsCache.t < 10 * 60_000) return hotEventsCache.v;
   const nowSec = Math.floor(Date.now() / 1000);
@@ -2553,7 +2659,13 @@ async function fetchHotEvents() {
       const title = String(e.strEvent || '').trim();
       const tsRaw = String(e.strTimestamp || '');
       if (!title || !tsRaw) continue;
-      const ts = Math.floor(new Date(tsRaw.endsWith('Z') ? tsRaw : `${tsRaw}Z`).getTime() / 1000);
+      // Phase 3.5 (Bloc 4) — HORODATAGE : strTimestamp est un ISO UTC explicite
+      // (vérifié réel 24/12 : « 2026-12-24T13:00:00 » pour un combat à 17:00 à
+      // Dubai, UTC+4 — strTime=13:00 UTC, strTimeLocal=17:00). Suffixe Z
+      // appliqué UNIQUEMENT si l'horodatage n'en porte pas ; aucun décalage
+      // Paris/ET n'est jamais introduit côté serveur — le client affiche
+      // l'epoch UTC dans le fuseau de l'appareil (Intl, device tz).
+      const ts = Math.floor(new Date(/[zZ]$|[+\-]\d{2}:?\d{2}$/.test(tsRaw) ? tsRaw : `${tsRaw}Z`).getTime() / 1000);
       if (!Number.isFinite(ts) || ts < nowSec - 3 * 3600) continue; // déjà passé ce matin → gardé 3 h
       const k = mark(title, ts);
       if (seen.has(k)) continue;
@@ -2563,6 +2675,9 @@ async function fetchHotEvents() {
         sport: String(e.strSport || ''), league: String(e.strLeague || ''),
         image: e.strThumb || e.strPoster || e.strBanner || '',
         teams: [e.strHomeTeam, e.strAwayTeam].filter(Boolean).map((t) => String(t)),
+        // Phase 3.5 (Bloc 1.2) — diffuseur déclaré par la source (rarement
+        // renseigné sur v1, mais PRIMÉ quand il l'est).
+        station: [e.strTVStation, e.strChannel].filter(Boolean).map((s) => String(s).trim()).filter(Boolean).join(' / '),
       });
     }
   }
@@ -2573,17 +2688,25 @@ async function fetchHotEvents() {
     const ts = Math.floor(new Date(e.date).getTime() / 1000);
     if (!title || !Number.isFinite(ts)) continue;
     const k = mark(title, ts);
-    const competitors = (e.competitions?.[0]?.competitors || []).map((c) => c?.athlete?.headshot?.href).filter(Boolean);
+    const comp0 = e.competitions?.[0] || {};
+    const competitors = (comp0.competitors || []).map((c) => c?.athlete?.headshot?.href).filter(Boolean);
+    // Phase 3.5 (Bloc 1.2) — diffuseur ESPN (broadcasts[].names).
+    const station = ((comp0.broadcasts || []).flatMap((b) => b?.names || []).join(' ') || '').trim();
     const existing = evs.find((x) => mark(x.title, x.start) === k);
-    if (existing) { existing.fighters = competitors; continue; }
+    if (existing) { existing.fighters = competitors; if (station && !existing.station) existing.station = station; continue; }
     if (ts < nowSec - 3 * 3600) continue;
     seen.add(k);
-    evs.push({ title, start: ts, stop: ts + 4 * 3600, sport: 'Fighting', league: 'UFC', image: '', fighters: competitors, teams: [] });
+    evs.push({ title, start: ts, stop: ts + 4 * 3600, sport: 'Fighting', league: 'UFC', image: '', fighters: competitors, teams: [], station });
   }
-  // 4) Événement → chaîne : les événements nés de NOTRE EPG portent déjà leur
-  //    chaîne (certaine) ; les externes sont appariés par mots-clés partagés
-  //    avec les programmes sportifs de l'EPG uniquement. Aucun candidat
-  //    crédible → affiché « à venir » SANS chaîne (jamais de chaîne au hasard).
+  // 4) Événement → chaîne (Phase 3.5, Bloc 1.2) — ordre de PRESSION :
+  //    (a) les événements nés de NOTRE EPG portent déjà leur chaîne (certaine) ;
+  //    (b) le diffuseur DÉCLARÉ par la source (strTVStation / ESPN broadcast)
+  //        est matché par nom canonisé sur le catalogue — PRIMAIRE ;
+  //    (c) sinon mots-clés du TITRE partagés avec les programmes sportifs de
+  //        l'EPG — en excluant les mots génériques du sport (jamais « Boxing »
+  //        seul qui matchait n'importe quelle chaîne de boxe).
+  //    Aucun candidat crédible → affiché « à venir » SANS chaîne (jamais de
+  //    chaîne au hasard).
   const out = [];
   for (const ev of evs) {
     if (ev.direct) {
@@ -2594,7 +2717,41 @@ async function fetchHotEvents() {
       });
       continue;
     }
-    const etoks = eventTokens(ev.title).filter((t) => t.length >= 5);
+    const mkOut = (channels) => ({
+      title: ev.title, sport: ev.sport, league: ev.league,
+      start: ev.start, stop: ev.stop, image: ev.image || '', fighters: ev.fighters || [],
+      channels,
+    });
+    // (b) DIFFUSEUR DÉCLARÉ — prioritaire sur les mots-clés.
+    const station = String(ev.station || '').trim();
+    if (station) {
+      const kst = nlCanonName(station);
+      if (kst) {
+        const byName = [];
+        const seenNames = new Set();
+        for (const c of cat.channels) {
+          const kn = nlCanonName(c.name || '');
+          if (!kn || seenNames.has(kn)) continue;
+          if (kn === kst || kn.includes(kst) || kst.includes(kn)) { seenNames.add(kn); byName.push(c); }
+        }
+        if (byName.length) {
+          const seenCh2 = new Set();
+          const uniq2 = byName.filter((c) => { const k = c.slug; if (seenCh2.has(k)) return false; seenCh2.add(k); return true; });
+          out.push(mkOut(uniq2.slice(0, 2).map((c) => {
+            const shape = { ...liveChannelShape(c), match_type: 'broadcaster' };
+            // L'EPG de CE diffuseur ancre l'horaire réel quand il est connu.
+            const ep = c.epgId && liveEpg ? (liveEpg.channels.get(c.epgId)?.p || []) : [];
+            const prog = ep.find((p) => p[0] <= ev.stop + 6 * 3600 && p[1] >= ev.start - 6 * 3600);
+            if (prog) shape.epg_match = { title: prog[2], start: prog[0], stop: prog[1] };
+            return shape;
+          })));
+          continue;
+        }
+      }
+    }
+    // (c) mots-clés du TITRE — uniquement des NOMS (le token partagé ne doit
+    // jamais être un mot générique du sport).
+    const etoks = eventTokens(ev.title).filter((t) => t.length >= 5 && !GENERIC_SPORT_TOKENS.has(t));
     const matches = [];
     for (const sp of sportProgs) {
       let hits = 0;
@@ -2604,11 +2761,31 @@ async function fetchHotEvents() {
     matches.sort((a, b) => b.hits - a.hits || a.prog.start - b.prog.start);
     const seenCh = new Set();
     const uniq = matches.filter((m) => { const k = m.channel.slug; if (seenCh.has(k)) return false; seenCh.add(k); return true; });
-    out.push({
-      title: ev.title, sport: ev.sport, league: ev.league,
-      start: ev.start, stop: ev.stop, image: ev.image || '', fighters: ev.fighters || [],
-      channels: uniq.slice(0, 2).map((m) => ({ ...liveChannelShape(m.channel), epg_match: { title: m.prog.title, start: m.prog.start, stop: m.prog.stop } })),
-    });
+    out.push(mkOut(uniq.slice(0, 2).map((m) => ({ ...liveChannelShape(m.channel), epg_match: { title: m.prog.title, start: m.prog.start, stop: m.prog.stop } }))));
+  }
+  // Phase 3.5 (Bloc 1.3) — SONDE de jouabilité avant tout CTA + réconciliation
+  // horaire avec l'EPG du diffuseur. Budget global borné (30 s) : au-delà,
+  // les événements restants perdent leur CTA (fail-closed — jamais de
+  // « Regarder la chaîne » vers une source morte).
+  const probeDeadline = Date.now() + 30_000;
+  for (const ev of out) {
+    if (!ev.channels.length) continue;
+    if (Date.now() > probeDeadline) { ev.channels = []; ev.broadcasterUnavailable = true; continue; }
+    const probes = await Promise.allSettled(ev.channels.map((ch) => liveChannelPlayProbe(ch)));
+    const kept = ev.channels.filter((_, i) => probes[i].status === 'fulfilled' && probes[i].value === true);
+    if (kept.length) {
+      ev.channels = kept;
+      // Réconciliation horaire (Bloc 1) : l'horaire AFFICHÉ est celui de la
+      // fenêtre EPG du diffuseur retenu (heure réelle de diffusion), pas la
+      // fenêtre synthétique de la source externe (+3 h). Les epochs restent
+      // UTC ; le client formate dans le fuseau de l'appareil.
+      const m = kept[0]?.epg_match;
+      if (m && m.stop > m.start) { ev.start = m.start; ev.stop = m.stop; }
+    } else {
+      ev.channels = [];
+      ev.broadcasterUnavailable = true;
+      console.log(`[live] événement « ${String(ev.title).slice(0, 60)} » : diffuseur non joignable → CTA lecture retiré (badge « Diffuseur non disponible »)`);
+    }
   }
   // Tri : vrais ÉVÉNEMENTS d'abord (vs / deux équipes / intitulé de renc-
   // contre — pas « Le JT » ni une promo), puis en cours, puis diffusés chez
@@ -3027,4 +3204,46 @@ http.createServer((req, res) => {
     liveEpgPromise = null;
     void loadLiveEpg();
   }, 6 * 3600_000);
+
+  // Phase 3.5 (Bloc 0) — KEEP-ALIVE anti-veille des services du projet.
+  // Railway plan Free endort les services sans trafic (~5 min) : le service
+  // amont s'est ré-endormi à 15:17 le 24/12 et TOUS les rebuilds catalogue
+  // ont rendu 0 jusqu'à réveil manuel (16:10). Le BFF interroge lui-même ses
+  // dépendances toutes les 4 min — maintenir le trafic de base évite la
+  // panne « catalogue 0 », sans toucher à la facturation (heures déjà actives).
+  const PING_TARGETS = [
+    API_UPSTREAM ? { name: 'amont', url: `${API_UPSTREAM}/health` } : null,
+    RESOLVER_JVM_URL ? { name: 'resolver-jvm', url: `${RESOLVER_JVM_URL}/health` } : null,
+    { name: 'player', url: (process.env.PLAYER_PING_URL || 'https://netfly-player-production.up.railway.app') + '/health' },
+    process.env.ONYX_UPSTREAM ? { name: 'onyx', url: `${String(process.env.ONYX_UPSTREAM).replace(/\/+$/, '')}/health` } : null,
+  ].filter(Boolean);
+  let lastPingLog = 0;
+  const keepAliveTick = async () => {
+    const results = await Promise.allSettled(PING_TARGETS.map(async (t) => {
+      const r = await fetch(t.url, { signal: AbortSignal.timeout(20_000), headers: { 'User-Agent': 'netfly-keepalive/1.0' } });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return t.name;
+    }));
+    const ok = results.filter((r) => r.status === 'fulfilled').map((r) => r.value);
+    const bad = results.filter((r) => r.status === 'rejected').map((r) => String(r.reason && r.reason.message || 'échec').slice(0, 40));
+    // Log discret : résumé toutes les ~30 min, et immédiat sur anomalie.
+    if (bad.length || Date.now() - lastPingLog > 30 * 60_000) {
+      console.log(`[keepalive] services réveillés : ${ok.join(', ') || 'aucun'}${bad.length ? ` · échecs : ${bad.join(', ')}` : ''}`);
+      lastPingLog = Date.now();
+    }
+  };
+  setInterval(() => { void keepAliveTick(); }, 4 * 60_000);
+  setTimeout(() => { void keepAliveTick(); }, 20_000);
+
+  // Phase 3.5 (Bloc 3) — boucle de REPRISE catalogue : si le build reste vide
+  // (amont réveillé entre-temps), on retente en tâche de fond toutes les 45 s
+  // jusqu'au retour d'un catalogue non vide (fin de la panne auto-réparée).
+  const catalogRecoveryLoop = async () => {
+    for (let i = 0; i < 40; i++) {
+      const cat = await loadLiveCatalog().catch(() => null);
+      if (cat && cat.channels.length > 0) return;
+      await new Promise((r) => setTimeout(r, 45_000));
+    }
+  };
+  void catalogRecoveryLoop();
 });

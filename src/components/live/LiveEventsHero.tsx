@@ -60,8 +60,10 @@ export default function LiveEventsHero({ events, onWatch }: Props) {
 
   if (!usable.length) return null;
   const ev = usable[Math.min(idx, usable.length - 1)];
-  const chan = ev.channels[0] || null;
-  const img = ev.image || ev.fighters[0] || '';
+  // Phase 3.5 (Bloc 3) — défense anti-crash : channels peut manquer sur une
+  // donnée externe (TheSportsDB) → optional chaining, jamais de TypeError.
+  const chan = ev.channels?.[0] || null;
+  const img = ev.image || ev.fighters?.[0] || '';
   const isLive = ev.start <= Date.now() / 1000 && ev.stop > Date.now() / 1000;
 
   return (

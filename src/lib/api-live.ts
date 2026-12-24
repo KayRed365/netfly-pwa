@@ -75,6 +75,21 @@ async function jsonFetch<T>(url: string, ms: number, fallback: T): Promise<T> {
     const timer = window.setTimeout(() => c.abort(), ms);
     const r = await fetch(url, { signal: c.signal });
     window.clearTimeout(timer);
+    // Phase 3.5 (Bloc 0) — RÉVEIL des services plan Free : 502/503/504 signifient
+    // « le service amont démarre » (réveil réel mesuré 4-60 s). Une reprise
+    // après 2,5 s récupère la majorité des cas — au lieu d'afficher un état
+    // vide/final à l'utilisateur. Le message UX « Réveil du service en cours »
+    // est porté par les composants (LivePlayer, PlayerBridge).
+    if (r.status === 502 || r.status === 503 || r.status === 504) {
+      await new Promise((res) => window.setTimeout(res, 2500));
+      const c2 = new AbortController();
+      const timer2 = window.setTimeout(() => c2.abort(), ms);
+      try {
+        const r2 = await fetch(url, { signal: c2.signal });
+        if (!r2.ok) return fallback;
+        return (await r2.json()) as T;
+      } finally { window.clearTimeout(timer2); }
+    }
     if (!r.ok) return fallback;
     return (await r.json()) as T;
   } catch {
