@@ -1480,6 +1480,9 @@ let nlSidecarUp = false;
 let nlSidecarError = '';
 function nlSpawnSidecar() {
   // Candidats : venv déterministe du build (nixpacks), python3, python.
+  // La réussite est marquée par l'événement 'spawn' de Node (l'appel spawn()
+  // retourne un handle MÊME si le binaire est absent : l'erreur ENOENT arrive
+  // en asynchrone — d'où le chaînage sur 'spawn'/'error').
   const candidates = [
     process.env.NL_PYTHON,
     '/app/.nl-venv/bin/python',
@@ -1488,10 +1491,9 @@ function nlSpawnSidecar() {
   ].filter(Boolean);
   const args = [path.join(REPO_DIR, 'scripts', 'northlive-sidecar.py')];
   const env = { ...process.env, NL_SIDECAR_PORT: String(NL_SIDECAR_PORT) };
-  let spawned = false;
   const tryNext = (i) => {
-    if (spawned || i >= candidates.length) {
-      if (!spawned) nlSidecarError = `aucun interpréteur python disponible (${candidates.join(', ')})`;
+    if (i >= candidates.length) {
+      nlSidecarError = `aucun interpréteur python disponible (${candidates.join(', ')})`;
       return;
     }
     try {
@@ -1501,9 +1503,11 @@ function nlSpawnSidecar() {
         console.warn(`[live] sidecar ${candidates[i]} indisponible (${nlSidecarError}) — essai suivant`);
         tryNext(i + 1);
       });
-      child.on('exit', (c) => { nlSidecarUp = false; if (spawned && c && c !== 0) nlSidecarError = `sidecar quitté (code ${c}) — curl_cffi absent ?`; });
-      spawned = true;
-      console.log(`[live] sidecar Northlive lancé (${candidates[i]}, port ${NL_SIDECAR_PORT})`);
+      child.on('spawn', () => {
+        nlSidecarError = '';
+        console.log(`[live] sidecar Northlive lancé (${candidates[i]}, port ${NL_SIDECAR_PORT})`);
+      });
+      child.on('exit', (c) => { nlSidecarUp = false; if (c && c !== 0) nlSidecarError = `sidecar quitté (code ${c}) — curl_cffi absent ?`; });
     } catch (e) {
       nlSidecarError = `${candidates[i]} : ${String(e && e.message).slice(0, 90)}`;
       tryNext(i + 1);
@@ -1732,6 +1736,20 @@ async function loadLiveCatalog() {
       at: Date.now(), channels,
       bySlug: new Map(channels.map((c) => [c.slug, c])),
       byNewsid: new Map(channels.map((c) => [String(c.newsid || ''), c])),
+      // Bloc 3 — routage des slugs MEMBRES : un slug absorbé par la fusion
+      // (ancien doublon, variante Northlive) pointe vers sa chaîne canonique.
+      // Les deep links (favoris, historique, cartes partagées) ne 404ent plus.
+      byAnySlug: (() => {
+        const m = new Map();
+        for (const c of channels) {
+          m.set(c.slug, c);
+          m.set(String(c.newsid || ''), c);
+          for (const s of (c.sources || [])) {
+            if (!m.has(s.slug)) m.set(s.slug, c);
+          }
+        }
+        return m;
+      })(),
       northliveCount, matchedEpg: matched, dedupMerged: dupMerged,
     };
     liveCatCache.v = v;
@@ -2164,9 +2182,13 @@ async function handleLiveForYou(req, res, u) {
 }
 async function handleLiveStream(req, res, slug, u) {
   const cat = await loadLiveCatalog();
-  const c = cat.bySlug.get(slug) || cat.byNewsid.get(slug);
+  // byAnySlug : un slug membre (ancien doublon, variante absorbée) résout la
+  // chaîne canonique — et cette source est essayée en PREMIER (?src implicite).
+  const c = cat.byAnySlug.get(slug) || cat.bySlug.get(slug) || cat.byNewsid.get(slug);
   if (!c) return send(res, 404, JSON.stringify({ error: 'chaine_inconnue', reason: `slug ${slug} absent du catalogue` }), liveCors());
-  const prefer = u ? (u.searchParams.get('src') || '').trim() : '';
+  // Slug membre demandé sans ?src → cette source est essayée en premier
+  // (l'utilisateur visait explicitement cette variante).
+  const prefer = (u && u.searchParams.get('src') || '').trim() || (cat.bySlug.get(slug) === c ? '' : slug);
   const preferVariant = u ? (u.searchParams.get('variant') || '').trim() : '';
   // Bloc 5.6 — FALLBACK AUTOMATIQUE : on sonde les sources de la chaîne
   // logique dans l'ordre (source demandée d'abord), jusqu'à la première
@@ -2225,7 +2247,9 @@ async function handleLiveStream(req, res, slug, u) {
 // chaînes similaires (même catégorie puis même pays, avec leur programme).
 async function handleLiveChannel(req, res, slug) {
   const cat = await loadLiveCatalog();
-  const c = cat.bySlug.get(slug) || cat.byNewsid.get(slug);
+  // byAnySlug : fiche d'un slug membre = fiche de la chaîne canonique (deep
+  // links des favoris/historique/cartes créés avant la déduplication).
+  const c = cat.byAnySlug.get(slug) || cat.bySlug.get(slug) || cat.byNewsid.get(slug);
   if (!c) return send(res, 404, JSON.stringify({ error: 'chaine_inconnue', reason: `slug ${slug} absent du catalogue` }), liveCors());
   await loadLiveEpg();
   const nowSec = Math.floor(Date.now() / 1000);
