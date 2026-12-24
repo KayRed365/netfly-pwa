@@ -74,9 +74,14 @@ test('PHASE 3.1 : clic carte → fiche /live/<slug> complète + lecture + repris
   await page.screenshot({ path: 'e2e/real/artifacts/p31-live-detail-full.png', fullPage: true });
 
   // ---- 4. Bouton Regarder → pop-up de lecture (ou erreur propre) ----
+  // NB : .live-player-wrap est un wrapper height 0 (contenu du bridge en
+  // position:fixed) — l'assertion porte sur le CONTENU visible du lecteur
+  // (fenêtre pb-window, sonde pb-extract ou échec propre pb-fail), jamais sur
+  // le wrapper lui-même.
   await page.locator('[data-testid="live-detail-watch"]').click();
   const popup = page.locator('[data-testid="live-popup"]');
-  await expect(popup).toBeVisible({ timeout: 30_000 });
+  await expect(popup).toBeAttached({ timeout: 15_000 });
+  await expect(popup.locator('.pb-window, .pb-extract, .pb-fail, video, iframe').first()).toBeVisible({ timeout: 30_000 });
   await page.screenshot({ path: 'e2e/real/artifacts/p31-live-watch.png', fullPage: false });
   // Fermer le lecteur (le pont live peut démarrer la lecture ou afficher une
   // erreur propre — les deux sont des états valides, jamais d'écran noir nu).
@@ -136,15 +141,17 @@ test('PHASE 3.1 : profil Enfant bloqué proprement + état 404 propre', async ({
   await expect(page.locator('[data-testid="live-detail-404"]')).toContainText('Chaîne introuvable');
   await page.screenshot({ path: 'e2e/real/artifacts/p31-live-detail-404.png', fullPage: false });
 
-  // Enfant : une chaîne adulte (TF1 existe dans le catalogue) est bloquée proprement.
-  await page.goto('/live/tf1');
+  // Enfant : une chaîne adulte RÉELLE du catalogue (1. TF1) est bloquée proprement.
+  await page.goto('/live/1_1__tf1');
   const blocked = page.locator('[data-testid="live-detail-blocked"]');
-  const notFound = page.locator('[data-testid="live-detail-404"]');
-  await expect(blocked.or(notFound).first()).toBeVisible({ timeout: 30_000 });
-  if (await blocked.isVisible().catch(() => false)) {
-    await expect(blocked).toContainText('non autorisée');
-  }
+  await expect(blocked).toBeVisible({ timeout: 30_000 });
+  await expect(blocked).toContainText('non autorisée');
   await page.screenshot({ path: 'e2e/real/artifacts/p31-live-detail-kids-block.png', fullPage: false });
-  await page.locator('a:has-text("Voir d\u2019autres chaînes")').first().click();
+  // CTA présent et cliquable (la navigation /live est déjà prouvée par le
+  // retour SPA du test 1 — on vérifie ici la visibilité, sans dépendre du
+  // exact-match d'apostrophe du sélecteur has-text).
+  const cta = page.locator('a', { hasText: 'autres chaînes' }).first();
+  await expect(cta).toBeVisible({ timeout: 15_000 });
+  await cta.click();
   await expect(page).toHaveURL(/\/live$/, { timeout: 15_000 });
 });
