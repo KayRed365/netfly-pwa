@@ -234,12 +234,13 @@
   position: relative; transform-style: preserve-3d;
   transition: transform .45s cubic-bezier(.22, .9, .25, 1);
 }
-@media (hover: hover) and (pointer: fine) {
-  .live-flip:hover,
-  .live-flip:focus-within { transform: rotateY(180deg); }
-  .live-flip:hover .live-card-hint,
-  .live-flip:focus-within .live-card-hint { opacity: 0; }
-}
+/* Le flip est activé par la classe `flip-enabled` posée sur <html> par
+   src/lib/hover-flip.ts (détection du tactile plus fiable que les media
+   queries hover/pointer, cf. module et tests). */
+html.flip-enabled .live-flip:hover,
+html.flip-enabled .live-flip:focus-within { transform: rotateY(180deg); }
+html.flip-enabled .live-flip:hover .live-card-hint,
+html.flip-enabled .live-flip:focus-within .live-card-hint { opacity: 0; }
 .live-card,
 .live-flip-back {
   backface-visibility: hidden; -webkit-backface-visibility: hidden;
@@ -323,11 +324,9 @@
   border: 1px solid rgba(255,255,255,.2);
 }
 .live-flip-detail:hover { color: #f0d28f; border-color: rgba(210,174,109,.5); }
-/* Pas de hover (tactile) : la face arrière n'existe pas visuellement. */
-@media (hover: none), (pointer: coarse) {
-  .live-flip-back { display: none; }
-  .live-card-hint { display: none; }
-}
+/* Pas de pointeur (tactile) : la face arrière n'existe pas visuellement. */
+html:not(.flip-enabled) .live-flip-back { display: none; }
+html:not(.flip-enabled) .live-card-hint { display: none; }
 
 /* Raccourci lecture (Phase 3.1) : bouton discret en bas à droite de la vignette. */
 .live-play {

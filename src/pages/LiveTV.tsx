@@ -18,6 +18,7 @@ import {
   type LiveChannel, type LiveNowNext, type TrendingItem, type LiveEvent, type HotEvent,
 } from '@/lib/api-live';
 import { readLiveFavs, toggleLiveFav, pushLiveHistory, readLiveHistory, liveTasteCats, upsertLiveContinue } from '@/lib/live-favs';
+import { applyHoverFlipClass } from '@/lib/hover-flip';
 import { kidMaxAge } from '@/lib/kids-filter';
 import { WatchRoom } from '@/lib/watch-party';
 import '@/styles/live.css';
@@ -81,6 +82,10 @@ export default function LiveTV() {
 
   const maxAge = kidMaxAge();
   const kidsMode = maxAge !== null;
+
+  // Bloc 2 : détection du survol réel (classe `flip-enabled` sur <html>) —
+  // une seule application par montage de page.
+  useEffect(() => { applyHoverFlipClass(); }, []);
 
   // CHANTIER 12 : chaînes IPTV issues des plugins activés (adultes uniquement).
   const [pluginChannels, setPluginChannels] = useState<Channel[]>([]);

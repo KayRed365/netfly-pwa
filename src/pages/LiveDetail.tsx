@@ -13,6 +13,7 @@ import {
   type LiveChannelFull, type LiveProg,
 } from '@/lib/api-live';
 import { isLiveFav, pushLiveHistory, toggleLiveFav, upsertLiveContinue } from '@/lib/live-favs';
+import { applyHoverFlipClass } from '@/lib/hover-flip';
 import {
   isReminderSet, pruneLiveReminders, readLiveReminders, reminderInLabel,
   toggleLiveReminder, dueLiveReminders, removeLiveReminder,
@@ -53,6 +54,10 @@ export default function LiveDetail() {
 
   const maxAge = kidMaxAge();
   const kidsMode = maxAge !== null;
+
+  // Bloc 2 : détection du survol réel (classe `flip-enabled` sur <html>) pour
+  // les cartes « Chaînes similaires » de la fiche.
+  useEffect(() => { applyHoverFlipClass(); }, []);
 
   const load = useCallback(async (s: string) => {
     setLoading(true);
