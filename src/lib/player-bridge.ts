@@ -43,8 +43,23 @@ export function buildPlayerUrl(p:{src:string;title?:string;sub?:string;t?:number
   // media ne sont pas cachées côté serveur : aucun impact live).
   let src=p.src;
   try{
-    if(/^https?:\/\/[^\s]+\.m3u8(\?|#|$)/i.test(src)){
-      src=`${window.location.origin}/vstream?url=${encodeURIComponent(src)}`;
+    // Phase 3.3 (Bloc A) — le lecteur vit sur une AUTRE origine (iframe) : une
+    // URL relative (« /vstream?url=… » renvoyée par la résolution Live) y serait
+    // résolue contre l'origine du PLAYER (qui n'a pas de route /vstream → il
+    // répond sa page HTML et hls.js échoue). Toute source relative est donc
+    // reconstruite contre l'origine de la PWA AVANT d'être passée à l'iframe.
+    if(src.startsWith('/')) src=new URL(src, window.location.origin).toString();
+    // Phase 3.3 (Bloc A) — proxyfier aussi les flux NORTHLIVE : leur URL amont
+    // (node*.northlive.lol/api/tv_proxy.php?tok=…&pt=…) ne finit PAS par .m3u8
+    // mais SERT un manifeste HLS — et refuse toute lecture directe navigateur
+    // (empreinte TLS + Referer exigés : testé réel, 403 sans le sidecar BFF).
+    const isNorthliveSrc = (() => { try { return /(^|\.)northlive\.lol$/i.test(new URL(src).hostname); } catch { return false; } })();
+    if(/^https?:\/\/[^\s]+\.m3u8(\?|#|$)/i.test(src) || isNorthliveSrc){
+      // Suffixe .m3u8 : le lecteur Netfly ne charge HLS.js que si l'URL
+      // contient « .m3u8 » — sinon il tente le lecteur natif MP4 et reste
+      // bloqué sur un manifeste HLS (cause racine « aucune source Northlive
+      // ne joue », testé réel 24/12). /vstream.m3u8 = même handler BFF.
+      src=`${window.location.origin}/vstream.m3u8?url=${encodeURIComponent(src)}`;
     }
   }catch{/* origine indisponible (SSR/tests) : URL d'origine */}
   const q=new URLSearchParams({embed:'player',src,kind:p.kind==='trailer'?'movie':(p.kind||'movie')});

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, ListVideo, Star } from 'lucide-react';
 import PlayerBridge from '@/components/player/PlayerBridge';
 import { type Channel } from '@/lib/api';
@@ -34,6 +34,43 @@ interface Props {
 
 interface BridgeSource { url: string; label: string }
 
+/**
+ * Phase 3.3 (Bloc A) — ABSOLUTISATION obligatoire de l'URL résolue.
+ * Le lecteur Netfly vit sur une AUTRE origine (iframe netfly-player-*). Une
+ * URL relative « /vstream?url=… » y est résolue contre L'ORIGINE DU PLAYER :
+ * le player n'a pas de route /vstream (il répond sa page HTML 200) → hls.js
+ * reçoit du HTML au lieu d'un manifeste → AUCUNE source Northlive ne jouait
+ * côté navigateur (les sources ParaTV, URL absolues réécrites par
+ * buildPlayerUrl avec l'origine PWA, jouaient — d'où « L'Équipe et Gulli
+ * marchent, rien d'autre »). Tout flux résolu est donc reconstruit ici contre
+ * l'origine de la PWA avant d'entrer dans le PlayerBridge.
+ */
+function absolutizeStreamUrl(u: string): string {
+  if (!u) return u;
+  try { return new URL(u, window.location.origin).toString(); } catch { return u; }
+}
+
+/**
+ * Phase 3.3 (Bloc A, complément) — l'URL RÉSOLUE doit être le FLUX AMONT
+ * absolu, PAS notre proxy : le PlayerBridge déballe les wrappers /vstream
+ * (`stripRelay`, affichage de l'hébergeur réel) puis sonde l'URL nue. Si on
+ * passe le proxy tel quel : (a) il est déballé puis joué DIRECTEMENT par le
+ * navigateur → 403 Northlive (empreinte TLS) ; (b) la sonde BFF /probe sur
+ * l'URL nue marque la source « morte » (403 sans empreinte) → saut
+ * prévol → carte d'échec sans iframe. On livre donc l'URL amont absolue ;
+ * `buildPlayerUrl` la re-proxyfies en /vstream (m3u8 OU hôte northlive) au
+ * moment de créer l'iframe — le chemin éprouvé des sources ParaTV.
+ */
+function upstreamUrlFromResolve(u: string): string {
+  if (!u) return u;
+  try {
+    const abs = new URL(u, window.location.origin);
+    const inner = abs.searchParams.get('url');
+    if (abs.pathname === '/vstream' && inner && /^https?:\/\//i.test(inner)) return inner;
+    return abs.toString();
+  } catch { return u; }
+}
+
 export default function LivePlayer({ channel, epg, onClose, onWatchParty, initialSrc }: Props) {
   const [sources, setSources] = useState<BridgeSource[] | null>(null);
   const [activeSrc, setActiveSrc] = useState<string>('');
@@ -44,14 +81,18 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
   const [fav, setFav] = useState(() => isLiveFav(String(channel.slug || channel.newsid || channel.name)));
   const requestedRef = useRef<string | null>(null);
   const [nonce, setNonce] = useState(0);
+  // Bloc E — « Réessayer » : incrémente pour relancer la résolution BFF
+  // (requestedRef est remis à zéro, l'ancienne erreur est effacée).
+  const [retryTick, setRetryTick] = useState(0);
 
   const slug = String(channel.slug || channel.newsid || '').trim();
 
-  // Résolution BFF (une seule fois par slug+src) — le serveur fait le
+  // Résolution BFF (une seule fois par slug+src+tick) — le serveur fait le
   // fallback multi-sources AVANT de répondre : ce qui arrive ici est jouable.
   useEffect(() => {
-    if (!slug || requestedRef.current === `${slug}::${initialSrc || ''}`) return;
-    requestedRef.current = `${slug}::${initialSrc || ''}`;
+    const key = `${slug}::${initialSrc || ''}::${retryTick}`;
+    if (!slug || requestedRef.current === key) return;
+    requestedRef.current = key;
     setSources(null);
     setResolveError(null);
     setResolveInfo(null);
@@ -64,14 +105,21 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
         const label = (initialSrc ? channel.sources?.find((s) => s.slug === initialSrc)?.label : undefined)
           || (v.active_source as LiveChannelSource | undefined)?.label
           || channel.name;
-        setSources([{ url: v.url, label }]);
+        setSources([{ url: upstreamUrlFromResolve(absolutizeStreamUrl(v.url)), label }]);
         setNonce((n) => n + 1);
       } else {
         setResolveError(v.reason || v.error || 'Flux momentanément indisponible');
       }
     });
     return () => { alive = false; };
-  }, [slug, initialSrc, channel.name, channel.sources]);
+  }, [slug, initialSrc, channel.name, channel.sources, retryTick]);
+
+  // Bloc E — bouton « Réessayer » : nouvelle résolution propre.
+  const retry = useCallback(() => {
+    requestedRef.current = null;
+    setResolveError(null);
+    setRetryTick((t) => t + 1);
+  }, []);
 
   // Changement de source (sélecteur) : re-résolution ciblée ?src=<slug>.
   const pickSource = (s: LiveChannelSource) => {
@@ -82,7 +130,7 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
       setSwitching(false);
       if (v.ok && v.url) {
         setActiveSrc(s.slug);
-        setSources([{ url: v.url, label: s.label || s.slug }]);
+        setSources([{ url: upstreamUrlFromResolve(absolutizeStreamUrl(v.url)), label: s.label || s.slug }]);
         setNonce((n) => n + 1);
         setResolveError(null);
       } else {
@@ -114,6 +162,7 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
         kind="live"
         onClose={onClose}
         onWatchParty={onWatchParty}
+        onRetry={retry}
       />
       {/* Bloc 3 — sélecteur de sources (comme les sources VOD du lecteur). */}
       {sourceList.length > 1 && (
@@ -152,8 +201,9 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
       {switching && <div className="pb-veil" aria-hidden />}
       {resolveError && (
         <div className="live-player-error" role="alert" data-testid="live-popup-error">
-          <p>Chaîne momentanément indisponible</p>
+          <p>Aucune source ne répond pour le moment</p>
           <p className="live-player-error-reason">{resolveError}</p>
+          <button type="button" className="glass-button glass-gold" onClick={retry} data-testid="live-popup-retry">Réessayer</button>
           <button type="button" className="glass-button" onClick={onClose}>Fermer</button>
         </div>
       )}

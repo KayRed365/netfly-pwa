@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 // Bloc 3 + 4.4 (mission 24/12) — canonisation/dédup + classement pays/catégorie
 // : module partagé avec les tests vitest (lib/live-canon.mjs).
-import { nlCanonName, nlCanonKey, nlQualityOf, nlServerLetter, nlCountryOf, nlCategoryOf } from './lib/live-canon.mjs';
+import { nlCanonName, nlCanonKey, nlQualityOf, nlServerLetter, nlCountryOf, nlCategoryOf, liveCategoryLabel } from './lib/live-canon.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'dist');
 const PORT = Number(process.env.PORT) || 3000;
@@ -529,6 +529,22 @@ async function probeOnce(raw, headersBase) {
   return { done: true, out: { ok: false, error: 'trop_de_redirections' } };
 }
 async function runProbe(raw, referer) {
+  // Phase 3.3 (Bloc A) — les hôtes Northlive refusent toute empreinte TLS non
+  // navigateur : sonde Node directe = 403 systématique = source marquée morte
+  // côté lecteur (saut prévol, jamais d'iframe). La sonde passe donc par le
+  // sidecar chrome124 — même chemin que le /vstream qui servira le lecteur.
+  try {
+    const h = new URL(raw).hostname;
+    if (/(^|\.)northlive\.lol$/i.test(h)) {
+      const r = await nlMediaFetch(raw, { referer: 'northlive.lol', timeoutMs: 15_000, headers: { Accept: '*/*' } });
+      if (!r.ok) return { ok: false, status: r.status };
+      const head = Buffer.from(await r.arrayBuffer()).subarray(0, 512).toString('utf8');
+      if (!/#EXTM3U/.test(head)) return { ok: false, status: 415 };
+      return { ok: true, real: true };
+    }
+  } catch (e) {
+    return { ok: false, status: 0, error: String(e && e.message).slice(0, 60) };
+  }
   const base = { 'User-Agent': PROBE_UA, Accept: '*/*' };
   const withRef = { ...base };
   if (referer && /^https?:\/\//i.test(referer) && referer.length < 300) {
@@ -1522,8 +1538,11 @@ async function nlSidecarCheck() {
   } catch { nlSidecarUp = false; }
   return nlSidecarUp;
 }
-// Vérification légère toutes les 30 s (coût ~0) + immédiatement au boot.
+// Vérification légère toutes les 30 s (coût ~0) + rattrapage au boot : le
+// sidecar met ~1-2 s à écouter ; sans le rattrapage /status affichait
+// « sidecar: false » pendant 30 s après chaque déploiement.
 nlSidecarCheck();
+for (const ms of [2_000, 6_000]) setTimeout(() => void nlSidecarCheck(), ms);
 setInterval(() => void nlSidecarCheck(), 30_000);
 /** Fetch d'une URL MÉDIA Northlive avec empreinte navigateur (sidecar).
  *  Les en-têtes (Range notamment) sont transmis tels quels au sidecar. */
@@ -1561,15 +1580,24 @@ async function loadLiveEpg() {
       }
       const json = JSON.parse(zlib.gunzipSync(raw).toString('utf8'));
       const byName = new Map();
+      // Phase 3.3 (Bloc C) — index CANONIQUE des noms EPG : la correspondance
+      // exacte sur le nom canonisé (suffixes qualité/serveur/pays retirés)
+      // remplace l'ancien fuzzy « sous-chaîne » qui fusionnait des chaînes
+      // DISTINCTES (constat réel : « NICKELODEON JUNIOR FR HD » attrapait
+      // l'id de « Nickelodeon » car nickelodeon ⊂ nickelodeonjuniorfrhd — la
+      // chaîne Nickelodeon Junior disparaissait du catalogue).
+      const byCanon = new Map();
       const channels = new Map();
       for (const [id, c] of Object.entries(json.channels || {})) {
         channels.set(id, c);
         for (const n of c.n || []) {
           const k = liveNorm(n);
           if (k && !byName.has(k)) byName.set(k, id);
+          const kc = nlCanonName(n);
+          if (kc && !byCanon.has(kc)) byCanon.set(kc, id);
         }
       }
-      liveEpg = { generated_at: json.generated_at, byName, channels };
+      liveEpg = { generated_at: json.generated_at, byName, byCanon, channels };
       console.log(`[live] EPG chargé : ${channels.size} chaînes (XMLTVFr ${json.generated_at || 'n/a'})${LIVE_EPG_URL ? ' via LIVE_EPG_URL' : ' via data/live/epg.json.gz'}`);
       return liveEpg;
     } catch (e) {
@@ -1585,10 +1613,18 @@ function liveEpgIdFor(name) {
   if (!liveEpg) return null;
   const k = liveNorm(name);
   if (!k) return null;
+  // 1) nom brut normalisé : exact uniquement.
   if (liveEpg.byName.has(k)) return liveEpg.byName.get(k);
-  if (k.length >= 5) {
-    for (const [key, id] of liveEpg.byName) {
-      if (key.length >= 5 && (key.includes(k) || k.includes(key))) return id;
+  // 2) nom CANONISÉ (suffixes technique/pays retirés) : exact uniquement.
+  const kc = nlCanonName(name);
+  if (kc && liveEpg.byCanon.has(kc)) return liveEpg.byCanon.get(kc);
+  // 3) repli PRUDENT : préfixe strict (l'un est préfixe de l'autre), avec
+  //    noms assez longs (≥ 8) et un écart ≤ 3 caractères — « tf1 » ne matche
+  //    plus « tf1series », « nickelodeon » ne capture plus « nickelodeonjunior ».
+  for (const [key, id] of liveEpg.byCanon) {
+    if (key.length >= 8 && (kc || '').length >= 8) {
+      const diff = Math.abs(key.length - kc.length);
+      if (diff <= 3 && (kc.startsWith(key) || key.startsWith(kc))) return id;
     }
   }
   return null;
@@ -1631,7 +1667,15 @@ async function loadLiveCatalog() {
           const list = Array.isArray(j?.all_channels) ? j.all_channels : [];
           for (const c of list) {
             if (!c?.name || !c?.player_url) continue;
-            channels.push({ ...c, source: 'paratv', slug: String(c.newsid || c.name).slice(0, 80), epgId: null });
+            // Bloc C — libellé de catégorie ramené sur le set FERMÉ
+            // (« Cuisine & auto » → Divertissement, « Films » → Cinéma…).
+            // category_id amont CONSERVÉ tel quel : le filtrage Enfant
+            // (kids/anime) en dépend — non-régression.
+            channels.push({
+              ...c,
+              category: liveCategoryLabel(c.category, c.name),
+              source: 'paratv', slug: String(c.newsid || c.name).slice(0, 80), epgId: null,
+            });
           }
         } else {
           console.warn(`[live] catalogue amont HTTP ${r.status}`);
@@ -1692,6 +1736,34 @@ async function loadLiveCatalog() {
       c.epgId = liveEpgIdFor(c.name) || liveEpgIdFor(nlCanonName(c.name));
       if (c.epgId) matched++;
     }
+    // 3.5) Phase 3.3 (Bloc B/C) — enrichissement Mewdew : la liste publique
+    // https://mewdew.tv/api/chaines (819 chaînes) fournit logo webp, pays et
+    // catégorie pour les chaînes FR/BE/CH/CA. Appariement par nom canonisé.
+    // Sans clé, sans empreinte TLS (API JSON publique) ; échec = non bloquant.
+    let mewdewByCanon = new Map();
+    try {
+      const r = await fetch('https://mewdew.tv/api/chaines', {
+        headers: { Accept: 'application/json', 'User-Agent': NORTHLIVE_UA }, signal: AbortSignal.timeout(15_000),
+      });
+      if (r.ok) {
+        const j = await r.json();
+        for (const ch of (Array.isArray(j?.chaines) ? j.chaines : [])) {
+          const nom = String(ch?.nom || '').trim();
+          if (!nom) continue;
+          const kc = nlCanonName(nom);
+          if (!kc || mewdewByCanon.has(kc)) continue;
+          mewdewByCanon.set(kc, {
+            logo: ch?.logo?.src ? `https://mewdew.tv${ch.logo.src}` : '',
+            country: String(ch?.pays || '').trim(),
+            category: String(ch?.cat || '').trim(),
+          });
+        }
+        console.log(`[live] mewdew : ${mewdewByCanon.size} entrées (logos/pays/catégories)`);
+      } else console.warn(`[live] mewdew HTTP ${r.status} — enrichissement ignoré`);
+    } catch (e) {
+      console.warn(`[live] mewdew injoignable (${String(e && e.message).slice(0, 80)}) — enrichissement ignoré`);
+    }
+
     // 4) Bloc 3 — DÉDUPLICATION : une seule entité logique par chaîne, les
     //    flux doublons deviennent `sources[]` (comme les sources d'un film
     //    VOD). Une seule carte par chaîne dans les rangées / hero / grille.
@@ -1714,6 +1786,30 @@ async function loadLiveCatalog() {
         const clean = String(head.name || '').replace(/\s*[-–]?\s*(fhd|fullhd|uhd|4k|hd|sd)\b\s*/i, ' ').replace(/\s{2,}/g, ' ').replace(/\s*[-–]\s*[a-z]\s*$/i, '').trim();
         if (clean && clean.length >= 2 && members.some((m) => m !== head)) head.name = clean;
       }
+      // Phase 3.3 (Blocs B/C) — PROPAGATION membres → tête : logo, pays et
+      // catégorie du premier membre qui les porte. Constat réel : 482 chaînes
+      // Northlive « France » perdaient leur pays dès qu'une tête ParaTV les
+      // absorbait (d'où FR-18 dans les filtres au lieu de FR-900+).
+      for (const m of members) {
+        if (!head.logo && m.logo) head.logo = m.logo;
+        if (!head.country_code && m.country_code) { head.country_code = m.country_code; head.country = m.country || head.country; }
+        if ((!head.category || head.category === 'Généralistes') && m.category && m.category !== 'Généralistes') {
+          head.category = m.category; head.category_id = m.category_id || head.category_id;
+        }
+      }
+      // Mewdew : logo + pays quand ni l'amont ni Northlive n'en ont.
+      const mew = mewdewByCanon.get(nlCanonName(head.name)) || null;
+      if (mew) {
+        if (!head.logo && mew.logo) head.logo = mew.logo;
+        if (!head.country_code && mew.country) {
+          const cc = nlCountryOf('', '', mew.country);
+          if (cc) { head.country_code = cc; head.country = mew.country; }
+        }
+      }
+      // Bloc C.3 — préfixe numérique ParaTV retiré du NOM AFFICHÉ sur TOUTES
+      // les têtes (« 12. Gulli » → « Gulli ») ; slugs et clés inchangés.
+      const unnumbered = String(head.name || '').replace(/^\s*\d{1,4}\s*[.)\-–]\s*/, '').trim();
+      if (unnumbered && unnumbered.length >= 2) head.name = unnumbered;
       head.sources = members.map((m, i) => {
         const q = nlQualityOf(m.slug) || nlQualityOf(m.name) || '';
         const letter = nlServerLetter(m.slug);
@@ -1780,30 +1876,37 @@ function nlExtractVariants(html) {
   } catch { return []; }
 }
 /** Joue UN variant : stream_auth → play_url → validation m3u8 via sidecar. */
-async function nlPlayVariant(token, variantSlug, { validate = true } = {}) {
+async function nlPlayVariant(token, variantSlug, { validate = true, attempts = 2 } = {}) {
   const post = (route, body) => fetch(`${NORTHLIVE_API}?route=${route}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json', Referer: `${NORTHLIVE_ORIGIN}/`, Origin: NORTHLIVE_ORIGIN, 'User-Agent': NORTHLIVE_UA, 'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.8' },
     body: JSON.stringify(body), signal: AbortSignal.timeout(20_000),
   }).then((r) => r.json());
-  const auth = await post('stream_auth', { play_token: token }).catch(() => null);
-  if (!auth?.stream_auth) return { ok: false, reason: 'stream_auth refusé' };
-  const play = await post('play_url', { slug: variantSlug, play_token: token }).catch(() => null);
-  if (!play?.success || !play?.url) return { ok: false, reason: play?.error || 'play_url refusé' };
-  let url = String(play.url);
-  if (!/[?&]pt=/.test(url)) url += (url.includes('?') ? '&' : '?') + `pt=${encodeURIComponent(token)}`;
-  if (!validate) return { ok: true, url, reason: '' };
-  // Sonde réelle du m3u8 avec empreinte navigateur (sidecar) : c'est LA
-  // validation qui manquait — un 403 CDN n'atteint plus jamais le lecteur.
-  try {
-    const r = await nlMediaFetch(url, { referer: 'northlive.lol', timeoutMs: 12_000, headers: { Accept: '*/*' } });
-    if (!r.ok) return { ok: false, url, reason: `m3u8 HTTP ${r.status}` };
-    const head = Buffer.from(await r.arrayBuffer()).subarray(0, 512).toString('utf8');
-    if (!/#EXTM3U/.test(head)) return { ok: false, url, reason: 'réponse non-m3u8' };
-    return { ok: true, url, reason: '' };
-  } catch (e) {
-    return { ok: false, url, reason: String(e && e.message).slice(0, 90) };
+  let last = { ok: false, reason: 'variant non tenté' };
+  // Phase 3.3 (Bloc A) : les nœuds média répondent parfois au-delà de la
+  // première fenêtre (sonde 403/lente) — DEUX tentatives par variant avant de
+  // conclure, la seconde rattrape les timeouts transitoires (Nick Junior réel).
+  for (let a = 0; a < Math.max(1, attempts); a++) {
+    const auth = await post('stream_auth', { play_token: token }).catch(() => null);
+    if (!auth?.stream_auth) { last = { ok: false, reason: 'stream_auth refusé' }; continue; }
+    const play = await post('play_url', { slug: variantSlug, play_token: token }).catch(() => null);
+    if (!play?.success || !play?.url) { last = { ok: false, reason: play?.error || 'play_url refusé' }; continue; }
+    let url = String(play.url);
+    if (!/[?&]pt=/.test(url)) url += (url.includes('?') ? '&' : '?') + `pt=${encodeURIComponent(token)}`;
+    if (!validate) return { ok: true, url, reason: '' };
+    // Sonde réelle du m3u8 avec empreinte navigateur (sidecar) : c'est LA
+    // validation qui manquait — un 403 CDN n'atteint plus jamais le lecteur.
+    try {
+      const r = await nlMediaFetch(url, { referer: 'northlive.lol', timeoutMs: 15_000, headers: { Accept: '*/*' } });
+      if (!r.ok) { last = { ok: false, url, reason: `m3u8 HTTP ${r.status}` }; continue; }
+      const head = Buffer.from(await r.arrayBuffer()).subarray(0, 512).toString('utf8');
+      if (!/#EXTM3U/.test(head)) { last = { ok: false, url, reason: 'réponse non-m3u8' }; continue; }
+      return { ok: true, url, reason: '' };
+    } catch (e) {
+      last = { ok: false, url, reason: String(e && e.message).slice(0, 90) };
+    }
   }
+  return last;
 }
 async function northliveResolveStream(slug, playerUrlHint, { preferVariant = '', allowFallback = true } = {}) {
   const cacheKey = preferVariant ? `${slug}::${preferVariant}` : slug;
@@ -1827,21 +1930,26 @@ async function northliveResolveStream(slug, playerUrlHint, { preferVariant = '',
     order.push(primary);
     for (const v of variants) if (!order.includes(v.slug) && v.active) order.push(v.slug);
     if (allowFallback) for (const v of variants) if (!order.includes(v.slug)) order.push(v.slug);
-    const tried = [];
-    for (const vs of order.slice(0, 5)) {
+    // Phase 3.3 (Bloc A) — variants essayés EN PARALLÈLE (5 max) : le premier
+    // sain gagne. Le séquentiel mettait 12-20 s par variant mort : Nickelodeon
+    // Junior dépassait le budget du lecteur avant même le premier variant sain.
+    // Le journal reste complet : chaque variant avec son résultat honnête.
+    const list = order.slice(0, 5);
+    const results = await Promise.all(list.map(async (vs) => {
       const r = await nlPlayVariant(token, vs, { validate: true });
-      tried.push({ slug: vs, label: variants.find((x) => x.slug === vs)?.label || '', ok: r.ok, reason: r.reason || undefined });
-      if (r.ok) {
-        // PWA/natif lisent le direct via notre proxy même-origine, avec le
-        // Referer Northlive exigé par le CDN (handleVStream : paramètre ref=).
-        const proxied = `/vstream?url=${encodeURIComponent(r.url)}&ref=northlive.lol`;
-        const v = { ok: true, url: proxied, upstream_url: null, referer_required: true, expires_at: new Date(Date.now() + 90_000).toISOString(), active_variant: vs, sources: tried };
-        liveStreamCache.set(cacheKey, { t: Date.now(), v });
-        return v;
-      }
-      console.warn(`[live] northlive variant ${vs} injoignable (${r.reason}) — ${allowFallback ? 'variant suivant' : 'stop'}`);
-      if (!allowFallback) break;
+      return { slug: vs, label: variants.find((x) => x.slug === vs)?.label || '', ...r };
+    }));
+    const tried = results.map(({ slug: s, label, ok, reason }) => ({ slug: s, label, ok, reason: ok ? undefined : (reason || 'échec') }));
+    const winner = results.find((r) => r.ok);
+    if (winner) {
+      // PWA/natif lisent le direct via notre proxy même-origine, avec le
+      // Referer Northlive exigé par le CDN (handleVStream : paramètre ref=).
+      const proxied = `/vstream?url=${encodeURIComponent(winner.url)}&ref=northlive.lol`;
+      const v = { ok: true, url: proxied, upstream_url: null, referer_required: true, expires_at: new Date(Date.now() + 90_000).toISOString(), active_variant: winner.slug, sources: tried };
+      liveStreamCache.set(cacheKey, { t: Date.now(), v });
+      return v;
     }
+    for (const t of tried) console.warn(`[live] northlive variant ${t.slug} injoignable (${t.reason})`);
     return { ...fail(tried.length ? `aucun variant ne répond (${tried.map((t) => `${t.slug}: ${t.reason || 'ok'}`).join('; ')})` : 'aucun variant'), sources: tried };
   } catch (e) {
     return fail(String(e && e.message).slice(0, 120));
@@ -2286,6 +2394,73 @@ async function handleLiveChannel(req, res, slug) {
   const body = { channel: liveChannelShape(c), epg, similar, server_now: nowSec };
   return send(res, 200, JSON.stringify(body), { ...liveCors(), 'Cache-Control': 'public, max-age=60' });
 }
+// --- Phase 3.3 (Bloc B) — proxy LOGOS même-origine ------------------------
+// Pourquoi : plusieurs hébergeurs de logos (Pluto, Samsung, voomotion…) sont
+// lents, certains refusent le hotlinking selon le Referer, et les redirects
+// HTTP→HTTPS multiplient les requêtes de la grille (2 600 chaînes). Le BFF
+// sert donc les logos : cache mémoire 24 h + Cache-Control navigateur 7 j,
+// resize WebP quand sharp est disponible (64–96 px cartes, 128 px fiche) ;
+// sinon les octets originaux sont transmis tels quels (jamais d'échec dur).
+const LOGO_TTL = 24 * 3600e3;
+const LOGO_MAX_BYTES = 64 * 1024 * 1024;
+const logoCache = new Map();
+let sharpMod = null;
+async function sharpOnce() {
+  if (sharpMod !== null) return sharpMod;
+  try { sharpMod = (await import('sharp')).default; } catch { sharpMod = false; }
+  return sharpMod;
+}
+function logoCachePut(url, buf, type) {
+  let total = 0;
+  for (const v of logoCache.values()) total += v.buf.length;
+  while (total + buf.length > LOGO_MAX_BYTES && logoCache.size) {
+    const oldest = logoCache.keys().next().value;
+    total -= logoCache.get(oldest)?.buf.length || 0;
+    logoCache.delete(oldest);
+  }
+  logoCache.set(url, { t: Date.now(), buf, type });
+}
+async function handleLiveLogo(req, res, u) {
+  const q = u.searchParams;
+  const raw = q.get('u') || '';
+  const w = Math.max(32, Math.min(256, Number(q.get('w')) || 96));
+  const cors = { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=604800, immutable' };
+  let target;
+  try { target = new URL(raw); } catch { return send(res, 400, 'url invalide', { 'Content-Type': 'text/plain' }); }
+  if (target.protocol !== 'https:' || !/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/i.test(target.hostname) || /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/i.test(target.hostname)) {
+    return send(res, 400, 'hôte logo non autorisé', { 'Content-Type': 'text/plain' });
+  }
+  const key = `${target.toString()}@${w}`;
+  const hit = logoCache.get(key);
+  if (hit && Date.now() - hit.t < LOGO_TTL) {
+    res.writeHead(200, { ...cors, 'Content-Type': hit.type, 'Content-Length': hit.buf.length });
+    return res.end(hit.buf);
+  }
+  try {
+    const isTlsHost = /(^|\.)mewdew\.tv$/i.test(target.hostname) || /(^|\.)northlive\.lol$/i.test(target.hostname);
+    const r = isTlsHost
+      ? await nlMediaFetch(target.toString(), { referer: 'northlive.lol', timeoutMs: 15_000 })
+      : await fetch(target.toString(), { headers: { 'User-Agent': NORTHLIVE_UA, Accept: 'image/*,*/*' }, signal: AbortSignal.timeout(15_000), redirect: 'follow' });
+    if (!r.ok) return send(res, r.status === 404 ? 404 : 502, 'logo indisponible', { 'Content-Type': 'text/plain', ...cors });
+    const ctRaw = r.headers.get('content-type') || '';
+    if (!/^image\//i.test(ctRaw) && !/octet-stream/i.test(ctRaw)) return send(res, 502, 'réponse non-image', { 'Content-Type': 'text/plain', ...cors });
+    let buf = Buffer.from(await r.arrayBuffer());
+    let type = /^image\//i.test(ctRaw) ? ctRaw.split(';')[0] : 'image/png';
+    const sharp = await sharpOnce();
+    if (sharp && buf.length > 4096) {
+      try {
+        buf = await sharp(buf).resize({ width: w, height: w * 2, fit: 'inside', withoutEnlargement: true }).webp({ quality: 82 }).toBuffer();
+        type = 'image/webp';
+      } catch { /* image exotique : octets originaux */ }
+    }
+    logoCachePut(key, buf, type);
+    res.writeHead(200, { ...cors, 'Content-Type': type, 'Content-Length': buf.length });
+    return res.end(buf);
+  } catch (e) {
+    return send(res, 502, `logo échec (${String(e && e.message).slice(0, 60)})`, { 'Content-Type': 'text/plain', ...cors });
+  }
+}
+
 async function handleLiveStatus(req, res) {
   const epg = await loadLiveEpg();
   // Bloc 4 : le catalogue charge désormais même sans amont ParaTV (Northlive
@@ -2294,6 +2469,7 @@ async function handleLiveStatus(req, res) {
   return send(res, 200, JSON.stringify({
     epg: { loaded: Boolean(epg), generated_at: epg?.generated_at || null, channels: epg?.channels.size || 0, source: LIVE_EPG_URL ? 'url' : (fs.existsSync(LIVE_EPG_FILE) ? 'file' : 'none') },
     catalog: { total: cat?.channels.length ?? 0, northlive: cat?.northliveCount ?? 0, matched_epg: cat?.matchedEpg ?? 0, dedup_merged: cat?.dedupMerged ?? 0 },
+    logos: (() => { const l = cat?.channels || []; const withLogo = l.filter((c) => c.logo).length; return { with: withLogo, total: l.length }; })(),
     northlive_key: Boolean(NORTHLIVE_API_KEY),
     northlive_sidecar: nlSidecarUp,
     northlive_sidecar_error: nlSidecarError || null,
@@ -2357,13 +2533,19 @@ http.createServer((req, res) => {
   if (pathname === '/plugin-links') return void handlePluginCall(req, res, 'links');
   if (pathname === '/audio-extract') return void handleAudioExtract(req, res);
   if (pathname === '/audio-status') return void handleAudioStatus(req, res);
-  if (pathname === '/vstream') return void handleVStream(req, res);
+  // Phase 3.3 (Bloc A) — alias /vstream.m3u8 : le lecteur Netfly ne branche
+  // hls.js que si l'URL contient « .m3u8 » (sinon lecteur natif MP4 → blocage
+  // sur un manifeste HLS). Les flux Northlive proxyfis y passent donc par CE
+  // chemin (même handler, même cache) ; l'ancien /vstream reste servi (VOD,
+  // warm, clients existants).
+  if (pathname === '/vstream' || pathname === '/vstream.m3u8') return void handleVStream(req, res);
   if (pathname === '/stremio-streams') return void handleStremioStreams(req, res);
   if (pathname === '/imdb-suggest') return void handleImdbSuggest(req, res);
   // Phase 3 — Live TV : endpoints BFF dédiés (AVANT le proxy /api/* générique).
   // Le catalogue fusionne l'amont ParaTV + Northlive (clé serveur uniquement)
   // et l'EPG XMLTVFr pré-compilé ; aucun jeton/api_key ne sort du serveur.
   if (pathname === '/api/v2/live/status') return void handleLiveStatus(req, res);
+  if (pathname === '/api/v2/live/logo') return void handleLiveLogo(req, res, new URL(req.url, 'http://x'));
   if (pathname.startsWith('/api/v2/live/channel/')) return void handleLiveChannel(req, res, decodeURIComponent(pathname.slice('/api/v2/live/channel/'.length)));
   if (pathname === '/api/v2/live/channels') return void handleLiveChannels(req, res, new URL(req.url, 'http://x'));
   if (pathname === '/api/v2/live/epg') return void handleLiveEpg(req, res, new URL(req.url, 'http://x'));
