@@ -638,7 +638,11 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // BUG 4 (QA réelle 2026-12) : jeton de commutation — une prévol lancée pour
   // un clic est annulée si l'utilisateur clique ailleurs entre-temps.
   const goToken=useRef(0);
-  const armWatchdog=useCallback(()=>{clearWatchdog();watchdog.current=window.setTimeout(()=>nextRef.current(),kind==='live'?START_TIMEOUT+10000:START_TIMEOUT);},[kind]);
+  const armWatchdog=useCallback(()=>{clearWatchdog();watchdog.current=window.setTimeout(()=>nextRef.current(),kind==='live'?START_TIMEOUT+20000:START_TIMEOUT);},[kind]);
+  // Phase 3.3 (Bloc A) — watchdog Live à 35 s (au lieu de 25 s) : le chemin
+  // réel prod est lecteur → relais d'API → /vstream.m3u8 → sidecar → nœud ;
+  // sur un nœud froid le premier fragment dépassait 25 s (Canal Family réel)
+  // et le watchdog affichait la carte d'échec PENDANT que le flux démarrait.
   // P0-3 (mission régression 19/12) : PLUS AUCUN LANCEMENT AUTOMATIQUE
   // d'ExoPlayer sur APK. L'ancien `tryNative` (déclenché pour CHAQUE flux
   // direct) quittait la WebView pour une Activity séparée : menus

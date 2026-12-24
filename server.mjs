@@ -1908,7 +1908,7 @@ async function nlPlayVariant(token, variantSlug, { validate = true, attempts = 2
   }
   return last;
 }
-async function northliveResolveStream(slug, playerUrlHint, { preferVariant = '', allowFallback = true } = {}) {
+async function northliveResolveStream(slug, playerUrlHint, { preferVariant = '', allowFallback = true, req = null } = {}) {
   const cacheKey = preferVariant ? `${slug}::${preferVariant}` : slug;
   const cached = liveStreamCache.get(cacheKey);
   if (cached && Date.now() - cached.t < 90_000) return cached.v;
@@ -1947,6 +1947,13 @@ async function northliveResolveStream(slug, playerUrlHint, { preferVariant = '',
       const proxied = `/vstream?url=${encodeURIComponent(winner.url)}&ref=northlive.lol`;
       const v = { ok: true, url: proxied, upstream_url: null, referer_required: true, expires_at: new Date(Date.now() + 90_000).toISOString(), active_variant: winner.slug, sources: tried };
       liveStreamCache.set(cacheKey, { t: Date.now(), v });
+      // Phase 3.3 (Bloc A) — PRÉCHAUFFE du flux résolu (comme la VOD) : le
+      // master + les 2 premiers segments entrent dans le cache /vstream via
+      // le sidecar PENDANT que le lecteur démarre. Sans lui, le premier
+      // segment traverse relais → BFF → sidecar → nœud à froid (> 25 s sur
+      // les chaînes lentes — Canal Family réel) : le watchdog tuait la
+      // lecture avant la première image.
+      vstreamWarm(winner.url, `https://${req?.headers?.host || 'netfly.local'}`);
       return v;
     }
     for (const t of tried) console.warn(`[live] northlive variant ${t.slug} injoignable (${t.reason})`);
@@ -2318,7 +2325,7 @@ async function handleLiveStream(req, res, slug, u) {
       // cette source précise (?src=<slug>), son variant est tenté en premier,
       // avec repli sur les variantes actives (Bloc 5.6).
       const wantFirst = prefer && String(s.slug) === prefer;
-      const v = await northliveResolveStream(sSlug, '', { preferVariant: preferVariant || (wantFirst ? sSlug : ''), allowFallback: true });
+      const v = await northliveResolveStream(sSlug, '', { preferVariant: preferVariant || (wantFirst ? sSlug : ''), allowFallback: true, req });
       if (v.ok) {
         return send(res, 200, JSON.stringify({
           ok: true, url: v.url, referer_required: true, expires_at: v.expires_at,
