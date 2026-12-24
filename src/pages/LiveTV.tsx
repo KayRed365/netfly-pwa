@@ -1,11 +1,12 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { Radio, Search, ChevronDown, Globe, Tv, CalendarClock } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Radio, Search, ChevronDown, Globe, Tv, CalendarClock, LayoutGrid, Sparkles } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import ChannelCard, { CountryFlag } from '@/components/ui/channel-card';
 import { ChannelCardSkeleton } from '@/components/ui/custom-skeleton';
 import LivePlayer from '@/components/live/LivePlayer';
 import LiveHero from '@/components/live/LiveHero';
-import { LiveChannelCard, LiveRow } from '@/components/live/live-cards';
+import { LiveChannelCard, LiveRow, LiveRowSkeleton } from '@/components/live/live-cards';
 import CreateRoomModal from '@/components/watch-party/CreateRoomModal';
 import WatchPartyPlayer from '@/components/watch-party/WatchPartyPlayer';
 import { type Channel, type LiveChannels } from '@/lib/api';
@@ -15,7 +16,7 @@ import {
   kidAllowsChannel, liveSearchMatch, formatHours,
   type LiveChannel, type LiveNowNext, type TrendingItem, type LiveEvent,
 } from '@/lib/api-live';
-import { readLiveFavs, toggleLiveFav, pushLiveHistory, readLiveHistory, liveTasteCats } from '@/lib/live-favs';
+import { readLiveFavs, toggleLiveFav, pushLiveHistory, readLiveHistory, liveTasteCats, upsertLiveContinue } from '@/lib/live-favs';
 import { kidMaxAge } from '@/lib/kids-filter';
 import { WatchRoom } from '@/lib/watch-party';
 import '@/styles/live.css';
@@ -37,10 +38,24 @@ interface PluginSearchHttpResponse {
   sources?: Array<{ url?: string; hoster?: string; type?: string; direct?: boolean }>;
 }
 
+/* ===========================================================================
+ * Phase 3.1 (Bloc C) — CHARGEMENT EN CASCADE, zéro écran bloquant :
+ *   t+0   → squelettes du hero et de chaque rangée (mêmes dimensions, CLS ~0) ;
+ *   t+~0,3 s → « Chauds » arrive → le hero et sa rangée se remplissent seuls ;
+ *   ensuite → Pour vous, Événements, puis le catalogue (filtres + grille)
+ *   chacun apparaît DÈS QUE ses données arrivent, jamais en bloc.
+ * L'EPG est chargé PAR LOT groupé (80 ids/appel) et seulement pour les ids
+ * affichés : les cartes se remplissent au fil de l'eau sans bloquer la rangée.
+ * =========================================================================== */
+
 export default function LiveTV() {
+  const navigate = useNavigate();
   const [channels, setChannels] = useState<LiveChannel[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [catalogDone, setCatalogDone] = useState(false);
   const [hasError, setHasError] = useState(false);
+  // Tentative de chargement du catalogue : incrémentée par « Réessayer ».
+  const [catalogAttempt, setCatalogAttempt] = useState(0);
+  const [tab, setTab] = useState<'une' | 'grid'>('une');
   const [category, setCategory] = useState('all');
   const [country, setCountry] = useState('all');
   const [query, setQuery] = useState('');
@@ -53,13 +68,12 @@ export default function LiveTV() {
 
   // Phase 3 — EPG « maintenant » (id EPG -> now/next), rafraîchi toutes les 45 s.
   const [epg, setEpg] = useState<Record<string, LiveNowNext | null>>({});
-  // Phase 3 — rangées BFF.
+  // Phase 3 — rangées BFF. Chacune a son état : elles s'affichent indépendamment.
   const [trending, setTrending] = useState<TrendingItem[]>([]);
   const [events, setEvents] = useState<LiveEvent[]>([]);
   const [forYou, setForYou] = useState<LiveChannel[]>([]);
   // Phase 3 — favoris (slug -> true), historique poussé au clic.
   const [favs, setFavs] = useState<Record<string, boolean>>({});
-  const favsVersion = useRef(0);
 
   const maxAge = kidMaxAge();
   const kidsMode = maxAge !== null;
@@ -106,86 +120,70 @@ export default function LiveTV() {
     }
   }, []);
 
-  // ---- Catalogue : BFF fusionné d'abord, repli catalogue amont historique ----
-  const fetchChannels = useCallback(async () => {
-    setIsLoading(true);
-    setHasError(false);
-    const attempt = async () => {
+  /* ---------- CASCADE 1/2 : les 3 rangées BFF en parallèle, dès le mount ---------- */
+  useEffect(() => {
+    let alive = true;
+    fetchLiveTrending()
+      .then((t) => alive && setTrending(t.filter((c) => kidAllowsChannel(c, maxAge))))
+      .catch(() => undefined);
+    fetchLiveEvents().then((ev) => alive && setEvents(ev)).catch(() => undefined);
+    const favList = readLiveFavs();
+    const map: Record<string, boolean> = {};
+    favList.forEach((f) => { map[f.slug] = true; });
+    setFavs(map);
+    const hist = readLiveHistory().map((h) => h.slug);
+    fetchLiveForYou({ favs: favList.map((f) => f.slug).slice(0, 20), hist: hist.slice(0, 40), cats: liveTasteCats(), maxAge })
+      .then((f) => alive && setForYou(f))
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, [maxAge]);
+
+  /* ---------- CASCADE 2/2 : catalogue complet en ARRIÈRE-PLAN ----------
+   * Il alimente les filtres, la grille (onglet « Toutes les chaînes ») et la
+   * rangée « En ce moment ». Son arrivée ne bloque plus AUCUN rendu. */
+  useEffect(() => {
+    let alive = true;
+    const attempt = async (): Promise<LiveChannel[] | null> => {
       const merged = await fetchLiveCatalog();
-      if (merged && merged.all_channels?.length) {
-        setChannels(merged.all_channels);
-        return;
-      }
+      if (merged && merged.all_channels?.length) return merged.all_channels;
       // Repli : ancien endpoint (Watch Party et CI en dépendent — non-régression).
       const { data } = await loadChannels();
-      setChannels(flattenChannels(data) as LiveChannel[]);
+      return flattenChannels(data) as LiveChannel[];
     };
-    try {
-      await attempt();
-    } catch {
-      await new Promise((r) => setTimeout(r, 3000));
+    (async () => {
       try {
-        await attempt();
+        const list = await attempt();
+        if (alive && list) { setChannels(list); setHasError(false); }
       } catch {
-        setHasError(true);
-      }
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchChannels();
-  }, [fetchChannels]);
-
-  // ---- Rangées BFF (trending / events / pour-vous) + favoris ----
-  useEffect(() => {
-    const load = async () => {
-      setTrending((await fetchLiveTrending()).filter((c) => kidAllowsChannel(c, maxAge)));
-      setEvents(await fetchLiveEvents());
-      const favList = readLiveFavs();
-      const map: Record<string, boolean> = {};
-      favList.forEach((f) => { map[f.slug] = true; });
-      setFavs(map);
-      const hist = readLiveHistory().map((h) => h.slug);
-      setForYou(await fetchLiveForYou({
-        favs: favList.map((f) => f.slug).slice(0, 20),
-        hist: hist.slice(0, 40),
-        cats: liveTasteCats(),
-        maxAge,
-      }));
-    };
-    void load();
-  }, [maxAge]);
+        await new Promise((r) => setTimeout(r, 3000));
+        try {
+          const list = await attempt();
+          if (alive && list) { setChannels(list); setHasError(false); }
+          else if (alive) setHasError(true);
+        } catch { if (alive) setHasError(true); }
+      } finally { if (alive) setCatalogDone(true); }
+    })();
+    return () => { alive = false; };
+  }, [catalogAttempt]);
 
   const handleToggleFav = useCallback((c: LiveChannel) => {
     const added = toggleLiveFav(c);
     const slug = String(c.slug || c.newsid || c.name);
     setFavs((m) => ({ ...m, [slug]: added }));
-    favsVersion.current += 1;
   }, []);
 
-  // ---- EPG « maintenant » : ids suivis = héros + rangées + grille visible ----
-  const trackedIds = useMemo(() => {
-    const ids: string[] = [];
-    for (const t of trending) if (t.epgId) ids.push(t.epgId);
-    for (const c of forYou) if (c.epgId) ids.push(c.epgId);
-    for (const c of channels) if (c.epgId) ids.push(c.epgId);
-    return Array.from(new Set(ids)).slice(0, 80);
-  }, [trending, forYou, channels]);
-
-  const refreshEpg = useCallback(async (ids: string[]) => {
-    if (!ids.length) return;
-    const d = await fetchLiveEpgNow(ids);
-    setEpg((cur) => ({ ...cur, ...d }));
+  /* ---------- EPG en cascade : lots groupés, ids affichés uniquement ---------- */
+  const epgReq = useRef<Set<string>>(new Set());
+  const loadEpg = useCallback(async (ids: string[], force = false) => {
+    const fresh = force ? ids.filter(Boolean) : ids.filter((id) => id && !epgReq.current.has(id));
+    for (const id of fresh) epgReq.current.add(id);
+    for (let i = 0; i < fresh.length; i += 80) {
+      const batch = fresh.slice(i, i + 80);
+      if (!batch.length) continue;
+      const d = await fetchLiveEpgNow(batch);
+      setEpg((cur) => ({ ...cur, ...d }));
+    }
   }, []);
-
-  useEffect(() => {
-    void refreshEpg(trackedIds);
-    const t = window.setInterval(() => void refreshEpg(trackedIds), EPG_REFRESH_MS);
-    return () => window.clearInterval(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trackedIds.join(',')]);
 
   // PHASE 1.4 : sur un profil restreint, uniquement Enfants (≤12) / Enfants+Anime (13-16).
   const liveCategories = useMemo(() => {
@@ -197,6 +195,29 @@ export default function LiveTV() {
     () => (liveCategories ? channels.filter((c) => liveCategories.has(c.category_id || '')) : channels),
     [channels, liveCategories]
   );
+
+  // Graine EPG à l'arrivée du catalogue : un lot groupé pour les 80 premières
+  // chaînes appariées (alimente « En ce moment » + les premières cartes).
+  const trackedIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const c of forYou) if (c.epgId) ids.push(c.epgId);
+    for (const c of kidChannels.slice(0, 120)) if (c.epgId) ids.push(c.epgId);
+    return Array.from(new Set(ids)).slice(0, 200);
+  }, [forYou, kidChannels]);
+
+  useEffect(() => {
+    void loadEpg(trackedIds);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trackedIds.join(',')]);
+
+  // Refresh 45 s : re-fetch des ids SUIVIS uniquement (patch ciblé des cartes,
+  // aucun re-render du catalogue, aucune boucle infinie).
+  const trackedRef = useRef<string[]>([]);
+  trackedRef.current = trackedIds;
+  useEffect(() => {
+    const t = window.setInterval(() => void loadEpg(trackedRef.current, true), EPG_REFRESH_MS);
+    return () => window.clearInterval(t);
+  }, [loadEpg]);
 
   const categories = useMemo(() => {
     const counts = new Map<string, number>();
@@ -223,9 +244,9 @@ export default function LiveTV() {
   }, [kidChannels, category]);
 
   useEffect(() => {
-    if (maxAge === null || isLoading) return;
+    if (maxAge === null || !catalogDone) return;
     if (category !== 'all' && !categories.includes(category)) setCategory('all');
-  }, [maxAge, isLoading, categories, category]);
+  }, [maxAge, catalogDone, categories, category]);
 
   const filtered = useMemo(() => {
     return kidChannels.filter((c) => {
@@ -257,19 +278,35 @@ export default function LiveTV() {
 
   const displayed = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount]);
 
-  // Rangées dérivées du catalogue + EPG.
+  // EPG de la grille : uniquement la partiel affichée (cascade réelle — les
+  // cartes se remplissent au fil du scroll, jamais 3 390 ids d'un coup).
+  const gridIds = useMemo(() => displayed.map((c) => c.epgId).filter(Boolean) as string[], [displayed]);
+  useEffect(() => { void loadEpg(gridIds.slice(0, 80)); }, [gridIds.join(','), loadEpg]);
+
+  // Rangées de l'onglet « À la une ».
   const nowPlaying = useMemo(
     () => kidChannels.filter((c) => c.epgId && epg[c.epgId]?.now).slice(0, 16),
     [kidChannels, epg]
   );
 
+  /* ---------- Navigation : clic carte = FICHE /live/<slug> (Phase 3.1) ---------- */
+  const openDetail = useCallback((c: LiveChannel) => {
+    navigate(`/live/${encodeURIComponent(String(c.slug || c.newsid || c.name))}`);
+  }, [navigate]);
+
+  // Raccourci secondaire : lecture pop-up immédiate (bouton lecture de carte,
+  // bouton « Regarder » du hero, clic sur un événement).
   const openChannel = useCallback((c: LiveChannel) => {
     setSelectedChannel(c);
     pushLiveHistory(c);
     // Graine EPG : les items « chauds » portent leur now/next (aucune attente
-    // du refresh de 45 s pour afficher le programme dans le pop-up).
+    // du refresh de 45 s pour afficher le programme dans le pop-up) +
+    // « Continuer à regarder » (A.3) rempli dès l'ouverture de la lecture.
     const t = trending.find((x) => (x.slug || x.newsid) === (c.slug || c.newsid));
     if (c.epgId && t?.epg?.now && !epg[c.epgId]) setEpg((cur) => ({ ...cur, [c.epgId as string]: t.epg }));
+    const nowProg = (c.epgId ? epg[c.epgId]?.now : null) || t?.epg?.now || null;
+    if (nowProg) upsertLiveContinue(c, { ...nowProg, progress_pct: undefined });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trending, epg]);
 
   const handleWatchPartyCreated = (room: WatchRoom) => {
@@ -277,6 +314,10 @@ export default function LiveTV() {
     setSelectedChannel(null);
     setActiveWatchRoom(room);
   };
+
+  const countLabel = catalogDone
+    ? `${filtered.length} chaîne${filtered.length > 1 ? 's' : ''}${country !== 'all' ? ' dans ce pays' : ''}${category !== 'all' ? ` · ${category}` : ''}`
+    : 'Chargement du catalogue…';
 
   return (
     <div className="min-h-screen">
@@ -289,11 +330,7 @@ export default function LiveTV() {
               <Radio className="h-[0.8em] w-[0.8em] text-[var(--live-green)]" strokeWidth={1.9} />
               TV en direct
             </h1>
-            <p className="mt-1 text-[var(--fs-meta)] text-muted-foreground">
-              {filtered.length} chaîne{filtered.length > 1 ? 's' : ''}
-              {country !== 'all' ? ' dans ce pays' : ''}
-              {category !== 'all' ? ` · ${category}` : ''}
-            </p>
+            <p className="mt-1 text-[var(--fs-meta)] text-muted-foreground">{countLabel}</p>
             {maxAge !== null && (
               <p className="mt-1 text-[12px] text-white/45" data-testid="live-kids-note">
                 Profil {maxAge} ans : chaînes {maxAge <= 12 ? 'Enfants' : 'Enfants et Animation'} uniquement.
@@ -301,234 +338,297 @@ export default function LiveTV() {
             )}
           </div>
 
-          <div className="relative w-full max-w-xs">
-            <Search
-              className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-white/40"
-              strokeWidth={1.75}
-            />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Rechercher une chaîne ou un programme…"
-              aria-label="Rechercher une chaîne ou un programme"
-              className="glass h-11 w-full rounded-full pl-11 pr-4 text-[var(--fs-body)] outline-none placeholder:text-white/35 focus:border-[rgba(210,174,109,.45)]"
-            />
-          </div>
+          {tab === 'grid' && (
+            <div className="relative w-full max-w-xs">
+              <Search
+                className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-white/40"
+                strokeWidth={1.75}
+              />
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Rechercher une chaîne ou un programme…"
+                aria-label="Rechercher une chaîne ou un programme"
+                className="glass h-11 w-full rounded-full pl-11 pr-4 text-[var(--fs-body)] outline-none placeholder:text-white/35 focus:border-[rgba(210,174,109,.45)]"
+              />
+            </div>
+          )}
         </header>
 
-        {/* 1.1 — Hero Live dédié (chaînes chaudes en cours, rotation 9 s). */}
-        {!isLoading && !hasError && (
-          <LiveHero items={trending} kidsMode={kidsMode} onWatch={openChannel} />
-        )}
+        {/* Onglets : rangées éditoriales par défaut, grille complète en second
+            (B.3 — plus de 3 390 logos en vrac à l'ouverture). */}
+        <div className="live-tabs" role="tablist" aria-label="Sections TV en direct" data-testid="live-tabs">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'une'}
+            className={`live-tab ${tab === 'une' ? 'on' : ''}`}
+            onClick={() => setTab('une')}
+          >
+            <Sparkles className="h-4 w-4" strokeWidth={1.8} /> À la une
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'grid'}
+            className={`live-tab ${tab === 'grid' ? 'on' : ''}`}
+            onClick={() => setTab('grid')}
+            data-testid="live-tab-grid"
+          >
+            <LayoutGrid className="h-4 w-4" strokeWidth={1.8} /> Toutes les chaînes
+          </button>
+        </div>
 
-        {/* 1.5 — Rangées Live (chargées après le hero, sans bloquer la grille). */}
-        {!isLoading && nowPlaying.length > 0 && (
-          <LiveRow title="En ce moment" testId="live-row-now">
-            {nowPlaying.map((c) => (
-              <div className="live-row-item" key={`now-${c.slug || c.newsid}`}>
-                <LiveChannelCard
-                  channel={c}
-                  epg={c.epgId ? epg[c.epgId] : null}
-                  fav={Boolean(favs[String(c.slug || c.newsid || c.name)])}
-                  onClick={openChannel}
-                  onToggleFav={handleToggleFav}
-                />
+        {/* ==================== ONGLET « À la une » ==================== */}
+        {tab === 'une' && (
+          <>
+            {trending.length > 0 ? (
+              <LiveHero items={trending} kidsMode={kidsMode} onWatch={openChannel} onOpen={openDetail} />
+            ) : (
+              <div className="live-hero live-hero-skeleton" aria-hidden data-testid="live-hero-skeleton">
+                <div className="live-hero-media" />
+                <div className="live-hero-body">
+                  <div className="skeleton h-6 w-40 rounded-full" />
+                  <div className="skeleton mt-4 h-8 w-72 rounded-full" />
+                  <div className="skeleton mt-3 h-4 w-full max-w-[46ch] rounded-full" />
+                  <div className="skeleton mt-2 h-4 w-1/2 rounded-full" />
+                  <div className="skeleton mt-5 h-11 w-44 rounded-full" />
+                </div>
               </div>
-            ))}
-          </LiveRow>
+            )}
+
+            {nowPlaying.length > 0 ? (
+              <LiveRow title="En ce moment" testId="live-row-now">
+                {nowPlaying.map((c) => (
+                  <div className="live-row-item" key={`now-${c.slug || c.newsid}`}>
+                    <LiveChannelCard
+                      channel={c}
+                      epg={c.epgId ? epg[c.epgId] : null}
+                      fav={Boolean(favs[String(c.slug || c.newsid || c.name)])}
+                      onClick={openDetail}
+                      onPlay={openChannel}
+                      onToggleFav={handleToggleFav}
+                    />
+                  </div>
+                ))}
+              </LiveRow>
+            ) : (
+              <LiveRowSkeleton title="En ce moment" testId="live-row-now-skeleton" />
+            )}
+
+            {trending.length > 0 ? (
+              <LiveRow title="Chauds maintenant" testId="live-row-trending">
+                {trending.map((t) => (
+                  <div className="live-row-item" key={`hot-${t.slug || t.newsid}`}>
+                    <LiveChannelCard
+                      channel={t}
+                      epg={t.epg}
+                      fav={Boolean(favs[String(t.slug || t.newsid || t.name)])}
+                      onClick={openDetail}
+                      onPlay={openChannel}
+                      onToggleFav={handleToggleFav}
+                    />
+                  </div>
+                ))}
+              </LiveRow>
+            ) : (
+              <LiveRowSkeleton title="Chauds maintenant" testId="live-row-trending-skeleton" />
+            )}
+
+            {forYou.length > 0 ? (
+              <LiveRow title="Pour vous" testId="live-row-foryou">
+                {forYou.map((c) => (
+                  <div className="live-row-item" key={`fy-${c.slug || c.newsid}`}>
+                    <LiveChannelCard
+                      channel={c}
+                      epg={c.epgId ? epg[c.epgId] : null}
+                      fav={Boolean(favs[String(c.slug || c.newsid || c.name)])}
+                      onClick={openDetail}
+                      onPlay={openChannel}
+                      onToggleFav={handleToggleFav}
+                    />
+                  </div>
+                ))}
+              </LiveRow>
+            ) : (
+              <LiveRowSkeleton title="Pour vous" testId="live-row-foryou-skeleton" />
+            )}
+
+            {events.length > 0 ? (
+              <LiveRow title="Événements à venir" testId="live-row-events">
+                {events.slice(0, 14).map((ev, i) => (
+                  <div className="live-row-item" key={`ev-${i}-${ev.start}`}>
+                    <button
+                      type="button"
+                      className="live-event"
+                      onClick={() => openDetail(ev.channel)}
+                      data-testid="live-event-card"
+                    >
+                      <span className="live-event-when">
+                        <CalendarClock className="h-3.5 w-3.5" strokeWidth={1.8} />
+                        {formatHours(ev.start, ev.stop)}
+                      </span>
+                      <span className="live-event-title">{ev.title}</span>
+                      <span className="live-event-channel">{ev.channel.name}</span>
+                    </button>
+                  </div>
+                ))}
+              </LiveRow>
+            ) : (
+              <LiveRowSkeleton title="Événements à venir" testId="live-row-events-skeleton" />
+            )}
+          </>
         )}
 
-        {!isLoading && trending.length > 0 && (
-          <LiveRow title="Chauds maintenant" testId="live-row-trending">
-            {trending.map((t) => (
-              <div className="live-row-item" key={`hot-${t.slug || t.newsid}`}>
-                <LiveChannelCard
-                  channel={t}
-                  epg={t.epg}
-                  fav={Boolean(favs[String(t.slug || t.newsid || t.name)])}
-                  onClick={openChannel}
-                  onToggleFav={handleToggleFav}
-                />
-              </div>
-            ))}
-          </LiveRow>
-        )}
-
-        {!isLoading && forYou.length > 0 && (
-          <LiveRow title="Pour vous" testId="live-row-foryou">
-            {forYou.map((c) => (
-              <div className="live-row-item" key={`fy-${c.slug || c.newsid}`}>
-                <LiveChannelCard
-                  channel={c}
-                  epg={c.epgId ? epg[c.epgId] : null}
-                  fav={Boolean(favs[String(c.slug || c.newsid || c.name)])}
-                  onClick={openChannel}
-                  onToggleFav={handleToggleFav}
-                />
-              </div>
-            ))}
-          </LiveRow>
-        )}
-
-        {!isLoading && events.length > 0 && (
-          <LiveRow title="Événements à venir" testId="live-row-events">
-            {events.slice(0, 14).map((ev, i) => (
-              <div className="live-row-item" key={`ev-${i}-${ev.start}`}>
-                <button
-                  type="button"
-                  className="live-event"
-                  onClick={() => openChannel(ev.channel)}
-                  data-testid="live-event-card"
-                >
-                  <span className="live-event-when">
-                    <CalendarClock className="h-3.5 w-3.5" strokeWidth={1.8} />
-                    {formatHours(ev.start, ev.stop)}
+        {/* ================ ONGLET « Toutes les chaînes » ================ */}
+        {tab === 'grid' && (
+          <>
+            {countries.length > 0 && (
+              <section className="glass mb-4 rounded-[18px] p-2.5">
+                <div className="mb-1.5 flex items-center justify-between px-1.5">
+                  <span className="flex items-center gap-1.5 text-[var(--fs-meta)] text-muted-foreground">
+                    <Globe className="h-3.5 w-3.5" strokeWidth={1.8} />
+                    Trier par pays
                   </span>
-                  <span className="live-event-title">{ev.title}</span>
-                  <span className="live-event-channel">{ev.channel.name}</span>
-                </button>
-              </div>
-            ))}
-          </LiveRow>
-        )}
+                  {countries.length > 8 && (
+                    <button
+                      onClick={() => setFlagsOpen((v) => !v)}
+                      className="flex items-center gap-1 rounded-full border border-white/10 bg-white/[.04] px-2.5 py-1 text-[11px] text-white/70 transition-colors hover:text-white"
+                    >
+                      {flagsOpen ? 'Réduire' : `Tout afficher (${countries.length})`}
+                      <ChevronDown
+                        className={`h-3 w-3 transition-transform duration-300 ${flagsOpen ? 'rotate-180' : ''}`}
+                      />
+                    </button>
+                  )}
+                </div>
 
-        {countries.length > 0 && (
-          <section className="glass mb-4 rounded-[18px] p-2.5">
-            <div className="mb-1.5 flex items-center justify-between px-1.5">
-              <span className="flex items-center gap-1.5 text-[var(--fs-meta)] text-muted-foreground">
-                <Globe className="h-3.5 w-3.5" strokeWidth={1.8} />
-                Trier par pays
-              </span>
-              {countries.length > 8 && (
+                <div className={`flag-bar ${flagsOpen ? 'open' : ''}`}>
+                  <button
+                    onClick={() => setCountry('all')}
+                    className={`flag-pill ${country === 'all' ? 'on' : ''}`}
+                    aria-pressed={country === 'all'}
+                  >
+                    <span className="flag-pill-globe">
+                      <Globe className="h-4 w-4" strokeWidth={1.8} />
+                    </span>
+                    <span className="flag-pill-label">Tous</span>
+                  </button>
+
+                  {countries.map(([code, count]) => (
+                    <button
+                      key={code}
+                      onClick={() => setCountry((c) => (c === code ? 'all' : code))}
+                      className={`flag-pill ${country === code ? 'on' : ''}`}
+                      aria-pressed={country === code}
+                      title={`${code} · ${count} chaînes`}
+                    >
+                      <CountryFlag code={code} size="md" />
+                      <span className="flag-pill-label">
+                        {code} · {count}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            <div className="mb-6 flex gap-2 overflow-x-auto pb-1" style={{ scrollbarWidth: 'none' }}>
+              {categories.map((c) => (
                 <button
-                  onClick={() => setFlagsOpen((v) => !v)}
-                  className="flex items-center gap-1 rounded-full border border-white/10 bg-white/[.04] px-2.5 py-1 text-[11px] text-white/70 transition-colors hover:text-white"
+                  key={c}
+                  onClick={() => setCategory(c)}
+                  className={`filter-button !flex-none ${category === c ? 'active' : ''}`}
                 >
-                  {flagsOpen ? 'Réduire' : `Tout afficher (${countries.length})`}
-                  <ChevronDown
-                    className={`h-3 w-3 transition-transform duration-300 ${flagsOpen ? 'rotate-180' : ''}`}
-                  />
-                </button>
-              )}
-            </div>
-
-            <div className={`flag-bar ${flagsOpen ? 'open' : ''}`}>
-              <button
-                onClick={() => setCountry('all')}
-                className={`flag-pill ${country === 'all' ? 'on' : ''}`}
-                aria-pressed={country === 'all'}
-              >
-                <span className="flag-pill-globe">
-                  <Globe className="h-4 w-4" strokeWidth={1.8} />
-                </span>
-                <span className="flag-pill-label">Tous</span>
-              </button>
-
-              {countries.map(([code, count]) => (
-                <button
-                  key={code}
-                  onClick={() => setCountry((c) => (c === code ? 'all' : code))}
-                  className={`flag-pill ${country === code ? 'on' : ''}`}
-                  aria-pressed={country === code}
-                  title={`${code} · ${count} chaînes`}
-                >
-                  <CountryFlag code={code} size="md" />
-                  <span className="flag-pill-label">
-                    {code} · {count}
-                  </span>
+                  {c === 'all' ? 'Toutes' : c}
                 </button>
               ))}
             </div>
-          </section>
-        )}
 
-        <div className="mb-6 flex gap-2 overflow-x-auto pb-1" style={{ scrollbarWidth: 'none' }}>
-          {categories.map((c) => (
-            <button
-              key={c}
-              onClick={() => setCategory(c)}
-              className={`filter-button !flex-none ${category === c ? 'active' : ''}`}
-            >
-              {c === 'all' ? 'Toutes' : c}
-            </button>
-          ))}
-        </div>
-
-        {/* CHANTIER 12 : chaînes IPTV des plugins activés — adultes uniquement
-            (contenu plugin non filtrable par âge, fail-closed). Le bouton charge
-            les chaînes M3U8 via /plugin-search (exécution serveur du plugin). */}
-        {maxAge === null && (
-          <section className="glass mb-6 rounded-[18px] p-4" data-testid="plugin-iptv-section">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <span className="flex items-center gap-2 text-[var(--fs-body)] font-semibold">
-                <Tv className="h-4 w-4 text-[var(--live-green)]" strokeWidth={1.9} />
-                Chaînes de tes plugins IPTV
-              </span>
-              <button
-                onClick={() => loadPluginChannels(query.trim())}
-                disabled={pluginLoading}
-                className="rounded-full border border-white/10 bg-white/[.05] px-4 py-1.5 text-[13px] text-white/80 transition-colors hover:text-white disabled:opacity-50"
-              >
-                {pluginLoading ? 'Chargement des plugins…' : pluginLoaded ? 'Recharger' : 'Charger les chaînes'}
-              </button>
-            </div>
-            {pluginError && pluginChannels.length === 0 && (
-              <p className="text-[13px] text-white/50">{pluginError} — le dépôt du plugin répond peut-être lentement.</p>
+            {/* CHANTIER 12 : chaînes IPTV des plugins activés — adultes uniquement
+                (contenu plugin non filtrable par âge, fail-closed). Le bouton charge
+                les chaînes M3U8 via /plugin-search (exécution serveur du plugin). */}
+            {maxAge === null && (
+              <section className="glass mb-6 rounded-[18px] p-4" data-testid="plugin-iptv-section">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <span className="flex items-center gap-2 text-[var(--fs-body)] font-semibold">
+                    <Tv className="h-4 w-4 text-[var(--live-green)]" strokeWidth={1.9} />
+                    Chaînes de tes plugins IPTV
+                  </span>
+                  <button
+                    onClick={() => loadPluginChannels(query.trim())}
+                    disabled={pluginLoading}
+                    className="rounded-full border border-white/10 bg-white/[.05] px-4 py-1.5 text-[13px] text-white/80 transition-colors hover:text-white disabled:opacity-50"
+                  >
+                    {pluginLoading ? 'Chargement des plugins…' : pluginLoaded ? 'Recharger' : 'Charger les chaînes'}
+                  </button>
+                </div>
+                {pluginError && pluginChannels.length === 0 && (
+                  <p className="text-[13px] text-white/50">{pluginError} — le dépôt du plugin répond peut-être lentement.</p>
+                )}
+                {pluginLoading && pluginChannels.length === 0 && (
+                  <div className="grid-channels">
+                    {Array.from({ length: 8 }).map((_, i) => (
+                      <ChannelCardSkeleton key={i} />
+                    ))}
+                  </div>
+                )}
+                {pluginChannels.length > 0 && (
+                  <div className="grid-channels" data-testid="plugin-iptv-channels">
+                    {/* CHANTIER 12 : les chaînes plugin gardent le POP-UP direct —
+                        elles n'existent pas dans le catalogue BFF (aucun slug) :
+                        la fiche /live/<slug> leur renverrait « introuvable ». */}
+                    {pluginChannels.map((c) => (
+                      <ChannelCard key={c.newsid} channel={c} onClick={openChannel} />
+                    ))}
+                  </div>
+                )}
+                {pluginLoaded && !pluginLoading && !pluginError && pluginChannels.length === 0 && (
+                  <p className="text-[13px] text-white/50">Aucune chaîne plugin directe renvoyée.</p>
+                )}
+              </section>
             )}
-            {pluginLoading && pluginChannels.length === 0 && (
-              <div className="grid-channels">
-                {Array.from({ length: 8 }).map((_, i) => (
+
+            {!catalogDone && !hasError ? (
+              <div className="grid-channels" aria-hidden>
+                {Array.from({ length: 24 }).map((_, i) => (
                   <ChannelCardSkeleton key={i} />
                 ))}
               </div>
-            )}
-            {pluginChannels.length > 0 && (
-              <div className="grid-channels" data-testid="plugin-iptv-channels">
-                {pluginChannels.map((c) => (
-                  <ChannelCard key={c.newsid} channel={c} onClick={setSelectedChannel} />
-                ))}
+            ) : hasError ? (
+              <div className="glass mx-auto max-w-md rounded-[22px] p-8 text-center">
+                <p className="text-[var(--fs-body)] text-muted-foreground">
+                  Impossible de charger les chaînes pour le moment.
+                </p>
+                <button
+                  onClick={() => { setHasError(false); setCatalogAttempt((a) => a + 1); }}
+                  className="glass-button mt-4 !justify-center"
+                >
+                  Réessayer
+                </button>
               </div>
+            ) : filtered.length === 0 ? (
+              <p className="py-16 text-center text-[var(--fs-body)] text-muted-foreground">
+                Aucune chaîne ne correspond à ce filtre.
+              </p>
+            ) : (
+              <>
+                <div className="grid-channels">
+                  {displayed.map((channel) => (
+                    <LiveChannelCard
+                      key={channel.slug || channel.newsid || `${channel.name}-${channel.player_url}`}
+                      channel={channel}
+                      epg={channel.epgId ? epg[channel.epgId] : null}
+                      fav={Boolean(favs[String(channel.slug || channel.newsid || channel.name)])}
+                      onClick={openDetail}
+                      onPlay={openChannel}
+                      onToggleFav={handleToggleFav}
+                    />
+                  ))}
+                </div>
+                <div ref={sentinelRef} className="h-12" />
+              </>
             )}
-            {pluginLoaded && !pluginLoading && !pluginError && pluginChannels.length === 0 && (
-              <p className="text-[13px] text-white/50">Aucune chaîne plugin directe renvoyée.</p>
-            )}
-          </section>
-        )}
-
-        {isLoading ? (
-          <div className="grid-channels">
-            {Array.from({ length: 24 }).map((_, i) => (
-              <ChannelCardSkeleton key={i} />
-            ))}
-          </div>
-        ) : hasError ? (
-          <div className="glass mx-auto max-w-md rounded-[22px] p-8 text-center">
-            <p className="text-[var(--fs-body)] text-muted-foreground">
-              Impossible de charger les chaînes pour le moment.
-            </p>
-            <button onClick={fetchChannels} className="glass-button mt-4 !justify-center">
-              Réessayer
-            </button>
-          </div>
-        ) : filtered.length === 0 ? (
-          <p className="py-16 text-center text-[var(--fs-body)] text-muted-foreground">
-            Aucune chaîne ne correspond à ce filtre.
-          </p>
-        ) : (
-          <>
-            <div className="grid-channels">
-              {displayed.map((channel) => (
-                <LiveChannelCard
-                  key={channel.slug || channel.newsid || `${channel.name}-${channel.player_url}`}
-                  channel={channel}
-                  epg={channel.epgId ? epg[channel.epgId] : null}
-                  fav={Boolean(favs[String(channel.slug || channel.newsid || channel.name)])}
-                  onClick={openChannel}
-                  onToggleFav={handleToggleFav}
-                />
-              ))}
-            </div>
-            <div ref={sentinelRef} className="h-12" />
           </>
         )}
       </main>

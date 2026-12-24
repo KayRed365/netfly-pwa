@@ -1,0 +1,449 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import {
+  ArrowLeft, Ban, CalendarClock, Check, ChevronDown, ChevronRight, Clock,
+  Play, Plus, Share2, SearchX, Tv,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import Navbar from '@/components/layout/Navbar';
+import LivePlayer from '@/components/live/LivePlayer';
+import { LiveChannelCard } from '@/components/live/live-cards';
+import {
+  fetchLiveChannel, formatDayHour, formatHours, kidAllowsChannel, remainingLabel,
+  type LiveChannelFull, type LiveProg,
+} from '@/lib/api-live';
+import { isLiveFav, pushLiveHistory, toggleLiveFav, upsertLiveContinue } from '@/lib/live-favs';
+import { kidMaxAge } from '@/lib/kids-filter';
+import { CountryFlag } from '@/components/ui/channel-card';
+import '@/styles/live.css';
+
+/** Le même filtre « événement » que le BFF (/api/v2/live/events). */
+const EVENT_RE = /sport|match|foot|rugby|tennis|basket|course|compétition/i;
+
+/**
+ * Phase 3.1 (Bloc A) — FICHE DE DÉTAIL d'une chaîne Live, calquée sur les
+ * fiches Films/Séries (mêmes composants, mêmes espacements, mêmes animations) :
+ * hero (visuel du programme, logo, nom, programme en cours avec progression
+ * temps réel), sections « En ce moment », « À suivre », événements, chaînes
+ * similaires. Le pop-up de lecture devient l'action du bouton « Regarder » —
+ * le clic sur une carte ouvre désormais CETTE page (deep link partageable).
+ */
+export default function LiveDetail() {
+  const { slug = '' } = useParams();
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
+
+  const [data, setData] = useState<LiveChannelFull | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [notFound, setNotFound] = useState(false);
+  const [showPlayer, setShowPlayer] = useState(false);
+  const [fav, setFav] = useState(() => isLiveFav(decodeURIComponent(slug)));
+  const [openProg, setOpenProg] = useState<number | null>(null);
+  // Horloge locale (rafraîchie toutes les 30 s) : progression + durée restante
+  // sont recalculées SANS refetch — zéro scintillement, zéro appel en boucle.
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  const refetchOnEnd = useRef(false);
+
+  const maxAge = kidMaxAge();
+  const kidsMode = maxAge !== null;
+
+  const load = useCallback(async (s: string) => {
+    setLoading(true);
+    setNotFound(false);
+    refetchOnEnd.current = false;
+    const d = await fetchLiveChannel(s);
+    if (d && d.channel) setData(d);
+    else setNotFound(true);
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    const s = decodeURIComponent(slug);
+    setData(null);
+    setShowPlayer(false);
+    setOpenProg(null);
+    setFav(isLiveFav(s));
+    window.scrollTo({ top: 0 });
+    void load(s);
+    // Deep link partageable : /live/<slug>?play=1 lance la lecture à l'arrivée.
+    if (params.get('play') === '1') setShowPlayer(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slug]);
+
+  // Progression temps réel (Bloc A.2) : horloge 30 s ; quand le programme en
+  // cours se termine, la fiche bascule seule sur le suivant (un refetch léger).
+  useEffect(() => {
+    const t = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 30_000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  const channel = data?.channel || null;
+  const epg = data?.epg || { now: null, next: null, list: [] };
+  const now = epg.now;
+  const nowEnded = Boolean(now && now.stop <= nowSec);
+
+  const upcoming = useMemo(
+    () => epg.list.filter((p) => p.start > nowSec).slice(0, 24),
+    [epg.list, nowSec],
+  );
+  const events = useMemo(
+    () => epg.list.filter((p) => EVENT_RE.test(p.category || '') && p.stop > nowSec).slice(0, 10),
+    [epg.list, nowSec],
+  );
+  const similar = useMemo(
+    () => (data?.similar || []).filter((c) => kidAllowsChannel(c, maxAge)),
+    [data, maxAge],
+  );
+
+  useEffect(() => {
+    if (!nowEnded || refetchOnEnd.current || !slug) return;
+    refetchOnEnd.current = true;
+    void load(decodeURIComponent(slug));
+  }, [nowEnded, slug, load]);
+
+  // Blocage Enfant : le BFF renvoie la fiche, mais un profil restreint n'a pas
+  // le droit de la voir (fail-closed, même filtre que les cartes 1.4).
+  const blocked = useMemo(
+    () => Boolean(channel && !kidAllowsChannel(channel, maxAge)),
+    [channel, maxAge],
+  );
+
+  const startWatching = useCallback(() => {
+    if (!channel) return;
+    setShowPlayer(true);
+    pushLiveHistory(channel);
+    // « Continuer à regarder » : même mécanique que le VOD (A.3).
+    if (now) upsertLiveContinue(channel, { ...now, progress_pct: undefined });
+  }, [channel, now]);
+
+  // ?play=1 (reprise depuis « Continuer à regarder ») : historique enregistré
+  // dès l'ouverture effective du lecteur.
+  useEffect(() => {
+    if (showPlayer && channel) {
+      pushLiveHistory(channel);
+      if (now) upsertLiveContinue(channel, { ...now, progress_pct: undefined });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showPlayer, channel?.slug]);
+
+  const onToggleFav = useCallback(() => {
+    if (!channel) return;
+    setFav(toggleLiveFav(channel));
+  }, [channel]);
+
+  const onShare = useCallback(async () => {
+    const shareData = {
+      title: channel?.name || 'Netfly',
+      text: channel ? `Regarde ${channel.name} en direct sur Netfly` : 'Netfly',
+      url: window.location.href,
+    };
+    if (navigator.share && navigator.canShare?.(shareData)) {
+      try { await navigator.share(shareData); } catch (e) {
+        if ((e as Error).name !== 'AbortError') { await navigator.clipboard.writeText(shareData.url); toast.success('Lien copié'); }
+      }
+    } else {
+      try { await navigator.clipboard.writeText(shareData.url); toast.success('Lien copié dans le presse-papiers'); }
+      catch { toast.error('Partage indisponible'); }
+    }
+  }, [channel]);
+
+  function goBack() {
+    if (window.history.length > 1) navigate(-1);
+    else navigate('/live');
+  }
+
+  const backButton = (
+    <button onClick={goBack} className="back-fab glass-icon" aria-label="Retour">
+      <ArrowLeft className="h-5 w-5" strokeWidth={1.9} />
+    </button>
+  );
+
+  /* ---------- États propres (jamais de page blanche) ---------- */
+  if (notFound) {
+    return (
+      <div className="min-h-screen bg-background">
+        <Navbar />
+        {backButton}
+        <div className="page-x flex min-h-screen flex-col items-center justify-center text-center" data-testid="live-detail-404">
+          <SearchX className="h-10 w-10 text-[var(--gold-bright)]" strokeWidth={1.5} />
+          <h1 className="mt-4 text-[var(--fs-title)] font-bold">Chaîne introuvable</h1>
+          <p className="mt-2 max-w-md text-[var(--fs-body)] text-muted-foreground">
+            Cette chaîne n'existe plus ou est momentanément indisponible.
+          </p>
+          <Link to="/live" className="glass-button-primary mt-6 inline-flex items-center gap-2" style={{ padding: '11px 24px' }}>
+            <Tv className="h-4 w-4" strokeWidth={1.8} /> Voir d'autres chaînes
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  if (blocked && channel) {
+    return (
+      <div className="min-h-screen bg-background">
+        <Navbar />
+        {backButton}
+        <div className="page-x flex min-h-screen flex-col items-center justify-center text-center" data-testid="live-detail-blocked">
+          <Ban className="h-10 w-10 text-[var(--gold-bright)]" strokeWidth={1.5} />
+          <h1 className="mt-4 text-[var(--fs-title)] font-bold">Chaîne non autorisée</h1>
+          <p className="mt-2 max-w-md text-[var(--fs-body)] text-muted-foreground">
+            Le profil {maxAge} ans ne peut pas voir cette chaîne. Seules les chaînes
+            {' '}{maxAge && maxAge <= 12 ? 'Enfants' : 'Enfants et Animation'} sont accessibles.
+          </p>
+          <Link to="/live" className="glass-button-primary mt-6 inline-flex items-center gap-2" style={{ padding: '11px 24px' }}>
+            <Tv className="h-4 w-4" strokeWidth={1.8} /> Voir d'autres chaînes
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  if (loading || !channel) {
+    return (
+      <div className="min-h-screen bg-background">
+        <Navbar />
+        {backButton}
+        {/* Squelette du hero aux dimensions réelles : aucun saut de layout. */}
+        <section className="hero" style={{ height: 'auto', minHeight: 'min(62vh, 640px)' }} aria-hidden>
+          <div className="hero-media"><div className="skeleton h-full w-full" /></div>
+          <div className="hero-scrim" />
+          <div className="relative z-10 flex min-h-[min(62vh,640px)] flex-col justify-end page-x" style={{ paddingBottom: 'clamp(28px, 4vh, 56px)' }}>
+            <div className="min-w-0 max-w-3xl">
+              <div className="skeleton h-8 w-44 rounded-full" />
+              <div className="skeleton mt-4 h-10 w-72 rounded-full" />
+              <div className="skeleton mt-3 h-4 w-full max-w-[52ch] rounded-full" />
+              <div className="skeleton mt-2 h-4 w-2/3 max-w-[40ch] rounded-full" />
+              <div className="skeleton mt-6 h-12 w-52 rounded-full" />
+            </div>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  const bgSrc = (!kidsMode && now?.icon) || channel.logo || '';
+  const nowPct = now
+    ? Math.min(100, Math.max(0, Math.round(((nowSec - now.start) / Math.max(1, now.stop - now.start)) * 100)))
+    : 0;
+
+  const expandableDesc = (p: LiveProg) => (
+    <button
+      type="button"
+      onClick={() => setOpenProg((cur) => (cur === p.start ? null : p.start))}
+      aria-expanded={openProg === p.start}
+      className="live-slot"
+      data-testid="live-slot"
+    >
+      <span className="live-slot-when">
+        <Clock className="h-3.5 w-3.5" strokeWidth={1.8} />
+        {formatDayHour(p.start, nowSec)}
+        <span className="live-slot-dur">{p.duration_min} min{p.category ? ` · ${p.category}` : ''}</span>
+      </span>
+      <span className="live-slot-title">{p.title}</span>
+      {p.desc ? (
+        <span className={`live-slot-desc ${openProg === p.start ? 'open' : ''}`}>{p.desc}</span>
+      ) : null}
+      {p.desc ? (
+        <ChevronDown className={`live-slot-chev ${openProg === p.start ? 'open' : ''}`} strokeWidth={1.8} />
+      ) : null}
+    </button>
+  );
+
+  return (
+    <div className="min-h-screen bg-background">
+      <Navbar />
+      {backButton}
+
+      {/* ---------- Hero : même structure que les fiches Films/Séries ---------- */}
+      <section className="hero" style={{ height: 'auto', minHeight: 'min(62vh, 640px)' }} data-testid="live-detail-hero">
+        <div className="hero-media">
+          {bgSrc ? (
+            <img
+              src={bgSrc}
+              alt=""
+              decoding="async"
+              fetchPriority="high"
+              style={{ objectPosition: 'center 30%' }}
+              onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
+            />
+          ) : null}
+        </div>
+        <div className="hero-scrim" />
+
+        <div
+          className="relative z-10 flex min-h-[min(62vh,640px)] flex-col justify-end page-x"
+          style={{ paddingTop: 'calc(var(--safe-top) + var(--nav-h) + 72px)', paddingBottom: 'clamp(28px, 4vh, 56px)' }}
+        >
+          <div className="min-w-0 max-w-3xl">
+            <div className="flex flex-wrap items-center gap-3 animate-fade-in-up">
+              {channel.logo ? (
+                <img
+                  src={channel.logo}
+                  alt=""
+                  className="live-detail-logo"
+                  loading="eager"
+                  decoding="async"
+                  onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
+                />
+              ) : (
+                <span className="live-detail-logo live-detail-logo-fallback"><Tv className="h-7 w-7" strokeWidth={1.6} /></span>
+              )}
+              <span className="live-badge" data-testid="live-detail-badge"><span className="live-badge-dot" />En direct</span>
+              {channel.category ? <span className="glass-badge !text-white/70">{channel.category}</span> : null}
+              {channel.country_code ? (
+                <span className="glass-badge"><CountryFlag code={channel.country_code} size="sm" />{channel.country_code}</span>
+              ) : null}
+            </div>
+
+            <h1 className="hero-title mt-3 animate-fade-in-up">{channel.name}</h1>
+
+            {now ? (
+              <>
+                <p className="mt-3 text-[var(--fs-body)] font-semibold text-white/90 animate-fade-in-up stagger-1" data-testid="live-detail-now-title">
+                  {now.title}
+                </p>
+                {now.desc ? (
+                  <p className="live-detail-synopsis mt-1.5 animate-fade-in-up stagger-1">{now.desc}</p>
+                ) : null}
+                <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[var(--fs-meta)] text-muted-foreground animate-fade-in-up stagger-1">
+                  <span className="inline-flex items-center gap-1.5">
+                    <CalendarClock className="h-3.5 w-3.5" strokeWidth={1.8} />
+                    {formatHours(now.start, now.stop)}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5" data-testid="live-detail-remaining">
+                    {remainingLabel(now, nowSec)}
+                  </span>
+                </div>
+                <div
+                  className="live-progress live-progress-detail mt-2.5 animate-fade-in-up stagger-2"
+                  role="progressbar"
+                  aria-valuenow={nowPct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
+                  <div className="live-progress-fill" style={{ width: `${nowPct}%` }} />
+                </div>
+              </>
+            ) : (
+              <p className="mt-3 text-[var(--fs-body)] text-muted-foreground animate-fade-in-up stagger-1">
+                Programme non renseigné pour le moment.
+              </p>
+            )}
+
+            <div className="mt-5 flex flex-wrap gap-2.5 animate-fade-in-up stagger-3">
+              <button
+                type="button"
+                onClick={startWatching}
+                className="glass-button-primary"
+                style={{ padding: '11px 24px' }}
+                data-testid="live-detail-watch"
+              >
+                <Play className="h-4 w-4 fill-current" /> Regarder
+              </button>
+              <button
+                type="button"
+                onClick={onToggleFav}
+                className={`glass-button ${fav ? 'glass-gold' : ''}`}
+                style={{ padding: '11px 20px' }}
+                aria-pressed={fav}
+                data-testid="live-detail-fav"
+              >
+                {fav ? <Check className="h-4 w-4" /> : <Plus className="h-4 w-4" strokeWidth={1.75} />}
+                {fav ? 'Dans mes favoris' : 'Ma liste'}
+              </button>
+              <button type="button" onClick={onShare} className="glass-button" style={{ padding: '11px 20px' }} data-testid="live-detail-share">
+                <Share2 className="h-4 w-4" strokeWidth={1.75} /> Partager
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ---------- Sections (parité fiche VOD) ---------- */}
+      <div className="relative z-10 pb-16 pt-6">
+        {now && (
+          <section className="section" data-testid="live-detail-now">
+            <div className="row-head"><h2 className="row-title">En ce moment</h2></div>
+            <div className="live-now-panel glass">
+              {now.icon && !kidsMode ? (
+                <img
+                  src={now.icon}
+                  alt=""
+                  className="live-now-art"
+                  loading="lazy"
+                  decoding="async"
+                  onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
+                />
+              ) : null}
+              <div className="live-now-body">
+                <span className="live-now-title">{now.title}</span>
+                {now.desc ? <span className="live-now-desc">{now.desc}</span> : null}
+                <span className="live-now-meta">
+                  {formatHours(now.start, now.stop)}{now.category ? ` · ${now.category}` : ''} · {remainingLabel(now, nowSec)}
+                </span>
+                <div className="live-progress mt-2">
+                  <div className="live-progress-fill" style={{ width: `${nowPct}%` }} />
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {upcoming.length > 0 && (
+          <section className="section" data-testid="live-detail-upcoming">
+            <div className="row-head">
+              <h2 className="row-title">À suivre</h2>
+              <span className="text-[var(--fs-meta)] text-muted-foreground">{upcoming.length} programme{upcoming.length > 1 ? 's' : ''}</span>
+            </div>
+            <div className="live-timeline glass">
+              {upcoming.map((p) => <div key={p.start}>{expandableDesc(p)}</div>)}
+            </div>
+          </section>
+        )}
+
+        {events.length > 0 && (
+          <section className="section" data-testid="live-detail-events">
+            <div className="row-head"><h2 className="row-title">Événements sur cette chaîne</h2></div>
+            <div className="live-timeline glass">
+              {events.map((p) => <div key={`ev-${p.start}`}>{expandableDesc(p)}</div>)}
+            </div>
+          </section>
+        )}
+
+        {/* Pas de section « Revoir » : aucun replay dans les sources actuelles —
+            on n'invente rien (consigne A.2). */}
+        {epg.next && !epg.next.title ? null : null}
+
+        {similar.length > 0 && (
+          <section className="section" data-testid="live-detail-similar">
+            <div className="row-head"><h2 className="row-title">Chaînes similaires</h2></div>
+            <div className="live-similar-grid">
+              {similar.map((c) => (
+                <LiveChannelCard
+                  key={c.slug || c.newsid || c.name}
+                  channel={c}
+                  epg={c.epg || null}
+                  onClick={(ch) => navigate(`/live/${encodeURIComponent(String(ch.slug || ch.newsid || ch.name))}`)}
+                />
+              ))}
+            </div>
+          </section>
+        )}
+
+        <p className="mt-6 text-center text-[12px] text-muted-foreground">
+          <Link to="/live" className="inline-flex items-center gap-1.5 transition-colors hover:text-[var(--gold-bright)]">
+            Toutes les chaînes <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+          </Link>
+        </p>
+      </div>
+
+      {showPlayer && channel && (
+        <LivePlayer
+          channel={channel}
+          epg={epg}
+          onClose={() => setShowPlayer(false)}
+        />
+      )}
+    </div>
+  );
+}
