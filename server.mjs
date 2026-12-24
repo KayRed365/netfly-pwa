@@ -2168,15 +2168,29 @@ function nlExtractVariants(html) {
 // segment via le sidecar ; la complétude est jugée sur content-length quand
 // l'amont le déclare, sinon sur une coupure SANS fin de flux. Le segment
 // validé est mis en cache — il servira au lecteur (démarrage instantané).
-async function nlValidateFirstSegment(playlistUrl, m3u8Text) {
+// Cas KALTURA (La3 réel) : la « playlist » du tv_proxy est un MASTER avec des
+// variants imbriqués (index-s32/s44/s33.m3u8) — on descend d'un niveau avant
+// de chercher un vrai segment média.
+async function nlValidateFirstSegment(playlistUrl, m3u8Text, depth = 0) {
   try {
     const base = new URL(playlistUrl);
-    const line = m3u8Text.split('\n').map((l) => l.trim())
-      .find((l) => l && !l.startsWith('#'));
-    if (!line) return { ok: false, reason: 'playlist sans segment' };
-    let segUrl;
-    try { segUrl = /^https?:\/\//i.test(line) ? line : new URL(line, base).toString(); }
-    catch { return { ok: false, reason: 'segment illisible' }; }
+    const lines = m3u8Text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+    if (!lines.length) return { ok: false, reason: 'playlist sans segment' };
+    const isMaster = /#EXT-X-STREAM-INF/i.test(m3u8Text) || /\.m3u8(\?|$)/i.test(lines[0]);
+    if (isMaster && depth < 2) {
+      // Master (ou variant imbriqué) : sonder la première playlist enfant.
+      let child;
+      try { child = /^https?:\/\//i.test(lines[0]) ? lines[0] : new URL(lines[0], base).toString(); }
+      catch { return { ok: false, reason: 'variant illisible' }; }
+      const r = await nlMediaFetch(child, { referer: 'northlive.lol', timeoutMs: 20_000, headers: { Accept: '*/*' } });
+      if (!r.ok) return { ok: false, reason: `variant HTTP ${r.status}` };
+      const childText = await r.text();
+      if (!/#EXTM3U/.test(childText)) return { ok: false, reason: 'variant non-m3u8' };
+      const sub = await nlValidateFirstSegment(child, childText, depth + 1);
+      // Le segment validé est déjà mis en cache par l'appel récursif.
+      return sub;
+    }
+    const segUrl = /^https?:\/\//i.test(lines[0]) ? lines[0] : new URL(lines[0], base).toString();
     const r = await nlMediaFetch(segUrl, { referer: 'northlive.lol', timeoutMs: 30_000, headers: { Accept: '*/*' } });
     if (!r.ok) return { ok: false, reason: `segment HTTP ${r.status}` };
     const clen = Number(r.headers.get('content-length') || 0);
