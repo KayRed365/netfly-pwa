@@ -2885,14 +2885,43 @@ async function fetchHotEvents() {
   // horaire avec l'EPG du diffuseur. Budget global borné (30 s) : au-delà,
   // les événements restants perdent leur CTA (fail-closed — jamais de
   // « Regarder la chaîne » vers une source morte).
+  // Phase 4 (Bloc 2) — le TRI passe AVANT les sondes : les mieux classés
+  // (vrais événements, live confirmé, avec chaînes et image) sont sondés EN
+  // PREMIER. Avant ce fix, le budget de 30 s partait sur les premiers
+  // programmes EPG venus et expirait avant les événements réellement affichés.
+  const hero = out.filter((ev) => ev.sport_status !== 'finished');
+  const statusRank = (s) => (s === 'live' ? 0 : s === 'unknown' ? 1 : s === 'upcoming' ? 2 : 3);
+  const eventy = (t) => (/\bvs\b|\bvs\.\b|\s\/\s|\bcontre\b|\brematch\b|\bjournée\s*\d|\bmatch\b|\bderby\b/i.test(String(t)) ? 0 : 1);
+  hero.sort((a, b) => {
+    const evA = eventy(a.title); const evB = eventy(b.title);
+    if (evA !== evB) return evA - evB;
+    const liveA = statusRank(a.sport_status); const liveB = statusRank(b.sport_status);
+    if (liveA !== liveB) return liveA - liveB;
+    const chA = a.channels.length > 0 ? 0 : 1;
+    const chB = b.channels.length > 0 ? 0 : 1;
+    if (chA !== chB) return chA - chB;
+    const imgA = a.image ? 0 : 1;
+    const imgB = b.image ? 0 : 1;
+    if (imgA !== imgB) return imgA - imgB;
+    return a.start - b.start;
+  });
+  // Sonde de jouabilité avant tout CTA + réconciliation horaire avec l'EPG du
+  // diffuseur. Budgets bornés : 30 s global ET 40 événements maximum — le
+  // hero n'affiche que ~16 éléments et la rangée une vingtaine : sonder des
+  // centaines de programmes EPG serait un gaspillage réseau (briefing 14).
+  // Au-delà des plafonds : diffusion « unverified » (fail-closed — jamais de
+  // « Regarder la chaîne » vers une source non vérifiée).
   const probeDeadline = Date.now() + 30_000;
-  for (const ev of out) {
+  const PROBE_MAX = 40;
+  let probedCount = 0;
+  for (const ev of hero) {
     if (!ev.channels.length) { ev.broadcast = 'unavailable'; continue; }
-    if (Date.now() > probeDeadline) {
-      // Budget dépassé : diffusion NON VÉRIFIÉE (on n'affirme ni l'un ni
+    if (probedCount >= PROBE_MAX || Date.now() > probeDeadline) {
+      // Plafond dépassé : diffusion NON VÉRIFIÉE (on n'affirme ni l'un ni
       // l'autre) — le CTA lecture reste retiré (fail-closed inchangé).
       ev.channels = []; ev.broadcasterUnavailable = true; ev.broadcast = 'unverified'; continue;
     }
+    probedCount += 1;
     const probes = await Promise.allSettled(ev.channels.map((ch) => liveChannelPlayProbe(ch)));
     const kept = ev.channels.filter((_, i) => probes[i].status === 'fulfilled' && probes[i].value === true);
     if (kept.length) {
@@ -2923,30 +2952,6 @@ async function fetchHotEvents() {
       console.log(`[live] événement « ${String(ev.title).slice(0, 60)} » : diffuseur non joignable → CTA lecture retiré (badge « Diffuseur non disponible »)`);
     }
   }
-  // Le hero présente les événements à venir / en cours / reportés — JAMAIS un
-  // événement terminé (les finis sont exposés par /api/v2/live/recaps, Bloc 7).
-  const hero = out.filter((ev) => ev.sport_status !== 'finished');
-  // Tri : vrais ÉVÉNEMENTS d'abord (vs / deux équipes / intitulé de renc-
-  // contre — pas « Le JT » ni une promo), puis en cours, puis diffusés chez
-  // nous, avec image, puis les plus proches.
-  const eventy = (t) => (/\bvs\b|\bvs\.\b|\s\/\s|\bcontre\b|\brematch\b|\bjournée\s*\d|\bmatch\b|\bderby\b/i.test(String(t)) ? 0 : 1);
-  // Phase 4 (Bloc 2) — le tri utilise le STATUT VÉRIFIÉ (plus jamais la
-  // fenêtre horaire brute) : live confirmé d'abord, inconnu ensuite (prudence),
-  // à venir, reporté.
-  const statusRank = (s) => (s === 'live' ? 0 : s === 'unknown' ? 1 : s === 'upcoming' ? 2 : 3);
-  hero.sort((a, b) => {
-    const evA = eventy(a.title); const evB = eventy(b.title);
-    if (evA !== evB) return evA - evB;
-    const liveA = statusRank(a.sport_status); const liveB = statusRank(b.sport_status);
-    if (liveA !== liveB) return liveA - liveB;
-    const chA = a.channels.length > 0 ? 0 : 1;
-    const chB = b.channels.length > 0 ? 0 : 1;
-    if (chA !== chB) return chA - chB;
-    const imgA = a.image ? 0 : 1;
-    const imgB = b.image ? 0 : 1;
-    if (imgA !== imgB) return imgA - imgB;
-    return a.start - b.start;
-  });
   const v = { total: hero.length, items: hero.slice(0, 16), server_now: nowSec };
   hotEventsCache.t = Date.now();
   hotEventsCache.v = v;
