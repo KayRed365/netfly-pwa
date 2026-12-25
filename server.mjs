@@ -3187,6 +3187,9 @@ async function fetchRecaps() {
       const hs = e.intHomeScore, as = e.intAwayScore;
       // Vidéo : SEULEMENT une URL réelle exposée par la source (jamais
       // construite, jamais devinée — sinon null et l'UI affiche l'état vide).
+      // Phase 5.1 (P1-1a) — l'embed YouTube est dérivé IMMÉDIATEMENT quand la
+      // source expose déjà strVideo (avant, seuls les highlights en
+      // bénéficiaient : 6/10 vidéos restaient sans embed en test réel).
       const video = /^https?:\/\/\S+$/.test(String(e.strVideo || '')) ? String(e.strVideo) : null;
       push({
         title,
@@ -3201,6 +3204,8 @@ async function fetchRecaps() {
         venue: String(e.strVenue || '') || null,
         image: e.strThumb || e.strPoster || e.strBanner || '',
         video,
+        embed_url: video ? youtubeEmbedOf(video) : null,
+        video_source: video ? 'thesportsdb' : null,
       });
     }
   }
@@ -3267,7 +3272,17 @@ async function fetchRecaps() {
       }
     }
   }
-  out.sort((a, b) => b.finished_at - a.finished_at);
+  // Phase 5.1 (P1-1) — les récaps AVEC vidéo réelle passent en tête (la
+  // récence reste le tri INSIDE chaque groupe) : l'onglet existe pour les
+  // résumés vidéo — sans ce boost, les ~150 événements EPG des 12 dernières
+  // heures (sans vidéo) éjectaient du slice de 40 tous les événements
+  // TheSportsDB d'hier, seuls à porter des résumés réels.
+  out.sort((a, b) => {
+    const av = a.embed_url ? 1 : 0;
+    const bv = b.embed_url ? 1 : 0;
+    if (av !== bv) return bv - av;
+    return b.finished_at - a.finished_at;
+  });
   const v = { total: out.length, items: out.slice(0, 40), server_now: nowSec };
   recapsCache.t = Date.now();
   recapsCache.v = v;
