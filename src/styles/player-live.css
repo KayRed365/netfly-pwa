@@ -9,35 +9,7 @@
   color: var(--gold-bright, #e8b64c);
   font-variant-numeric: tabular-nums;
 }
-/* Badge discret « Sources : N » pendant la lecture — preuve visible du
- * remplissage progressif du menu (append-only, iframe jamais rechargée). */
-.pb-live-badge {
-  position: absolute;
-  top: 14px;
-  right: 56px;
-  z-index: 30;
-  padding: 4px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: rgba(255, 255, 255, .92);
-  background: rgba(10, 10, 14, .55);
-  border: 1px solid rgba(255, 255, 255, .14);
-  backdrop-filter: blur(6px);
-  pointer-events: none;
-}
-/* 0.3 (mission Phase 2) : en mode cinéma et en PiP drag, la winbar est
- * INCROYÉE dans la scène (top 8-12 px) — le badge se plaçait SOUS les
- * boutons et les recouvrait. Il descend sous la rangée (64 px) et son
- * z-index passe sous celui de la winbar (8) : jamais de chevauchement. */
-.pb-cinema .pb-live-badge {
-  top: 64px;
-  right: 12px;
-  z-index: 5;
-}
-.pb-window.pb-pip.pb-pip-drag .pb-live-badge {
-  top: 52px;
-  right: 8px;
-  z-index: 5;
-}
+/* Phase 4 (Bloc 4, 9.1) — le badge permanent « Sources : N » (.pb-live-badge,
+ * ses variantes cinéma/PiP) est supprimé : surimpression intrusive pendant
+ * toute la lecture. Le compteur de recherche (.pb-live-counter ci-dessus) et
+ * le compteur du menu Sources restent, eux, inchangés. */

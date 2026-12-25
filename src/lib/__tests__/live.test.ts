@@ -23,18 +23,24 @@ const ch = (slug: string, category_id?: string, name = 'TF1') => ({
   slug, category_id, country_code: 'FR', live: true, source: 'paratv' as const, epgId: `${slug}.fr`,
 });
 
-describe('formatHours', () => {
-  it('formate « 20:55 → 22:30 » en heure locale', () => {
-    // Date construite en heure LOCALE (formatHours affiche l'heure locale) :
-    // indépendant du fuseau du conteneur/CI.
-    const start = Math.floor(new Date(2026, 11, 23, 20, 55, 0).getTime() / 1000);
+describe('formatHours (Phase 4 : Africa/Abidjan = UTC+0, l\u2019affichage ne dépend plus de l\u2019appareil)', () => {
+  it('formate « 20:55 → 22:30 » en Africa/Abidjan', () => {
+    // Epoch construit depuis UTC : Abidjan est UTC+0 toute l'année → l'heure
+    // affichée est EXACTEMENT l'heure UTC, quel que soit le fuseau du
+    // conteneur/CI (l'ancienne version affichait l'heure de l'appareil).
+    const start = Math.floor(Date.UTC(2026, 11, 23, 20, 55, 0) / 1000);
     const stop = start + 95 * 60;
     const s = formatHours(start, stop);
     expect(s).toMatch(/^\d{2}:\d{2} → \d{2}:\d{2}$/);
     expect(s.startsWith('20:55')).toBe(true);
+    expect(s.endsWith('22:30')).toBe(true);
   });
   it('renvoie vide sans programme', () => {
     expect(formatHours(undefined, undefined)).toBe('');
+  });
+  it('le fuseau d\u2019affichage est Africa/Abidjan (Phase 4)', async () => {
+    const { DISPLAY_TZ } = await import('../api-live');
+    expect(DISPLAY_TZ).toBe('Africa/Abidjan');
   });
 });
 

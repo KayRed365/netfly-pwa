@@ -159,11 +159,60 @@ export interface HotEvent {
   fighters: string[];
   /** Chaînes de notre base qui diffusent (vide = à venir sans CTA lecture). */
   channels: HotEventChannel[];
+  /**
+   * Phase 4 (Bloc 2, 7.1) — DEUX dimensions indépendantes, jamais fusionnées :
+   * sport_status = état sportif DÉCLARÉ par la source ou la grille EPG
+   * (jamais déduit du seul horaire théorique) ; broadcast = disponibilité de
+   * la diffusion après sonde serveur. Payloads Phase ≤ 3.5 n'ont pas ces
+   * champs → l'affichage retombe sur la fenêtre horaire (dégradé, pas cassé).
+   */
+  sport_status?: 'upcoming' | 'live' | 'finished' | 'postponed' | 'unknown';
+  status_source?: 'source' | 'epg' | 'clock' | 'clock-provisional' | 'contradiction';
+  broadcast?: 'confirmed' | 'potential' | 'unavailable' | 'unverified';
+  match_kind?: 'epg' | 'broadcaster' | 'keyword';
+  match_score?: number;
+}
+
+/** Statut sportif effectif : champ serveur d'abord, repli fenêtre horaire. */
+export function hotEventStatus(ev: Pick<HotEvent, 'sport_status' | 'start' | 'stop'>, nowSec: number): HotEvent['sport_status'] {
+  if (ev.sport_status) return ev.sport_status;
+  if (nowSec >= ev.start && nowSec < ev.stop) return 'unknown';
+  if (nowSec < ev.start) return 'upcoming';
+  return 'finished';
 }
 
 /** Événements chauds (hero + rangée) : images réelles, heure, chaîne diffusante. */
 export async function fetchLiveHotEvents(timeoutMs = 20_000): Promise<HotEvent[]> {
   const d = await jsonFetch<{ total: number; items: HotEvent[] }>(`${API_BASE_URL}/v2/live/hot-events`, timeoutMs, { total: 0, items: [] });
+  return d.items || [];
+}
+
+/* ---------- Phase 4 (Bloc 7) — récapitulatifs sportifs (terminés) ---------- */
+
+/** Événement TERMINÉ : score UNIQUEMENT si la source le fournit (jamais
+ *  fabriqué) ; video UNIQUEMENT si la source expose une URL réelle — sinon
+ *  null et l'UI affiche l'état vide honnête (les vidéos restent sur leurs
+ *  plateformes d'origine, Netfly ne stocke rien). */
+export interface LiveRecap {
+  title: string;
+  sport: string;
+  league: string;
+  start: number;
+  finished_at: number;
+  teams: string[];
+  score: { home: number; away: number } | null;
+  status_declared: string | null;
+  venue: string | null;
+  image: string;
+  video: string | null;
+  /** Retransmission terminée de notre catalogue (rediffusion possible). */
+  channel?: LiveChannel;
+}
+
+/** Récapitulatifs (hier + aujourd'hui) — chargé DIFFÉRÉMENT (à l'ouverture de
+ *  l'onglet uniquement, cache serveur 30 min) : jamais au boot de la page. */
+export async function fetchLiveRecaps(timeoutMs = 15_000): Promise<LiveRecap[]> {
+  const d = await jsonFetch<{ total: number; items: LiveRecap[] }>(`${API_BASE_URL}/v2/live/recaps`, timeoutMs, { total: 0, items: [] });
   return d.items || [];
 }
 
@@ -226,8 +275,7 @@ export function liveProgRemainingMin(prog: { start: number; stop: number }, nowS
  */
 export function remainingLabel(prog: { start: number; stop: number }, nowSec: number): string {
   if (prog.start > nowSec) {
-    const d = new Date(prog.start * 1000);
-    return `À venir à ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    return `À venir à ${fmtAbidjanHM(prog.start)}`;
   }
   const min = liveProgRemainingMin(prog, nowSec);
   if (min <= 0) return 'Terminé';
@@ -278,15 +326,17 @@ export function liveNowNextAt(epg: LiveNowNext | null | undefined, nowSec: numbe
   return { now, next, phase };
 }
 
-/** « Aujourd'hui 20:55 » / « Demain 08:00 » / « jeu. 26 12:30 » — pur, testé. */
+/** « Aujourd'hui 20:55 » / « Demain 08:00 » / « Hier 23:30 » / « jeu. 26 12:30 »
+ *  — fuseau d'affichage Africa/Abidjan (UTC+0 : frontières de jour = jours UTC,
+ *  calcul d'écart de jours exact sans dépendre de l'horloge de l'appareil). */
 export function formatDayHour(start: number, nowSec: number): string {
-  const d = new Date(start * 1000);
-  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  const dayStart = (t: number) => { const x = new Date(t * 1000); x.setHours(0, 0, 0, 0); return Math.floor(x.getTime() / 1000); };
-  const diffDays = Math.round((dayStart(start) - dayStart(nowSec)) / 86400);
+  const hm = fmtAbidjanHM(start);
+  const dayIdx = (t: number) => Math.floor(t / 86400);
+  const diffDays = dayIdx(start) - dayIdx(nowSec);
   if (diffDays === 0) return `Aujourd'hui ${hm}`;
   if (diffDays === 1) return `Demain ${hm}`;
-  return `${d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' })} ${hm}`;
+  if (diffDays === -1) return `Hier ${hm}`;
+  return `${fmtAbidjanDay(start)} ${hm}`;
 }
 
 /**
@@ -294,32 +344,55 @@ export function formatDayHour(start: number, nowSec: number): string {
  * sources de la chaîne logique dans l'ordre et renvoie la PREMIÈRE SAINEMENT
  * vérifiée (placeholders [OFFLINE] ParaTV écartés, variantes Northlive essayées
  * avec empreinte navigateur). `src` : source précise demandée (sélecteur).
+ * Phase 4 (Bloc 3, 8.3) — `signal` : annulation d'une résolution devenue
+ * inutile (l'utilisateur a changé de source / fermé le lecteur pendant que la
+ * précédente tournait) : plus de fetch fantôme ni de réponse appliquée en retard.
  */
-export async function resolveLiveStream(slug: string, opts?: { src?: string; timeoutMs?: number }): Promise<LiveStreamResolve> {
+export async function resolveLiveStream(slug: string, opts?: { src?: string; timeoutMs?: number; signal?: AbortSignal }): Promise<LiveStreamResolve> {
   const qs = opts?.src ? `?src=${encodeURIComponent(opts.src)}` : '';
+  const c = new AbortController();
+  const onOuterAbort = () => c.abort(new Error('superseded'));
+  if (opts?.signal) {
+    if (opts.signal.aborted) return { ok: false, url: '', error: 'annule', reason: 'résolution remplacée' };
+    opts.signal.addEventListener('abort', onOuterAbort, { once: true });
+  }
+  const timer = window.setTimeout(() => c.abort(), opts?.timeoutMs ?? 25_000);
   try {
-    const c = new AbortController();
-    const timer = window.setTimeout(() => c.abort(), opts?.timeoutMs ?? 25_000);
     const r = await fetch(`${API_BASE_URL}/v2/live/stream/${encodeURIComponent(slug)}${qs}`, { signal: c.signal });
     window.clearTimeout(timer);
     const j = (await r.json()) as LiveStreamResolve;
     return j;
   } catch (e) {
+    if (opts?.signal?.aborted) return { ok: false, url: '', error: 'annule', reason: 'résolution remplacée' };
     return { ok: false, url: '', error: 'stream_indisponible', reason: String(e instanceof Error ? e.message : e).slice(0, 120) };
+  } finally {
+    window.clearTimeout(timer);
+    opts?.signal?.removeEventListener('abort', onOuterAbort);
   }
+}
+
+/* ---------- Phase 4 (Bloc 2, exigence 7.3) — affichage horaire UTC+0 -------- */
+/** Fuseau d'affichage UNIQUE des événements/EPG : Africa/Abidjan (UTC+0 fixe,
+ *  sans changement d'heure — abidjannais = UTC pur, aucune ambiguïté DST). */
+export const DISPLAY_TZ = 'Africa/Abidjan';
+const TZ_HM = new Intl.DateTimeFormat('fr-FR', { timeZone: DISPLAY_TZ, hour: '2-digit', minute: '2-digit', hour12: false });
+const TZ_DAY = new Intl.DateTimeFormat('fr-FR', { timeZone: DISPLAY_TZ, weekday: 'short', day: 'numeric', month: 'short' });
+/** « HH:MM » en Africa/Abidjan depuis un epoch secondes (pur, testé). */
+export function fmtAbidjanHM(start?: number): string {
+  if (!start) return '';
+  return TZ_HM.format(new Date(start * 1000));
+}
+/** « jeu. 26 déc. » en Africa/Abidjan (pur, testé). */
+export function fmtAbidjanDay(start: number): string {
+  return TZ_DAY.format(new Date(start * 1000));
 }
 
 /* ---------- Helpers purs (testés par vitest) ---------- */
 
-/** « 20:55 → 22:30 » à partir d'epochs (format HH:MM, heure locale). */
+/** « 20:55 → 22:30 » à partir d'epochs (fuseau d'affichage Africa/Abidjan). */
 export function formatHours(start?: number, stop?: number): string {
-  const hm = (s?: number) => {
-    if (!s) return '';
-    const d = new Date(s * 1000);
-    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  };
-  const a = hm(start);
-  const b = hm(stop);
+  const a = fmtAbidjanHM(start);
+  const b = fmtAbidjanHM(stop);
   if (!a) return '';
   return b ? `${a} → ${b}` : a;
 }

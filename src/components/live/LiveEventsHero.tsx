@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Flame, Play } from 'lucide-react';
 import type { HotEvent } from '@/lib/api-live';
-import { formatHours } from '@/lib/api-live';
+import { formatHours, hotEventStatus } from '@/lib/api-live';
 
 /**
  * Bloc 6 (mission 24/12) — HERO basé sur les ÉVÉNEMENTS les plus chauds :
@@ -64,7 +64,13 @@ export default function LiveEventsHero({ events, onWatch }: Props) {
   // donnée externe (TheSportsDB) → optional chaining, jamais de TypeError.
   const chan = ev.channels?.[0] || null;
   const img = ev.image || ev.fighters?.[0] || '';
-  const isLive = ev.start <= Date.now() / 1000 && ev.stop > Date.now() / 1000;
+  // Phase 4 (Bloc 2) — le badge « En direct » n'est JAMAIS déduit du seul
+  // horaire théorique : sport_status est calculé côté serveur depuis le
+  // statut DÉCLARÉ (TheSportsDB/ESPN) ou la grille EPG du diffuseur. Repli :
+  // fenêtre → unknown (prudent, jamais un faux direct) pour les payloads
+  // Phase ≤ 3.5 encore en cache.
+  const status = hotEventStatus(ev, Date.now() / 1000);
+  const isLive = status === 'live';
 
   return (
     <section
@@ -94,10 +100,14 @@ export default function LiveEventsHero({ events, onWatch }: Props) {
         <div className="live-hero-top">
           <span className="live-hot-badge" data-testid="live-hot-badge"><Flame className="h-3.5 w-3.5" strokeWidth={1.9} />Événement chaud</span>
           {isLive ? <span className="live-badge"><span className="live-badge-dot" />En direct</span> : null}
+          {!isLive && status === 'postponed' ? <span className="live-badge live-badge-muted">Reporté</span> : null}
+          {!isLive && status === 'unknown' ? <span className="live-badge live-badge-muted">Statut inconnu</span> : null}
           {chan ? (
             <span className="live-hero-channel" data-testid="live-hot-channel">{chan.name}</span>
           ) : (
-            <span className="live-hero-channel live-hero-channel-muted">Chaîne non diffusée sur Netfly</span>
+            <span className="live-hero-channel live-hero-channel-muted">
+              {ev.broadcast === 'unverified' ? 'Diffusion non vérifiée' : 'Chaîne non diffusée sur Netfly'}
+            </span>
           )}
         </div>
 

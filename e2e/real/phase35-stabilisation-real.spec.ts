@@ -38,7 +38,7 @@ async function api<T>(path: string): Promise<T> {
   return (await r.json()) as T;
 }
 
-/** HH:MM rendu par formatHours() (device tz) pour un epoch s. */
+/** HH:MM rendu par formatHours() (Africa/Abidjan, Phase 4) pour un epoch s. */
 function hhmm(epochSec: number, tz: string): string {
   return new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: tz })
     .format(new Date(epochSec * 1000));
@@ -107,11 +107,13 @@ test.describe('Phase 3.5 — stabilisation Live TV (prod réelle)', () => {
   });
 
   // ------------------------------------------------------------------
-  // BLOC 1/4 — fuseau horaire de l'appareil sur le hero
+  // BLOC 1/4 — fuseau d'affichage Africa/Abidjan sur le hero
+  // (Phase 4 : l'affichage ne dépend PLUS de l'appareil — device tz Lagos
+  // (UTC+1) ≠ Abidjan (UTC+0) prouve l'indépendance)
   // ------------------------------------------------------------------
-  test.use({ timezoneId: 'Africa/Lagos' }); // UTC+1 ≠ Paris ≠ ET : le test prouve le device tz
+  test.use({ timezoneId: 'Africa/Lagos' }); // UTC+1 : ≠ Abidjan (UTC+0) — le test prouve l'indépendance
 
-  test('p35-c · hero événement : heure affichée = fuseau de l’appareil', async ({ page }) => {
+  test('p35-c · hero événement : heure affichée = Africa/Abidjan', async ({ page }) => {
     test.skip(true, 'compte réel requis — exécuté dans le test UI ci-dessous');
   });
 
@@ -138,7 +140,7 @@ test.describe('Phase 3.5 — stabilisation Live TV (prod réelle)', () => {
       expect(rowCards, '« À la une » affiche au moins une carte (jamais une page vide)').toBeGreaterThan(0);
       await page.screenshot({ path: `${ART}/p35-ala-une.png`, fullPage: false });
 
-      // ---------- BLOC 1/4 : fuseau device sur le hero événement ----------
+      // ---------- BLOC 1/4 : fuseau d'affichage Abidjan sur le hero ----------
       const heroWhen = page.locator('[data-testid="live-events-hero"] [data-testid="live-hot-when"]').first();
       if (await heroWhen.count()) {
         const shown = (await heroWhen.innerText()).trim().split(/\s/)[0];
@@ -149,8 +151,11 @@ test.describe('Phase 3.5 — stabilisation Live TV (prod réelle)', () => {
         // Le hero n'affiche que les événements avec image/fighters (usable).
         const usable = apiEvents.filter((e) => e.image || (e.fighters || []).length);
         if (usable.length && shown) {
-          const expected = hhmm(usable[0].start, 'Africa/Lagos');
-          expect(shown, `heure hero affichée ${shown} = heure device ${expected} (epoch ${usable[0].start})`).toBe(expected);
+          // Phase 4 : l'affichage est Africa/Abidjan (UTC+0) — DIFFÉRENT du
+          // fuseau device Africa/Lagos (UTC+1) : si le code retombait sur le
+          // device tz, ce test échouerait (décalage +1 h).
+          const expected = hhmm(usable[0].start, 'Africa/Abidjan');
+          expect(shown, `heure hero affichée ${shown} = Africa/Abidjan ${expected} (epoch ${usable[0].start}) — jamais le device tz Africa/Lagos`).toBe(expected);
           const zoneLeak = /ET\b|heure de Paris|UTC\+|UTC-/.test(await heroWhen.innerText());
           expect(zoneLeak, 'aucune mention de fuseau source (ET/Paris) à l’écran').toBeFalsy();
         }

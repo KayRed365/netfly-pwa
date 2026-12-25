@@ -89,6 +89,14 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
   // (requestedRef est remis à zéro, l'ancienne erreur est effacée).
   const [retryTick, setRetryTick] = useState(0);
   const wakeRef = useRef(0);
+  // Phase 4 (Bloc 3, 8.3) — ANNULATION : la résolution d'une source remplacée
+  // (autre source cliquée, chaîne changée, fermeture) est abortée — plus de
+  // fetch fantôme ni de réponse appliquée en retard sur un autre flux.
+  const resolveAbortRef = useRef<AbortController | null>(null);
+  // Phase 4 (Bloc 3, 8.3) — ÉTAT INTERMÉDIAIRE : entre le voile initial et la
+  // carte d'échec, une résolution > 4 s affiche un état explicite (« le serveur
+  // teste les sources ») — plus de chargeur muet de 25 s.
+  const [slow, setSlow] = useState(false);
 
   const slug = String(channel.slug || channel.newsid || '').trim();
 
@@ -98,13 +106,19 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
     const key = `${slug}::${initialSrc || ''}::${retryTick}`;
     if (!slug || requestedRef.current === key) return;
     requestedRef.current = key;
+    resolveAbortRef.current?.abort();
+    const ac = new AbortController();
+    resolveAbortRef.current = ac;
+    const slowTimer = window.setTimeout(() => { if (!ac.signal.aborted) setSlow(true); }, 4000);
     setSources(null);
     setResolveError(null);
     setResolveInfo(null);
     setActiveSrc(initialSrc || '');
     let alive = true;
-    resolveLiveStream(slug, { src: initialSrc }).then((v) => {
-      if (!alive) return;
+    resolveLiveStream(slug, { src: initialSrc, signal: ac.signal }).then((v) => {
+      window.clearTimeout(slowTimer);
+      if (!alive || ac.signal.aborted) { setSlow(false); return; }
+      setSlow(false);
       setResolveInfo(v);
       if (v.ok && v.url) {
         const label = (initialSrc ? channel.sources?.find((s) => s.slug === initialSrc)?.label : undefined)
@@ -133,7 +147,7 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
         }
       }
     });
-    return () => { alive = false; };
+    return () => { alive = false; window.clearTimeout(slowTimer); ac.abort(); setSlow(false); };
   }, [slug, initialSrc, channel.name, channel.sources, retryTick]);
 
   // Bloc E — bouton « Réessayer » : nouvelle résolution propre.
@@ -144,11 +158,21 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
   }, []);
 
   // Changement de source (sélecteur) : re-résolution ciblée ?src=<slug>.
+  // Phase 4 (Bloc 3, 8.3) — la résolution précédente encore en vol est ABORTÉE
+  // (clics rapides sur plusieurs sources : seule la dernière compte).
   const pickSource = (s: LiveChannelSource) => {
     setMenuOpen(false);
     if (s.slug === activeSrc) return;
+    resolveAbortRef.current?.abort();
+    const ac = new AbortController();
+    resolveAbortRef.current = ac;
+    const slowTimer = window.setTimeout(() => { if (!ac.signal.aborted) setSlow(true); }, 4000);
     setSwitching(true);
-    resolveLiveStream(slug, { src: s.slug }).then((v) => {
+    setResolveError(null);
+    resolveLiveStream(slug, { src: s.slug, signal: ac.signal }).then((v) => {
+      window.clearTimeout(slowTimer);
+      setSlow(false);
+      if (ac.signal.aborted) return;
       setSwitching(false);
       if (v.ok && v.url) {
         setActiveSrc(s.slug);
@@ -233,6 +257,12 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
         <div className="live-player-error" role="status" data-testid="live-popup-waking">
           <p>Réveil du service en cours…</p>
           <p className="live-player-error-reason">Un serveur Netfly démarre après une pause — nouvelle tentative automatique dans quelques secondes.</p>
+        </div>
+      )}
+      {slow && !resolveError && !waking && (
+        <div className="live-player-error" role="status" data-testid="live-popup-slow">
+          <p>Le serveur teste les sources de la chaîne…</p>
+          <p className="live-player-error-reason">Les sources mortes sont écartées automatiquement — cela peut prendre quelques secondes de plus.</p>
         </div>
       )}
       <button

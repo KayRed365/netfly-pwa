@@ -36,11 +36,29 @@ if (!API_UPSTREAM || !API_KEY) {
 const PFP_UPSTREAM = (process.env.PFP_BASE || 'https://pub-3ba022b187ce417b91ce25d44f6798fd.r2.dev').replace(/\/+$/, '');
 const PFP_PATH_RE = /^\/(?:catalog\.json|icons\/[0-9a-fA-F][0-9a-fA-F-]{7,71}\.(?:png|webp|jpg|jpeg))$/;
 
+// Phase 4 (Bloc 1) — fetch amont BORNÉ : l'abort ne porte que sur l'ENTÊTE de
+// réponse (time-to-first-byte). Deux leçons du projet combinées :
+//  - la panne /health du 24/12 (2 h 20 d'indisponibilité) venait d'un fetch
+//    amont resté pendante SANS signal — classe de bug éliminée ici pour les
+//    deux proxies (/api, /pfp) ;
+//  - AbortSignal.timeout() GLOBAL aurait tué aussi le CORPS (leçon Bloc F
+//    Phase 3.4 : un gros JSON/VTT lent était avorté en pleine lecture).
+// Après réception des entêtes le corps coule librement, borné par les
+// timeouts socket d'undici (300 s) et par la déconnexion du client.
+function fetchUpstreamBounded(url, init = {}, ttfbMs = 20_000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('ttfb_timeout')), ttfbMs);
+  const promise = fetch(url, { ...init, signal: controller.signal })
+    .finally(() => clearTimeout(timer));
+  return { promise, controller };
+}
+
 async function proxyPfp(res, subPath) {
   const cors = { 'Access-Control-Allow-Origin': '*' };
   if (!PFP_PATH_RE.test(subPath)) return send(res, 404, 'Not found', { 'Content-Type': 'text/plain', ...cors });
   try {
-    const upstream = await fetch(PFP_UPSTREAM + subPath, { redirect: 'follow' });
+    const { promise } = fetchUpstreamBounded(PFP_UPSTREAM + subPath, { redirect: 'follow' }, 15_000);
+    const upstream = await promise;
     if (!upstream.ok || !upstream.body) {
       return send(res, upstream.status === 404 ? 404 : 502, 'pfp upstream ' + upstream.status, { 'Content-Type': 'text/plain', ...cors });
     }
@@ -124,7 +142,9 @@ async function proxyApi(req, res, originalUrl) {
   const target = API_UPSTREAM + upstreamPath + qs;
 
   try {
-    const upstream = await fetch(target, {
+    // Phase 4 (Bloc 1) — entête amont plafonnée à 25 s (TTFB) : jamais de
+    // requête cliente pendante indéfiniment sur un amont endormi/bloqué.
+    const { promise: upstreamP, controller } = fetchUpstreamBounded(target, {
       method: req.method,
       headers: {
         ...(API_KEY ? { 'X-API-Key': API_KEY } : {}),
@@ -133,7 +153,11 @@ async function proxyApi(req, res, originalUrl) {
         'Accept-Language': req.headers['accept-language'] || 'fr',
       },
       redirect: 'follow',
-    });
+    }, 25_000);
+    // Le client parti en cours de stream libère immédiatement le fetch amont
+    // (plus de sockets amont accumulées derrière un utilisateur pressé).
+    res.on('close', () => { if (!res.writableEnded) controller.abort(new Error('client_gone')); });
+    const upstream = await upstreamP;
     const outHeaders = {
       ...SECURITY_HEADERS,
       'Cache-Control': upstream.headers.get('cache-control') || 'no-store',
@@ -1682,6 +1706,11 @@ const NL_SIDECAR_PORT = Number(process.env.NL_SIDECAR_PORT || 9467);
 const NL_SIDECAR_URL = `http://127.0.0.1:${NL_SIDECAR_PORT}`;
 let nlSidecarUp = false;
 let nlSidecarError = '';
+// Phase 4 (Bloc 1) — compteur de relances (backoff) : avant ce fix, un crash
+// du sidecar (OOM, curl_cffi killé, update python) dégradait le média
+// Northlive en silence jusqu'au REBOOT complet du conteneur.
+let nlSidecarRespawns = 0;
+let nlSidecarRespawnTimer = null;
 function nlSpawnSidecar() {
   // Candidats : venv déterministe du build (nixpacks), python3, python.
   // La réussite est marquée par l'événement 'spawn' de Node (l'appel spawn()
@@ -1709,9 +1738,21 @@ function nlSpawnSidecar() {
       });
       child.on('spawn', () => {
         nlSidecarError = '';
+        nlSidecarRespawns = 0; // spawn réussi → le backoff repart de zéro
         console.log(`[live] sidecar Northlive lancé (${candidates[i]}, port ${NL_SIDECAR_PORT})`);
       });
-      child.on('exit', (c) => { nlSidecarUp = false; if (c && c !== 0) nlSidecarError = `sidecar quitté (code ${c}) — curl_cffi absent ?`; });
+      child.on('exit', (c) => {
+        nlSidecarUp = false;
+        if (c && c !== 0) nlSidecarError = `sidecar quitté (code ${c}) — curl_cffi absent ?`;
+        // Phase 4 (Bloc 1) — RESPAWN avec backoff 10 s → plafonné 5 min. Le
+        // health-check 30 s existant ne fait que OBSERVER ; lui seul ne
+        // relançait jamais le process.
+        nlSidecarRespawns += 1;
+        const delay = Math.min(10_000 * nlSidecarRespawns, 300_000);
+        console.warn(`[live] sidecar quitté (code ${c}) — relance dans ${Math.round(delay / 1000)} s (tentative ${nlSidecarRespawns})`);
+        if (nlSidecarRespawnTimer) clearTimeout(nlSidecarRespawnTimer);
+        nlSidecarRespawnTimer = setTimeout(() => { try { nlSpawnSidecar(); } catch (e) { console.warn(`[live] sidecar relance échouée : ${String(e && e.message).slice(0, 90)}`); } }, delay);
+      });
     } catch (e) {
       nlSidecarError = `${candidates[i]} : ${String(e && e.message).slice(0, 90)}`;
       tryNext(i + 1);
@@ -2604,6 +2645,55 @@ async function liveChannelPlayProbe(chan) {
   liveChanProbeCache.set(slug, { t: Date.now(), ok });
   return ok;
 }
+// Phase 4 (Bloc 2, exigences 7.1/7.2) — STATUT SPORTIF × DISPONIBILITÉ DE
+// DIFFUSION : deux dimensions INDÉPENDANTES, jamais fusionnées.
+//  · sport_status ∈ upcoming|live|finished|postponed|unknown. Le direct n'est
+//    JAMAIS déduit du seul horaire théorique : priorité au statut DÉCLARÉ par
+//    la source (TheSportsDB strStatus/strPostponed — codes réels vérifiés le
+//    25/12 : « NS », « 1H/2H/HT », « FT » ; ESPN status.type.state), puis à la
+//    grille EPG du diffuseur (programme de diffusion réel), et EN DERNIER
+//    recours à l'horloge — qui ne produit alors jamais un « live » invérifiable
+//    (unknown plutôt qu'un faux direct). Un événement fini ne peut JAMAIS
+//    redevenir live : les statuts source finis sont verrouillés.
+//  · broadcast ∈ confirmed|potential|unavailable|unverified — fixé par la sonde
+//    de jouabilité (phase 3.5) et la nature du matching (cf. infra).
+const SDB_LIVE_CODES = new Set(['1H', '2H', 'HT', 'ET', 'BT', 'P', 'LIVE', 'IN PLAY', '1ST', '2ND', 'Q1', 'Q2', 'Q3', 'Q4']);
+const SDB_DONE_CODES = new Set(['FT', 'AET', 'PEN', 'PT', 'MATCH FINISHED', 'FINISHED', 'AFTER ET', 'AFTER PENS', 'FINAL']);
+function sportStatusOf({ declared, postponed, start, stop, nowSec, epgWindow }) {
+  const d = String(declared || '').trim();
+  if (d && SDB_DONE_CODES.has(d.toUpperCase())) return { status: 'finished', source: 'source' };
+  if (postponed || /postpon|cancel|suspend|abandon/i.test(d)) return { status: 'postponed', source: 'source' };
+  if (d && SDB_LIVE_CODES.has(d.toUpperCase())) return { status: 'live', source: 'source' };
+  if (d && /^(NS|NOT STARTED|SCHEDULED|PRE)$/i.test(d)) {
+    // La source déclare « pas commencé » : si l'horloge contredit (fenêtre
+    // engagée), données contradictoires → unknown (jamais un faux direct).
+    if (nowSec >= start && nowSec < stop) return { status: 'unknown', source: 'contradiction' };
+    if (nowSec < start) return { status: 'upcoming', source: 'source' };
+    return { status: 'finished', source: 'clock' };
+  }
+  // Sans statut déclarable : la grille EPG du diffuseur est elle-même une
+  // source (programme de diffusion réel, bornée stop>start) ; l'horloge seule
+  // ne dit JAMAIS « live ».
+  if (epgWindow && epgWindow.stop > epgWindow.start) {
+    if (nowSec < epgWindow.start) return { status: 'upcoming', source: 'epg' };
+    if (nowSec >= epgWindow.stop) return { status: 'finished', source: 'epg' };
+    return { status: 'live', source: 'epg' };
+  }
+  if (nowSec < start) return { status: 'upcoming', source: 'clock' };
+  if (nowSec >= stop) return { status: 'finished', source: 'clock' };
+  return { status: 'unknown', source: 'clock-provisional' };
+}
+// Score de confiance du matching événement→chaîne (7.5) : 1.0 = l'événement
+// NAÎT de notre EPG (la chaîne est certaine) ; 0.8 = diffuseur DÉCLARÉ par la
+// source et matché par nom canonisé ; sinon les tokens du titre partagés avec
+// l'EPG (0.1-0.7) — jamais présenté comme une certitude côté client.
+function matchScoreOf(kind, hits, toks) {
+  if (kind === 'epg') return 1;
+  if (kind === 'broadcaster') return 0.8;
+  const denom = Math.max(toks.length, 1);
+  return Math.min(0.1 + 0.6 * (hits / denom), 0.7);
+}
+
 async function fetchHotEvents() {
   if (hotEventsCache.v && Date.now() - hotEventsCache.t < 10 * 60_000) return hotEventsCache.v;
   const nowSec = Math.floor(Date.now() / 1000);
@@ -2678,6 +2768,10 @@ async function fetchHotEvents() {
         // Phase 3.5 (Bloc 1.2) — diffuseur déclaré par la source (rarement
         // renseigné sur v1, mais PRIMÉ quand il l'est).
         station: [e.strTVStation, e.strChannel].filter(Boolean).map((s) => String(s).trim()).filter(Boolean).join(' / '),
+        // Phase 4 (Bloc 2) — statut DÉCLARÉ par la source (verrouillé : un
+        // « FT » ne redeviendra jamais live, quelle que soit la fenêtre).
+        declared: String(e.strStatus || '').trim(),
+        postponed: String(e.strPostponed || '').trim().toLowerCase() === 'yes',
       });
     }
   }
@@ -2692,11 +2786,25 @@ async function fetchHotEvents() {
     const competitors = (comp0.competitors || []).map((c) => c?.athlete?.headshot?.href).filter(Boolean);
     // Phase 3.5 (Bloc 1.2) — diffuseur ESPN (broadcasts[].names).
     const station = ((comp0.broadcasts || []).flatMap((b) => b?.names || []).join(' ') || '').trim();
+    // Phase 4 (Bloc 2) — statut DÉCLARÉ ESPN : state ∈ pre|in|post (+ cas
+    // reporté/delay/suspendu/cancel via la description). « post » = fini,
+    // verrouillé ; « in » = live vérifié par la source.
+    const st0 = e.status?.type || {};
+    const espnDeclared = st0.state === 'in' ? 'LIVE' : st0.state === 'post' ? 'FT' : st0.state === 'pre' ? 'NS' : String(st0.state || '').toUpperCase();
+    const espnPostponed = /postpon|delay|suspend|cancel/i.test(String(st0.description || st0.detail || ''));
     const existing = evs.find((x) => mark(x.title, x.start) === k);
-    if (existing) { existing.fighters = competitors; if (station && !existing.station) existing.station = station; continue; }
+    if (existing) {
+      existing.fighters = competitors; if (station && !existing.station) existing.station = station;
+      // ESPN est authoritative pour l'UFC : son statut prime sur le code
+      // TheSportsDB (sauf fini verrouillé).
+      if ((espnDeclared === 'LIVE' || espnDeclared === 'FT') && !SDB_DONE_CODES.has(String(existing.declared || '').toUpperCase())) {
+        existing.declared = espnDeclared; existing.postponed = espnPostponed || existing.postponed;
+      }
+      continue;
+    }
     if (ts < nowSec - 3 * 3600) continue;
     seen.add(k);
-    evs.push({ title, start: ts, stop: ts + 4 * 3600, sport: 'Fighting', league: 'UFC', image: '', fighters: competitors, teams: [], station });
+    evs.push({ title, start: ts, stop: ts + 4 * 3600, sport: 'Fighting', league: 'UFC', image: '', fighters: competitors, teams: [], station, declared: espnDeclared, postponed: espnPostponed });
   }
   // 4) Événement → chaîne (Phase 3.5, Bloc 1.2) — ordre de PRESSION :
   //    (a) les événements nés de NOTRE EPG portent déjà leur chaîne (certaine) ;
@@ -2710,18 +2818,28 @@ async function fetchHotEvents() {
   const out = [];
   for (const ev of evs) {
     if (ev.direct) {
+      // Événement né de NOTRE grille EPG : la fenêtre start/stop est le
+      // programme de diffusion réel du diffuseur → statut source-backé.
+      const st = sportStatusOf({ declared: ev.declared, postponed: ev.postponed, start: ev.start, stop: ev.stop, nowSec, epgWindow: { start: ev.start, stop: ev.stop } });
       out.push({
         title: ev.title, sport: ev.sport, league: ev.league,
         start: ev.start, stop: ev.stop, image: ev.image || '', fighters: ev.fighters || [],
+        sport_status: st.status, status_source: st.source,
+        match_kind: 'epg', match_score: matchScoreOf('epg'),
         channels: [{ ...liveChannelShape(ev.direct), epg_match: { title: ev.title, start: ev.start, stop: ev.stop } }],
       });
       continue;
     }
-    const mkOut = (channels) => ({
-      title: ev.title, sport: ev.sport, league: ev.league,
-      start: ev.start, stop: ev.stop, image: ev.image || '', fighters: ev.fighters || [],
-      channels,
-    });
+    const mkOut = (channels, kind, score) => {
+      const st = sportStatusOf({ declared: ev.declared, postponed: ev.postponed, start: ev.start, stop: ev.stop, nowSec });
+      return {
+        title: ev.title, sport: ev.sport, league: ev.league,
+        start: ev.start, stop: ev.stop, image: ev.image || '', fighters: ev.fighters || [],
+        sport_status: st.status, status_source: st.source,
+        match_kind: kind, match_score: score,
+        channels,
+      };
+    };
     // (b) DIFFUSEUR DÉCLARÉ — prioritaire sur les mots-clés.
     const station = String(ev.station || '').trim();
     if (station) {
@@ -2744,7 +2862,7 @@ async function fetchHotEvents() {
             const prog = ep.find((p) => p[0] <= ev.stop + 6 * 3600 && p[1] >= ev.start - 6 * 3600);
             if (prog) shape.epg_match = { title: prog[2], start: prog[0], stop: prog[1] };
             return shape;
-          })));
+          }), 'broadcaster', matchScoreOf('broadcaster')));
           continue;
         }
       }
@@ -2761,7 +2879,7 @@ async function fetchHotEvents() {
     matches.sort((a, b) => b.hits - a.hits || a.prog.start - b.prog.start);
     const seenCh = new Set();
     const uniq = matches.filter((m) => { const k = m.channel.slug; if (seenCh.has(k)) return false; seenCh.add(k); return true; });
-    out.push(mkOut(uniq.slice(0, 2).map((m) => ({ ...liveChannelShape(m.channel), epg_match: { title: m.prog.title, start: m.prog.start, stop: m.prog.stop } }))));
+    out.push(mkOut(uniq.slice(0, 2).map((m) => ({ ...liveChannelShape(m.channel), epg_match: { title: m.prog.title, start: m.prog.start, stop: m.prog.stop } })), 'keyword', matchScoreOf('keyword', uniq[0]?.hits || 0, etoks)));
   }
   // Phase 3.5 (Bloc 1.3) — SONDE de jouabilité avant tout CTA + réconciliation
   // horaire avec l'EPG du diffuseur. Budget global borné (30 s) : au-delà,
@@ -2769,33 +2887,57 @@ async function fetchHotEvents() {
   // « Regarder la chaîne » vers une source morte).
   const probeDeadline = Date.now() + 30_000;
   for (const ev of out) {
-    if (!ev.channels.length) continue;
-    if (Date.now() > probeDeadline) { ev.channels = []; ev.broadcasterUnavailable = true; continue; }
+    if (!ev.channels.length) { ev.broadcast = 'unavailable'; continue; }
+    if (Date.now() > probeDeadline) {
+      // Budget dépassé : diffusion NON VÉRIFIÉE (on n'affirme ni l'un ni
+      // l'autre) — le CTA lecture reste retiré (fail-closed inchangé).
+      ev.channels = []; ev.broadcasterUnavailable = true; ev.broadcast = 'unverified'; continue;
+    }
     const probes = await Promise.allSettled(ev.channels.map((ch) => liveChannelPlayProbe(ch)));
     const kept = ev.channels.filter((_, i) => probes[i].status === 'fulfilled' && probes[i].value === true);
     if (kept.length) {
       ev.channels = kept;
+      // Dimension diffusion (7.1) : certaine quand l'événement naît de notre
+      // EPG OU que le diffuseur est déclaré par la source (canon matché) ;
+      // « potential » pour un matching par mots-clés (jamais présenté comme
+      // une certitude).
+      ev.broadcast = ev.match_kind === 'epg' || ev.match_kind === 'broadcaster' ? 'confirmed' : 'potential';
       // Réconciliation horaire (Bloc 1) : l'horaire AFFICHÉ est celui de la
       // fenêtre EPG du diffuseur retenu (heure réelle de diffusion), pas la
       // fenêtre synthétique de la source externe (+3 h). Les epochs restent
-      // UTC ; le client formate dans le fuseau de l'appareil.
+      // UTC ; le client affiche dans le fuseau Africa/Abidjan (fixe UTC+0).
       const m = kept[0]?.epg_match;
-      if (m && m.stop > m.start) { ev.start = m.start; ev.stop = m.stop; }
+      if (m && m.stop > m.start) {
+        ev.start = m.start; ev.stop = m.stop;
+        // Recomputation du statut avec la VRAIE fenêtre — sauf statut déjà
+        // verrouillé par la source (un « FT » déclaré ne redevient jamais live).
+        if (ev.status_source !== 'source') {
+          const st = sportStatusOf({ start: ev.start, stop: ev.stop, nowSec, epgWindow: { start: ev.start, stop: ev.stop } });
+          ev.sport_status = st.status; ev.status_source = st.source;
+        }
+      }
     } else {
       ev.channels = [];
       ev.broadcasterUnavailable = true;
+      ev.broadcast = 'unavailable';
       console.log(`[live] événement « ${String(ev.title).slice(0, 60)} » : diffuseur non joignable → CTA lecture retiré (badge « Diffuseur non disponible »)`);
     }
   }
+  // Le hero présente les événements à venir / en cours / reportés — JAMAIS un
+  // événement terminé (les finis sont exposés par /api/v2/live/recaps, Bloc 7).
+  const hero = out.filter((ev) => ev.sport_status !== 'finished');
   // Tri : vrais ÉVÉNEMENTS d'abord (vs / deux équipes / intitulé de renc-
   // contre — pas « Le JT » ni une promo), puis en cours, puis diffusés chez
   // nous, avec image, puis les plus proches.
   const eventy = (t) => (/\bvs\b|\bvs\.\b|\s\/\s|\bcontre\b|\brematch\b|\bjournée\s*\d|\bmatch\b|\bderby\b/i.test(String(t)) ? 0 : 1);
-  out.sort((a, b) => {
+  // Phase 4 (Bloc 2) — le tri utilise le STATUT VÉRIFIÉ (plus jamais la
+  // fenêtre horaire brute) : live confirmé d'abord, inconnu ensuite (prudence),
+  // à venir, reporté.
+  const statusRank = (s) => (s === 'live' ? 0 : s === 'unknown' ? 1 : s === 'upcoming' ? 2 : 3);
+  hero.sort((a, b) => {
     const evA = eventy(a.title); const evB = eventy(b.title);
     if (evA !== evB) return evA - evB;
-    const liveA = a.start <= nowSec && a.stop > nowSec ? 0 : 1;
-    const liveB = b.start <= nowSec && b.stop > nowSec ? 0 : 1;
+    const liveA = statusRank(a.sport_status); const liveB = statusRank(b.sport_status);
     if (liveA !== liveB) return liveA - liveB;
     const chA = a.channels.length > 0 ? 0 : 1;
     const chB = b.channels.length > 0 ? 0 : 1;
@@ -2805,11 +2947,202 @@ async function fetchHotEvents() {
     if (imgA !== imgB) return imgA - imgB;
     return a.start - b.start;
   });
-  const v = { total: out.length, items: out.slice(0, 16), server_now: nowSec };
+  const v = { total: hero.length, items: hero.slice(0, 16), server_now: nowSec };
   hotEventsCache.t = Date.now();
   hotEventsCache.v = v;
   return v;
 }
+// Phase 4 (Bloc 1) — READINESS : dépendances plafonnées, jamais bloquantes.
+async function handleReady(res) {
+  const checks = { amont: 'non configuré', 'resolver-jvm': 'non configuré', player: 'non configuré', onyx: 'non configuré' };
+  const targets = [
+    API_UPSTREAM && API_KEY ? { key: 'amont', url: `${API_UPSTREAM}/health` } : null,
+    RESOLVER_JVM_URL ? { key: 'resolver-jvm', url: `${RESOLVER_JVM_URL}/health` } : null,
+    { key: 'player', url: (process.env.PLAYER_PING_URL || 'https://netfly-player-production.up.railway.app') + '/health' },
+    process.env.ONYX_UPSTREAM ? { key: 'onyx', url: `${String(process.env.ONYX_UPSTREAM).replace(/\/+$/, '')}/health` } : null,
+  ].filter(Boolean);
+  await Promise.allSettled(targets.map(async (t) => {
+    try {
+      const r = await fetch(t.url, { signal: AbortSignal.timeout(2500), headers: { 'User-Agent': 'netfly-ready/1.0' } });
+      checks[t.key] = r.ok ? 'ok' : `HTTP ${r.status}`;
+    } catch (e) {
+      checks[t.key] = String(e && e.message || 'échec').slice(0, 40);
+    }
+  }));
+  // Critique = l'amont catalogue (sans lui le BFF ne remplit pas son rôle) ;
+  // resolver/player/onyx dégradent des fonctionnalités mais pas la disponibilité.
+  const criticalDown = Boolean(API_UPSTREAM && API_KEY) && checks.amont !== 'ok';
+  return send(res, criticalDown ? 503 : 200, JSON.stringify({
+    ready: !criticalDown,
+    critical: 'amont',
+    checks,
+    uptime_s: Math.round((Date.now() - startedAt) / 1000),
+  }), { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+}
+
+// === Phase 4 Bloc 7 — RÉCAPITULATIFS SPORTIFS ==========================
+// Événements TERMINÉS (hier + aujourd'hui, 6 sports TheSportsDB + notre EPG)
+// avec score UNIQUEMENT quand la source le fournit (jamais fabriqué) et
+// vidéo UNIQUEMENT quand la source expose une URL réelle (rare sur v1 →
+// l'état vide honnête est normal). Aucun stockage : lecture directe source,
+// cache 30 min (données finies = stables). Aucun moteur de recherche vidéo
+// n'est supposé (pas de clé YouTube : section 12.3 du briefing respectée).
+const recapsCache = { t: 0, v: null };
+const RECAPS_DONE_RE = /^(FT|AET|PEN|PT|MATCH FINISHED|FINISHED|AFTER ET|AFTER PENS|FINAL)$/i;
+async function fetchRecaps() {
+  if (recapsCache.v && Date.now() - recapsCache.t < 30 * 60_000) return recapsCache.v;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const out = [];
+  const seen = new Set();
+  const push = (ev) => {
+    const k = `${liveNorm(ev.title)}@${Math.floor(ev.start / 1800)}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push(ev);
+  };
+  // TheSportsDB — hier + aujourd'hui (les finis d'hier restent pertinents).
+  const days = [1, 0].map((d) => new Date(Date.now() - d * 86_400_000).toISOString().slice(0, 10));
+  const sports = ['Fighting', 'Soccer', 'Rugby', 'Basketball', 'Ice Hockey', 'American Football'];
+  const jobs = [];
+  for (const d of days) for (const s of sports) jobs.push(fetchJsonSafe(`https://www.thesportsdb.com/api/v1/json/${SPORTSDB_KEY}/eventsday.php?d=${d}&s=${encodeURIComponent(s)}`));
+  const results = await Promise.allSettled(jobs);
+  for (const r of results) {
+    const list = r.status === 'fulfilled' && r.value ? (r.value.events || []) : [];
+    for (const e of list) {
+      const title = String(e.strEvent || '').trim();
+      const tsRaw = String(e.strTimestamp || '');
+      if (!title || !tsRaw) continue;
+      const ts = Math.floor(new Date(/[zZ]$|[+\-]\d{2}:?\d{2}$/.test(tsRaw) ? tsRaw : `${tsRaw}Z`).getTime() / 1000);
+      if (!Number.isFinite(ts)) continue;
+      const declared = String(e.strStatus || '').trim();
+      const done = RECAPS_DONE_RE.test(declared) || ts + 3 * 3600 < nowSec;
+      if (!done) continue;
+      const hs = e.intHomeScore, as = e.intAwayScore;
+      // Vidéo : SEULEMENT une URL réelle exposée par la source (jamais
+      // construite, jamais devinée — sinon null et l'UI affiche l'état vide).
+      const video = /^https?:\/\/\S+$/.test(String(e.strVideo || '')) ? String(e.strVideo) : null;
+      push({
+        title,
+        sport: String(e.strSport || ''), league: String(e.strLeague || ''),
+        start: ts, finished_at: ts,
+        teams: [e.strHomeTeam, e.strAwayTeam].filter(Boolean).map((t) => String(t)),
+        score: (hs !== null && hs !== undefined && as !== null && as !== undefined) ? { home: Number(hs), away: Number(as) } : null,
+        status_declared: declared || null,
+        venue: String(e.strVenue || '') || null,
+        image: e.strThumb || e.strPoster || e.strBanner || '',
+        video,
+      });
+    }
+  }
+  // Notre EPG : retransmissions sportives terminées (stop réel XMLTV) — sans
+  // vidéo (le résumé reste disponible via les chaînes de rediffusion).
+  try {
+    const cat = await loadLiveCatalog({ maxWaitMs: 1500 });
+    await loadLiveEpg();
+    if (liveEpg && cat) {
+      const byEpg = new Map();
+      for (const c of cat.channels) if (c.epgId && !byEpg.has(c.epgId)) byEpg.set(c.epgId, c);
+      const SPORT_RE = /\b(sport|match|foot(?:ball)?|rugby|tennis|basket(?:ball)?|combat|boxe|mma|ufc|course|cup|liga|championnat|hockey|baseball|cricket|golf|cyclisme|natation|athletisme|pfl|nba|nfl|f1|formule)\b/i;
+      const PROMO_RE = /chain(e|es)\s|chaine\b|pour suivre|suivez|retrouvez|abonne[zé]|abonnement|evenementiel|rejoignez/i;
+      for (const [epgId, ch] of liveEpg.channels) {
+        const chan = byEpg.get(epgId);
+        if (!chan) continue;
+        for (const p of (ch.p || [])) {
+          if (p[1] >= nowSec || p[1] < nowSec - 12 * 3600) continue; // fini depuis < 12 h
+          const ptitle = String(p[2] || '');
+          if (PROMO_RE.test(ptitle) || !SPORT_RE.test(ptitle) && !SPORT_RE.test(String(p[4] || ''))) continue;
+          push({
+            title: ptitle, sport: 'Sport', league: '',
+            start: p[0], finished_at: p[1],
+            teams: [], score: null, status_declared: null, venue: null,
+            image: p[5] || '', video: null, channel: liveChannelShape(chan),
+          });
+        }
+      }
+    }
+  } catch { /* EPG indisponible : les recaps TheSportsDB restent servis */ }
+  out.sort((a, b) => b.finished_at - a.finished_at);
+  const v = { total: out.length, items: out.slice(0, 40), server_now: nowSec };
+  recapsCache.t = Date.now();
+  recapsCache.v = v;
+  return v;
+}
+async function handleLiveRecaps(req, res) {
+  const v = await fetchRecaps().catch(() => ({ total: 0, items: [] }));
+  return send(res, 200, JSON.stringify(v), { ...liveCors(), 'Cache-Control': 'public, max-age=600' });
+}
+
+// === Phase 4 Bloc 5 — INSTRUMENTATION SEEK (métriques bornées) ==========
+// Le client (PlayerBridge) envoie des lots (≤ 50 événements, ≤ 16 Ko) via
+// sendBeacon/fetch keepalive. Anneau mémoire 500 événements, AUCUNE base de
+// données, AUCUN disque — le GET agrège p50/p95 latence de seek, reprise,
+// buffering et taux d'échec. Rate-limit 20 POST/min/IP (les dépassés sont
+// ignorés : l'instrumentation ne doit jamais peser sur l'infra).
+const seekMetricsRing = [];
+const seekMetricsRate = new Map(); // ip -> timestamps des POST de la minute
+function seekRateOk(ip) {
+  const now = Date.now();
+  const arr = (seekMetricsRate.get(ip) || []).filter((t) => now - t < 60_000);
+  if (arr.length >= 20) { seekMetricsRate.set(ip, arr); return false; }
+  arr.push(now); seekMetricsRate.set(ip, arr);
+  if (seekMetricsRate.size > 5000) { for (const [k, v] of seekMetricsRate) if (v.every((t) => now - t >= 60_000)) seekMetricsRate.delete(k); }
+  return true;
+}
+async function handleSeekMetrics(req, res) {
+  const ip = (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'x').toString().split(',')[0].trim();
+  if (req.method === 'POST') {
+    if (!seekRateOk(ip)) return send(res, 429, '{"ok":false,"error":"rate_limited"}', { 'Content-Type': 'application/json', ...liveCors() });
+    let body = '';
+    let overflow = false;
+    req.on('data', (c) => { body += c; if (body.length > 16_384) { overflow = true; req.destroy(); } });
+    req.on('end', () => {
+      if (overflow) return;
+      try {
+        const arr = JSON.parse(body);
+        const list = Array.isArray(arr) ? arr : (Array.isArray(arr?.events) ? arr.events : []);
+        for (const e of list.slice(0, 50)) {
+          if (!e || typeof e !== 'object') continue;
+          seekMetricsRing.push({
+            kind: String(e.kind || 'seek').slice(0, 16),
+            media: String(e.media || 'vod').slice(0, 8),
+            mediaType: String(e.mediaType || '').slice(0, 16),
+            sourceType: String(e.sourceType || '').slice(0, 24),
+            requested: Number.isFinite(Number(e.requested)) ? Number(e.requested) : null,
+            target: Number.isFinite(Number(e.target)) ? Number(e.target) : null,
+            deltaSec: Number.isFinite(Number(e.deltaSec)) ? Number(e.deltaSec) : null,
+            latencyMs: Number.isFinite(Number(e.latencyMs)) ? Math.round(Number(e.latencyMs)) : null,
+            resumeMs: Number.isFinite(Number(e.resumeMs)) ? Math.round(Number(e.resumeMs)) : null,
+            bufferingMs: Number.isFinite(Number(e.bufferingMs)) ? Math.round(Number(e.bufferingMs)) : null,
+            segments: Number.isFinite(Number(e.segments)) ? Number(e.segments) : null,
+            fetchErrors: Number.isFinite(Number(e.fetchErrors)) ? Number(e.fetchErrors) : null,
+            failed: Boolean(e.failed),
+            ts: Number.isFinite(Number(e.ts)) ? Number(e.ts) : Date.now(),
+          });
+        }
+        while (seekMetricsRing.length > 500) seekMetricsRing.shift();
+        return send(res, 204, '', { ...liveCors() });
+      } catch { return send(res, 400, '{"ok":false,"error":"bad_json"}', { 'Content-Type': 'application/json', ...liveCors() }); }
+    });
+    return;
+  }
+  // GET — agrégats exploitables (objectifs du tableau 10 du briefing).
+  const seeks = seekMetricsRing.filter((e) => e.kind === 'seek' && !e.failed && Number.isFinite(e.latencyMs));
+  const pct = (arr, p) => { if (!arr.length) return null; const s = [...arr].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
+  const buf = seekMetricsRing.filter((e) => Number.isFinite(e.bufferingMs));
+  const payload = {
+    total: seekMetricsRing.length,
+    seeks: seekMetricsRing.filter((e) => e.kind === 'seek').length,
+    seek_latency_p50_ms: pct(seeks.map((e) => e.latencyMs), 0.5),
+    seek_latency_p95_ms: pct(seeks.map((e) => e.latencyMs), 0.95),
+    seek_accuracy_p50_s: pct(seekMetricsRing.filter((e) => e.kind === 'seek' && !e.failed && Number.isFinite(e.deltaSec)).map((e) => e.deltaSec), 0.5),
+    resume_p50_ms: pct(seekMetricsRing.filter((e) => e.kind === 'seek' && !e.failed && Number.isFinite(e.resumeMs)).map((e) => e.resumeMs), 0.5),
+    buffering_avg_ms: buf.length ? Math.round(buf.reduce((s, e) => s + (e.bufferingMs || 0), 0) / buf.length) : null,
+    seek_fail_rate: (() => { const s = seekMetricsRing.filter((e) => e.kind === 'seek'); return s.length ? s.filter((e) => e.failed).length / s.length : null; })(),
+    media_breakdown: seekMetricsRing.reduce((m, e) => { const k = `${e.media}${e.mediaType ? ':' + e.mediaType : ''}`; m[k] = (m[k] || 0) + 1; return m; }, {}),
+  };
+  return send(res, 200, JSON.stringify(payload), { 'Content-Type': 'application/json', ...liveCors(), 'Cache-Control': 'no-store' });
+}
+
 async function handleLiveHotEvents(req, res) {
   const v = await fetchHotEvents().catch(() => ({ total: 0, items: [] }));
   return send(res, 200, JSON.stringify(v), { ...liveCors(), 'Cache-Control': 'public, max-age=300' });
@@ -3095,13 +3428,24 @@ http.createServer((req, res) => {
       });
     }
   }
-  if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Method not allowed', { Allow: 'GET, HEAD' });
+  // Phase 4 (Bloc 5) — le POST groupé de l'instrumentation seek est admis
+  // malgré le garde global GET/HEAD (corps ≤ 16 Ko borné dans le handler).
+  const isSeekMetricsPost = req.method === 'POST' && (req.url || '').startsWith('/api/v2/metrics/seek');
+  if (req.method !== 'GET' && req.method !== 'HEAD' && !isSeekMetricsPost) return send(res, 405, 'Method not allowed', { Allow: 'GET, HEAD' });
 
   let pathname;
   try { pathname = decodeURIComponent(new URL(req.url, 'http://x').pathname); }
   catch { return send(res, 400, 'Bad request'); }
 
-  if (pathname === '/health' || pathname === '/ready') {
+  // Phase 4 (Bloc 1) — LIVENESS vs READINESS clairement séparés :
+  //  · /health  = liveness, réponse STATIQUE et instantanée (le process
+  //    tourne) — aucune sonde réseau, ne peut plus jamais bloquer (la panne
+  //    du 24/12 venait d'un fetch amont pendante) ;
+  //  · /ready   = readiness, dépendances sondées avec un plafond DUR de 2,5 s
+  //    chacune (Promise.allSettled : aucune sonde ne retarde la réponse),
+  //    503 si l'amont CRITIQUE (API catalogue) est indisponible. Le détail
+  //    reste dans le corps : pas de vert artificiel, pas de rouge inventé.
+  if (pathname === '/health') {
     return send(res, 200, JSON.stringify({
       status: 'ok',
       uptime_s: Math.round((Date.now() - startedAt) / 1000),
@@ -3114,8 +3458,10 @@ http.createServer((req, res) => {
       audioMix: Boolean(RESOLVER_JVM_URL),
       live: Boolean(API_UPSTREAM && API_KEY),
       northlive: Boolean(NORTHLIVE_API_KEY),
+      sidecar: nlSidecarUp,
     }), { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   }
+  if (pathname === '/ready') return void handleReady(res);
 
   if (pathname === '/probe') return void handleProbe(req, res);
   if (pathname === '/extract') return void handleExtract(req, res);
@@ -3143,6 +3489,8 @@ http.createServer((req, res) => {
   if (pathname === '/api/v2/live/trending') return void handleLiveTrending(req, res);
   if (pathname === '/api/v2/live/events') return void handleLiveEvents(req, res);
   if (pathname === '/api/v2/live/hot-events') return void handleLiveHotEvents(req, res);
+  if (pathname === '/api/v2/live/recaps') return void handleLiveRecaps(req, res);
+  if (pathname === '/api/v2/metrics/seek') return void handleSeekMetrics(req, res);
   if (pathname === '/api/v2/live/for-you') return void handleLiveForYou(req, res, new URL(req.url, 'http://x'));
   if (pathname.startsWith('/api/v2/live/stream/')) return void handleLiveStream(req, res, decodeURIComponent(pathname.slice('/api/v2/live/stream/'.length)), new URL(req.url, 'http://x'));
   if (pathname.startsWith('/audio-stream/')) return void handleAudioStream(req, res, pathname.slice('/audio-stream/'.length));
@@ -3232,7 +3580,13 @@ http.createServer((req, res) => {
       lastPingLog = Date.now();
     }
   };
-  setInterval(() => { void keepAliveTick(); }, 4 * 60_000);
+  // Phase 4 (Bloc 1) — recalibré : les 4 monitors UptimeRobot (interval 300 s,
+  // mis en place le 24/12) sont devenus le mécanisme PRIMAIRE anti-veille —
+  // mesuré : 4 services UP en continu depuis leur création. Le keep-alive
+  // interne passe de 4 min à 15 min : simple FILET si le monitoring externe
+  // tombe, sans multiplier les requêtes (briefing : éviter les appels
+  // répétitifs ; le coût principal — services éveillés — est identique).
+  setInterval(() => { void keepAliveTick(); }, 15 * 60_000);
   setTimeout(() => { void keepAliveTick(); }, 20_000);
 
   // Phase 3.5 (Bloc 3) — boucle de REPRISE catalogue : si le build reste vide

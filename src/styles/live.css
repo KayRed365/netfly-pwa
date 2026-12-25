@@ -141,6 +141,9 @@
   text-transform: none; line-height: 1;
 }
 .live-badge-sm { position: absolute; top: 8px; right: 8px; height: 20px; padding: 0 8px; font-size: 10px; }
+/* Phase 4 (Bloc 2) — statut sportif NON confirmé (inconnu / reporté) : badge
+   neutre, sans pastille rouge pulsante — jamais un faux « En direct ». */
+.live-badge-muted { color: rgba(255, 255, 255, .72); border-style: dashed; }
 .live-badge-dot {
   width: 6px; height: 6px; border-radius: 50%; flex: none;
   background: var(--live-red, #ff4a46);

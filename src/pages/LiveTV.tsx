@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Radio, Search, ChevronDown, ChevronLeft, ChevronRight, Globe, Tv, CalendarClock, LayoutGrid, Sparkles, Play } from 'lucide-react';
+import { Radio, Search, ChevronDown, ChevronLeft, ChevronRight, Globe, Tv, CalendarClock, LayoutGrid, Sparkles, Play, History } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import ChannelCard, { CountryFlag } from '@/components/ui/channel-card';
 import { ChannelCardSkeleton } from '@/components/ui/custom-skeleton';
@@ -14,9 +14,9 @@ import WatchPartyPlayer from '@/components/watch-party/WatchPartyPlayer';
 import { type Channel, type LiveChannels } from '@/lib/api';
 import { loadChannels, flattenChannels, countryOf } from '@/lib/channels';
 import {
-  fetchLiveCatalog, fetchLiveEpgNow, fetchLiveTrending, fetchLiveEvents, fetchLiveForYou, fetchLiveHotEvents,
-  kidAllowsChannel, liveSearchMatch, formatHours, logoProxyUrl,
-  type LiveChannel, type LiveNowNext, type TrendingItem, type LiveEvent, type HotEvent,
+  fetchLiveCatalog, fetchLiveEpgNow, fetchLiveTrending, fetchLiveEvents, fetchLiveForYou, fetchLiveHotEvents, fetchLiveRecaps,
+  kidAllowsChannel, liveSearchMatch, formatHours, formatDayHour, logoProxyUrl, hotEventStatus,
+  type LiveChannel, type LiveNowNext, type TrendingItem, type LiveEvent, type HotEvent, type LiveRecap,
 } from '@/lib/api-live';
 import { readLiveFavs, toggleLiveFav, pushLiveHistory, readLiveHistory, liveTasteCats, upsertLiveContinue } from '@/lib/live-favs';
 import { applyHoverFlipClass } from '@/lib/hover-flip';
@@ -58,7 +58,19 @@ export default function LiveTV() {
   const [hasError, setHasError] = useState(false);
   // Tentative de chargement du catalogue : incrémentée par « Réessayer ».
   const [catalogAttempt, setCatalogAttempt] = useState(0);
-  const [tab, setTab] = useState<'une' | 'grid'>('une');
+  const [tab, setTab] = useState<'une' | 'grid' | 'recaps'>('une');
+  // Phase 4 (Bloc 7) — récapitulatifs : chargés UNIQUEMENT à l'ouverture de
+  // l'onglet (chargement différé, aucune requête au boot de la page).
+  const [recaps, setRecaps] = useState<LiveRecap[] | null>(null);
+  const [recapsLoading, setRecapsLoading] = useState(false);
+  useEffect(() => {
+    if (tab !== 'recaps' || recaps !== null || recapsLoading) return;
+    setRecapsLoading(true);
+    fetchLiveRecaps()
+      .then((items) => setRecaps(items))
+      .catch(() => setRecaps([]))
+      .finally(() => setRecapsLoading(false));
+  }, [tab, recaps, recapsLoading]);
   const [category, setCategory] = useState('all');
   const [country, setCountry] = useState('all');
   const [query, setQuery] = useState('');
@@ -448,6 +460,19 @@ export default function LiveTV() {
           >
             <LayoutGrid className="h-4 w-4" strokeWidth={1.8} /> Toutes les chaînes
           </button>
+          {/* Phase 4 (Bloc 7) — récapitulatifs sportifs : les événements
+              terminés (score réel quand la source le fournit, vidéo externe
+              seulement si elle existe réellement). */}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'recaps'}
+            className={`live-tab ${tab === 'recaps' ? 'on' : ''}`}
+            onClick={() => setTab('recaps')}
+            data-testid="live-tab-recaps"
+          >
+            <History className="h-4 w-4" strokeWidth={1.8} /> Récapitulatifs
+          </button>
         </div>
 
         {/* ==================== ONGLET « À la une » ==================== */}
@@ -604,7 +629,8 @@ export default function LiveTV() {
                             <span className="live-hotevent-back-when">
                               <CalendarClock className="h-3.5 w-3.5" strokeWidth={1.8} />
                               {formatHours(ev.start, ev.stop)}
-                              {ev.start <= Date.now() / 1000 && ev.stop > Date.now() / 1000 ? ' · En direct' : ''}
+                              {hotEventStatus(ev, Date.now() / 1000) === 'live' ? ' · En direct' : ''}
+                              {hotEventStatus(ev, Date.now() / 1000) === 'postponed' ? ' · Reporté' : ''}
                             </span>
                             <span className="live-hotevent-back-chan">
                               {chan ? `Diffusé sur ${chan.name}` : 'Aucune chaîne de notre catalogue ne le diffuse'}
@@ -819,6 +845,60 @@ export default function LiveTV() {
               </>
             )}
           </>
+        )}
+
+        {/* ============ ONGLET « Récapitulatifs » (Phase 4, Bloc 7) ============
+            Événements TERMINÉS : score UNIQUEMENT si la source le fournit,
+            vidéo externe UNIQUEMENT si elle existe réellement (lien différé,
+            la vidéo reste sur sa plateforme) — jamais de contenu inventé. */}
+        {tab === 'recaps' && (
+          <section aria-label="Récapitulatifs sportifs" data-testid="live-recaps">
+            {recapsLoading ? (
+              <div className="py-16 text-center" data-testid="live-recaps-loading">
+                <p className="text-[var(--fs-body)] text-muted-foreground">Chargement des récapitulatifs…</p>
+              </div>
+            ) : !recaps || recaps.length === 0 ? (
+              <div className="py-16 text-center" data-testid="live-recaps-empty">
+                <p className="text-[var(--fs-body)] text-muted-foreground">
+                  Aucun récapitulatif fiable disponible pour l'instant — les événements terminés apparaîtront ici dès que la source en fournit.
+                </p>
+              </div>
+            ) : (
+              <div className="grid-channels" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))' }}>
+                {recaps.slice(0, 24).map((r, i) => (
+                  <article key={`${r.title}-${r.finished_at}-${i}`} className="glass overflow-hidden rounded-[18px]" data-testid="live-recap-card">
+                    {r.image ? (
+                      <img src={r.image} alt="" loading="lazy" decoding="async" className="h-32 w-full object-cover" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} />
+                    ) : null}
+                    <div className="p-3">
+                      <p className="text-[12px] font-semibold text-[var(--gold-bright,#e8b64c)]">
+                        {r.sport}{r.league ? ` · ${r.league}` : ''}
+                      </p>
+                      <p className="mt-0.5 text-[14px] font-semibold leading-snug text-white">{r.title}</p>
+                      {r.score ? (
+                        <p className="mt-1 text-[18px] font-bold tabular-nums text-white" data-testid="live-recap-score">
+                          {r.score.home} – {r.score.away}
+                        </p>
+                      ) : (
+                        <p className="mt-1 text-[12px] text-white/50">Score non communiqué par la source</p>
+                      )}
+                      <p className="mt-1 text-[12px] text-white/50">{formatDayHour(r.finished_at, nowSec)}{r.venue ? ` · ${r.venue}` : ''}</p>
+                      {r.video ? (
+                        <a href={r.video} target="_blank" rel="noreferrer" className="glass-button mt-2 !justify-center" data-testid="live-recap-video">
+                          Voir le résumé vidéo
+                        </a>
+                      ) : null}
+                      {r.channel ? (
+                        <button type="button" className="glass-button glass-gold mt-2 !justify-center" onClick={() => openChannel(r.channel as never)} data-testid="live-recap-channel">
+                          <Play className="h-4 w-4 fill-current" strokeWidth={1.8} /> Revoir sur {r.channel.name}
+                        </button>
+                      ) : null}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
         )}
       </main>
 
