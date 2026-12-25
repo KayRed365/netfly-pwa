@@ -12,14 +12,16 @@ import '@/styles/download.css';
 
 /**
  * QA 2026-12 : fini les « Bientôt disponible ». Les builds réels existent :
- * - APK Android/Android TV : alias stable Cloudflare R2 (ré-upchargé à chaque
- *   build, URL immuable `android/netfly-latest-arm64.apk`) ;
+ * - APK Android/Android TV : route BFF même-origine (Phase 5.1 P0-4) qui
+ *   streame l'alias R2 avec Content-Disposition: attachment — le
+ *   téléchargement démarre vraiment sur tablette (l'URL r2.dev directe
+ *   ouvrait un onglet puis le refermait sans rien télécharger) ;
  * - Windows : alias stable de la GitHub Release publique `native-latest`
  *   (setup NSIS ré-upchargé à chaque build avec le même nom).
  * Les variables d'environnement restent acceptées pour surcharger.
  */
 const APK_URL = (import.meta.env.VITE_APK_URL as string | undefined) ||
-  'https://pub-4f3b6cf109a84c4792dc21f663beede4.r2.dev/android/netfly-latest-arm64.apk';
+  '/download/android/netfly-latest-arm64.apk';
 const EXE_URL = (import.meta.env.VITE_EXE_URL as string | undefined) ||
   'https://github.com/KayRed365/netfly-native/releases/download/native-latest/Netfly-latest-x64-setup.exe';
 
@@ -27,8 +29,13 @@ type Platform = 'apple' | 'windows' | 'android';
 
 function detect(): Platform {
   const ua = navigator.userAgent || '';
+  const touch = navigator.maxTouchPoints > 0;
+  // Phase 5.1 (P0-5) — le layout/l'offre ne dépendent plus du User-Agent seul :
+  // les CAPACITÉS tactiles priment. Tablette Android en « mode bureau » : l'UA
+  // perd « Android » (UA X11/Linux de Chrome desktop) mais garde maxTouchPoints.
   const touchMac = /Macintosh/.test(ua) && navigator.maxTouchPoints > 1; // iPad récent
-  if (/Android/i.test(ua)) return 'android';
+  const touchLinux = touch && /X11|Linux/.test(ua) && !/Windows|Macintosh|CrOS/.test(ua);
+  if (/Android/i.test(ua) || touchLinux) return 'android';
   if (/iPhone|iPad|iPod/i.test(ua) || touchMac || /Mac OS X/i.test(ua)) return 'apple';
   return 'windows';
 }
@@ -164,7 +171,17 @@ export default function Download() {
                     ))}
                   </ol>
                 ) : card.url ? (
-                  <a href={card.url} className="glass-button-primary mt-5 w-full justify-center" target="_blank" rel="noopener noreferrer">
+                  /* Phase 5.1 (P0-4) — l'APK (même origine) : pas de
+                     target=_blank (c'est l'onglet qui s'ouvrait puis se
+                     refermait sans télécharger) + attribut download ; l'EXE
+                     GitHub reste un lien externe classique. */
+                  <a
+                    href={card.url}
+                    className="glass-button-primary mt-5 w-full justify-center"
+                    {...(card.id === 'windows'
+                      ? { target: '_blank', rel: 'noopener noreferrer' }
+                      : { download: true })}
+                  >
                     <DownloadIcon className="h-4 w-4" />
                     <span>{card.cta}</span>
                   </a>

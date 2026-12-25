@@ -17,9 +17,9 @@ import '@/styles/player-bridge.css';
  */
 const KEY = 'nf_app_promo_off';
 const APK_URL = (import.meta.env.VITE_APK_URL as string | undefined) ||
-  // QA 2026-12 : liens réels — plus de « bientôt ». Alias stable R2 pour
-  // l'APK Android/TV, release GitHub publique pour Windows.
-  'https://pub-4f3b6cf109a84c4792dc21f663beede4.r2.dev/android/netfly-latest-arm64.apk';
+  // Phase 5.1 (P0-4) : route BFF même-origine (Content-Disposition: attachment
+  // garanti) — l'onglet ne s'ouvre plus pour rien, le téléchargement démarre.
+  '/download/android/netfly-latest-arm64.apk';
 const EXE_URL = (import.meta.env.VITE_EXE_URL as string | undefined) ||
   'https://github.com/KayRed365/netfly-native/releases/download/native-latest/Netfly-latest-x64-setup.exe';
 
@@ -89,7 +89,7 @@ export default function AppPromo() {
 
         <div className="ap-actions">
           {APK_URL ? (
-            <a className="glass-button glass-gold" href={APK_URL} target="_blank" rel="noopener noreferrer"><Smartphone className="h-4 w-4 mr-2" />Android</a>
+            <a className="glass-button glass-gold" href={APK_URL} download><Smartphone className="h-4 w-4 mr-2" />Android</a>
           ) : (
             <span className="glass-button opacity-60 justify-center" aria-disabled="true"><Smartphone className="h-4 w-4 mr-2" />Android · bientôt</span>
           )}

@@ -100,6 +100,14 @@
 
   html { scroll-behavior: smooth; }
 
+  /* Phase 5.1 (P0-6) — l'app est exclusivement sombre : color-scheme dark
+     FORCÉ. Sinon le navigateur configuré en mode clair rend les contrôles
+     natifs (select, option, input, ascenseurs) en palette pâle — les
+     « boutons gris pâle au lieu de noir » constatés sur tablette. Aucune
+     règle @media (prefers-color-scheme: light) n'existe dans le CSS : le
+     problème venait uniquement des contrôles UA. */
+  html { color-scheme: dark; }
+
   body {
     @apply bg-background text-foreground antialiased;
     font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -109,6 +117,22 @@
 
   @media (max-width: 767px) {
     body { padding-bottom: calc(84px + var(--safe-bottom)); }
+  }
+
+  /* Phase 5.1 (P0-5/P0-7) — TABLETTE TACTILE : le layout réagit à la TAILLE
+     D'ÉCRAN et aux capacités tactiles (pointer: coarse + hover: none), plus
+     au User-Agent (une tablette en « mode bureau » envoit un UA desktop).
+     Bande 640-1024 px : la rangée de liens du haut débordait à ~800 px
+     (capture avant : « Installe… » tronqué) → bottom-nav éprouvée du mobile
+     + padding corps identique. Ni le mobile (<640) ni le desktop (>1024,     
+     pointer précis) ne changent. */
+  @media (hover: none) and (pointer: coarse) and (min-width: 640px) and (max-width: 1024px) {
+    body { padding-bottom: calc(84px + var(--safe-bottom)); }
+    .nav-links-top { display: none !important; }
+    .bottom-nav { display: flex !important; }
+    /* Cibles tactiles : rien en dessous de 44 px de hauteur de tap. */
+    .glass-button { min-height: 44px; }
+    .live-tab { min-height: 44px; }
   }
 
   ::-webkit-scrollbar { width: 8px; height: 8px; }

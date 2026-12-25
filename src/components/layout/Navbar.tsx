@@ -56,7 +56,10 @@ export default function Navbar() {
             <span className="text-lg font-semibold tracking-tight">Netfly</span>
           </Link>
 
-          <div className="hidden items-center gap-1 md:flex">
+          {/* nav-links-top : masquée sur tablette tactile (P0-5) — la rangée
+              débordait à ~800 px (« Installe… » tronqué) au profit de la
+              bottom-nav éprouvée, pilotée par pointer:coarse en CSS. */}
+          <div className="nav-links-top hidden items-center gap-1 md:flex">
             {links.map((link) => (
               <Link
                 key={link.to}
