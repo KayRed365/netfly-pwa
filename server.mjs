@@ -13,6 +13,10 @@ import { fileURLToPath } from 'node:url';
 // Bloc 3 + 4.4 (mission 24/12) — canonisation/dédup + classement pays/catégorie
 // : module partagé avec les tests vitest (lib/live-canon.mjs).
 import { nlCanonName, nlCanonKey, nlQualityOf, nlServerLetter, nlCountryOf, nlCategoryOf, liveCategoryLabel } from './lib/live-canon.mjs';
+// Phase 5.1 (P0-3) — chien de garde HORS-THREAD (worker_threads) : son timer
+// tire même quand la boucle principale est gelée — un gel muet ne peut plus
+// durer des heures (gels réels 24/12 19:17→21:36 et 25/12 03:30).
+import { startWatchdog, noteJob } from './watchdog.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'dist');
 const PORT = Number(process.env.PORT) || 3000;
@@ -27,17 +31,12 @@ const INDEX = path.join(ROOT, 'index.html');
 // code non nul — Railway redémarre le déploiement (liveness retries) au lieu
 // de laisser l'app gelée des heures. Un redémarrage coûte quelques secondes
 // de préchauffage ; un gel permanent coûte une indisponibilité totale.
-let watchdogBeat = Date.now();
-let watchdogFreezes = 0;
-setInterval(() => {
-  const lag = Date.now() - watchdogBeat;
-  watchdogBeat = Date.now();
-  if (lag > 20_000) {
-    watchdogFreezes += 1;
-    console.error(`[watchdog] boucle d'événements gelée ${(lag / 1000).toFixed(1)} s (gel n°${watchdogFreezes}) — sortie forcée pour redémarrage Railway`);
-    process.exit(1);
-  }
-}, 5_000).unref();
+// Phase 5.1 (P0-3) — le watchdog vit dans un worker_threads (voir watchdog.mjs) :
+// le thread principal gelé ne peut plus empêcher la détection. En cas de gel,
+// le worker écrit l'état (gel cumulé + dernier job) puis process.exit(1) —
+// Railway redémarre automatiquement le déploiement.
+const watchdog = startWatchdog();
+console.log(`[watchdog] hors-thread armé — mode ${watchdog.mode}, tick ${watchdog.interval_ms} ms, exit après ${watchdog.timeout_ms / 1000} s muette${watchdog.freezes ? ` · ${watchdog.freezes} gel(s) cumulé(s)` : ''}`);
 
 // === BFF (Backend-For-Frontend) ========================================
 // Le navigateur ne voit JAMAIS la clé d'API. Il appelle notre propre domaine
@@ -1701,14 +1700,14 @@ async function handleVStream(req, res) {
 const REPO_DIR = path.dirname(fileURLToPath(import.meta.url));
 const LIVE_EPG_FILE = path.join(REPO_DIR, 'data', 'live', 'epg.json.gz');
 const LIVE_EPG_URL = (process.env.LIVE_EPG_URL || '').trim();
-// Bloc 4.1 (mission 24/12) : la clé Northlive est FOURNIE et fonctionne
-// (sonde réelle scripts/northlive_probe3.py — catalogue 889 chaînes, pipeline
-// player complet OK). Elle reste STRICTEMENT serveur : la variable
-// NORTHLIVE_API_KEY prime lorsqu'elle existe (Railway), sinon la valeur de la
-// mission est utilisée par défaut. Rien ne sort jamais dans le bundle client :
-// le navigateur ne parle qu'à /api/v2/live/* sur notre propre domaine.
-const NORTHLIVE_API_KEY_DEFAULT = 'ff_f7b1ce170e64c2dc966c74a46a07c7b676dfc970a35b525be9cdcb5fc52a54e3';
-const NORTHLIVE_API_KEY = (process.env.NORTHLIVE_API_KEY || NORTHLIVE_API_KEY_DEFAULT).trim();
+// Bloc 4.1 (mission 24/12) : la clé Northlive est STRICTEMENT serveur.
+// Phase 5.1 (P0-1) : la constante en dur est SUPPRIMÉE — la clé ne vit plus
+// que dans la variable d'environnement Railway NORTHLIVE_API_KEY (créée
+// préalablement avec la même valeur : zéro interruption de service). Rien ne
+// sort jamais dans le bundle client ni dans les réponses BFF : le navigateur
+// ne parle qu'à /api/v2/live/* sur notre propre domaine.
+const NORTHLIVE_API_KEY = (process.env.NORTHLIVE_API_KEY || '').trim();
+if (!NORTHLIVE_API_KEY) console.warn('[server] NORTHLIVE_API_KEY absente : les chaînes Northlive seront indisponibles (catalogue ParaTV seul).');
 const NORTHLIVE_API = 'https://northlive.lol/api/v1/index.php';
 const NORTHLIVE_ORIGIN = 'https://northlive.lol';
 const NORTHLIVE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
@@ -2194,6 +2193,7 @@ async function buildLiveCatalog() {
 //    l'attente d'un appelant (le préchauffage au boot rend ce cas rare).
 async function loadLiveCatalog({ maxWaitMs = 0 } = {}) {
   if (liveCatCache.v && Date.now() - liveCatCache.t < LIVE_CAT_TTL) return liveCatCache.v;
+  noteJob('catalogue live : reconstruction');
   // Phase 3.5 (Bloc 0/3) — un build VIDE n'est plus un succès cachable : panne
   // réelle 24/12 15:58→16:12, le catalogue 0 (amont endormi) restait collé en
   // cache 15 min alors même que l'amont était réveillé. Désormais :
@@ -2491,11 +2491,18 @@ function liveCors() {
 function liveChannelShape(c) {
   return {
     name: c.name, url: c.url || '', newsid: c.newsid, slug: c.slug, logo: c.logo || '',
-    category: c.category || 'Direct', category_id: c.category_id || '', player_url: c.player_url || '',
+    category: c.category || 'Direct', category_id: c.category_id || '',
+    // Phase 5.1 (P0-1) — player_url RETIRÉ de la réponse : c'était la porte de
+    // sortie de la clé Northlive (862 chaînes servaient api_key=… au client,
+    // mesuré en prod le 25/12). Le lecteur et la Watch Party passent
+    // exclusivement par /api/v2/live/stream/{slug} (resolve côté BFF).
     country: c.country ?? null, country_code: c.country_code ?? null, quality: c.quality, live: true,
     source: c.source || 'paratv', epgId: c.epgId || null,
-    // Bloc 3 — sources multiples de la chaîne logique (self en premier).
-    sources: Array.isArray(c.sources) && c.sources.length > 1 ? c.sources : undefined,
+    // Bloc 3 — sources multiples de la chaîne logique (self en premier),
+    // SANS player_url : le serveur la garde pour ses sondes internes.
+    sources: Array.isArray(c.sources) && c.sources.length > 1
+      ? c.sources.map((s) => ({ slug: s.slug, source: s.source, label: s.label, quality: s.quality }))
+      : undefined,
   };
 }
 async function handleLiveChannels(req, res, u) {
@@ -2727,6 +2734,7 @@ function matchScoreOf(kind, hits, toks) {
 
 async function fetchHotEventsInner() {
   if (hotEventsCache.v && Date.now() - hotEventsCache.t < 10 * 60_000) return hotEventsCache.v;
+  noteJob('hot-events : reconstruction');
   const t0 = Date.now();
   const nowSec = Math.floor(Date.now() / 1000);
   const seen = new Set();
@@ -2988,6 +2996,7 @@ async function fetchHotEventsInner() {
   hotEventsCache.t = Date.now();
   hotEventsCache.v = v;
   console.log(`[live] hot-events reconstruit en ${((Date.now() - t0) / 1000).toFixed(1)} s : ${v.total} événements (${probedCount} sondés, ${v.items.length} servis)`);
+  noteJob('hot-events : terminé');
   return v;
 }
 // Phase 4 (Bloc 1) — READINESS : dépendances plafonnées, jamais bloquantes.
@@ -3029,6 +3038,7 @@ const recapsCache = { t: 0, v: null };
 const RECAPS_DONE_RE = /^(FT|AET|PEN|PT|MATCH FINISHED|FINISHED|AFTER ET|AFTER PENS|FINAL)$/i;
 async function fetchRecaps() {
   if (recapsCache.v && Date.now() - recapsCache.t < 30 * 60_000) return recapsCache.v;
+  noteJob('récapitulatifs : reconstruction');
   const nowSec = Math.floor(Date.now() / 1000);
   const out = [];
   const seen = new Set();
@@ -3103,6 +3113,7 @@ async function fetchRecaps() {
   const v = { total: out.length, items: out.slice(0, 40), server_now: nowSec };
   recapsCache.t = Date.now();
   recapsCache.v = v;
+  noteJob('récapitulatifs : terminé');
   return v;
 }
 async function handleLiveRecaps(req, res) {
@@ -3445,6 +3456,38 @@ async function handleLiveStatus(req, res) {
 process.on('uncaughtException', (err) => {
   console.warn('[server] exception non fatale interceptée :', String(err && err.message).slice(0, 160));
 });
+
+// Phase 5.1 (P0-4) — téléchargement APK via le BFF : le bucket R2 public
+// (r2.dev) n'expose aucun header personnalisable et sa réponse est SANS
+// Content-Disposition → le navigateur tablette ouvrait l'APK dans un onglet
+// qui se refermait sans jamais démarrer le téléchargement (ticket réel
+// 25/12). Cette route même-origine streame l'APK R2 avec
+// Content-Disposition: attachment + Content-Type APK — le téléchargement
+// démarre partout (aucun stockage sur notre infra : simple relais de flux).
+const APK_R2_BASE = (process.env.APK_R2_BASE || 'https://pub-4f3b6cf109a84c4792dc21f663beede4.r2.dev').replace(/\/+$/, '');
+const APK_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}\.apk$/;
+async function handleApkDownload(req, res, name) {
+  if (!APK_NAME_RE.test(name) || name.includes('..')) return send(res, 400, 'Bad filename');
+  let upstream;
+  try {
+    upstream = await fetch(`${APK_R2_BASE}/android/${encodeURIComponent(name)}`, { signal: AbortSignal.timeout(120_000) });
+  } catch { upstream = null; }
+  if (!upstream || !upstream.ok || !upstream.body) {
+    console.warn(`[apk] amont indisponible pour ${name} (${upstream ? `HTTP ${upstream.status}` : 'fetch échoué'})`);
+    return send(res, 502, 'APK indisponible');
+  }
+  const len = upstream.headers.get('content-length');
+  res.writeHead(200, {
+    'Content-Type': 'application/vnd.android.package-archive',
+    'Content-Disposition': `attachment; filename="${name}"`,
+    ...(len ? { 'Content-Length': String(Number(len)) } : {}),
+    'Cache-Control': 'public, max-age=300',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  console.log(`[apk] téléchargement ${name} (${len ? `${len} o` : 'taille inconnue'})`);
+  Readable.fromWeb(upstream.body).pipe(res);
+}
+
 const startedAt = Date.now();
 
 http.createServer((req, res) => {
@@ -3497,10 +3540,13 @@ http.createServer((req, res) => {
       live: Boolean(API_UPSTREAM && API_KEY),
       northlive: Boolean(NORTHLIVE_API_KEY),
       sidecar: nlSidecarUp,
-      watchdog_freezes: watchdogFreezes,
+      watchdog_freezes: watchdog.freezes,
+      watchdog: { mode: watchdog.mode, interval_ms: watchdog.interval_ms, timeout_ms: watchdog.timeout_ms, last_freeze_at: watchdog.last_freeze_at, last_job: watchdog.last_job },
     }), { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   }
   if (pathname === '/ready') return void handleReady(res);
+  // Phase 5.1 (P0-4) — téléchargement APK (avant le fallback SPA /download).
+  if (pathname.startsWith('/download/android/')) return void handleApkDownload(req, res, pathname.slice('/download/android/'.length));
 
   if (pathname === '/probe') return void handleProbe(req, res);
   if (pathname === '/extract') return void handleExtract(req, res);
