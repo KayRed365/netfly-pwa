@@ -278,3 +278,37 @@
 @keyframes previewGlow { from { opacity: .55; } to { opacity: 1; } }
 @keyframes previewSubIn { from { opacity: 0; transform: translateX(-50%) translateY(6px); } to { opacity: 1; transform: translateX(-50%) translateY(0); } }
 .set-sec .set-card .set-range { width: 100%; accent-color: #c9993f; }
+
+/* ==== Phase 5.1 (P2) — fond covers animé « Qui regarde ? » ==================
+   Vraies affiches IMDb (trending réel), rotation en fondu, overlay sombre pour
+   la lisibilité des profils — le layer vit en z-index 0, le contenu en 1. */
+.pf-shell { position: relative; z-index: 1; }
+.pf-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  /* Repli = le dégradé d'origine : une cover manquante n'est jamais un carré vide. */
+  background: radial-gradient(120% 80% at 50% 0%, #15110a 0%, #090909 60%, #050505 100%);
+}
+.pf-bg img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 1.8s ease;
+  filter: brightness(0.6) saturate(0.92) blur(2px);
+  transform: scale(1.05);
+}
+.pf-bg img.on { opacity: 1; }
+.pf-bg img.bad { display: none; }
+.pf-bg-shade {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(7, 7, 7, 0.72), rgba(7, 7, 7, 0.5) 46%, rgba(7, 7, 7, 0.9));
+}
+@media (prefers-reduced-motion: reduce) {
+  .pf-bg img { transition: none; }
+}

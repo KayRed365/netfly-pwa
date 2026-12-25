@@ -72,6 +72,56 @@ export default function ProfileGate() {
   useEffect(() => {
     if (needsPick) { setView({ k: 'pick' }); setErr(''); setManage(false); guardFails.current = 0; setLockLeft(0); }
   }, [needsPick]);
+
+  // === Phase 5.1 (P2) — fond animé « Qui regarde ? » =========================
+  // NB : TOUS les hooks restent AVANT le retour anticipé plus bas (un hook
+  // déclaré après « return null » changeait le nombre de hooks entre deux
+  // rendus et plantait l'app — cf. CI e2e-real 2026-12-15).
+  // Vraies affiches IMDb du catalogue trending (films + séries mieux notés,
+  // mix en alternance, URL uniques) — jamais de fausse affiche ni de fausse
+  // note. Rotation en fondu toutes les 9 s, préchargement de 2 covers en
+  // avance, repli dégradé DA si une image ne charge pas,
+  // prefers-reduced-motion respecté (pas de rotation automatique).
+  const [covers, setCovers] = useState<string[]>([]);
+  const [bgIndex, setBgIndex] = useState(0);
+  const [bgShown, setBgShown] = useState<number[]>([]);
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const pickPosters = (d: { items?: Array<{ poster?: { thumb?: string | null } | null; rating?: number | null }> }) =>
+          (d.items || []).filter((t) => t.poster && t.poster.thumb).sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0)).map((t) => t.poster!.thumb!);
+        const [movies, series] = await Promise.all([
+          fetch('/api/v2/trending?kind=movie&limit=20', { signal: AbortSignal.timeout(10_000) }).then((r) => r.json()).catch(() => ({})),
+          fetch('/api/v2/trending?kind=series&limit=20', { signal: AbortSignal.timeout(10_000) }).then((r) => r.json()).catch(() => ({})),
+        ]);
+        const m = pickPosters(movies);
+        const s = pickPosters(series);
+        const mixed: string[] = [];
+        const seen = new Set<string>();
+        for (let i = 0; i < Math.max(m.length, s.length); i++) for (const src of [m[i], s[i]]) if (src && !seen.has(src)) { seen.add(src); mixed.push(src); }
+        if (alive && mixed.length) {
+          const top = mixed.slice(0, 18);
+          setCovers(top);
+          setBgShown([0, 1, 2].filter((i) => i < top.length)); // 2 covers en avance déjà rendues (préchargées)
+        }
+      } catch { /* pas de covers : le dégradé statique d'origine reste */ }
+    })();
+    return () => { alive = false; };
+  }, []);
+  useEffect(() => {
+    if (covers.length < 2) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return; // pas de rotation auto
+    const t = window.setInterval(() => {
+      setBgIndex((i) => {
+        const n = covers.length;
+        const nxt = (i + 1) % n;
+        setBgShown((r) => [...new Set([...r, nxt, (nxt + 1) % n, (nxt + 2) % n])]); // la suivante préchargée en avance
+        return nxt;
+      });
+    }, 9000);
+    return () => window.clearInterval(t);
+  }, [covers]);
   if (accLoading || isGuest || !needsPick) return null;
 
   const pick = async (p: Profile) => { if (p.has_pin) { setErr(''); setView({ k: 'pin', profile: p }); return; } setActiveProfile(p); refreshLocks(); };
@@ -168,7 +218,17 @@ export default function ProfileGate() {
     </div></div></>;
   }
 
-  return <div className="pf-overlay"><div className="pf-shell">
+  return <div className="pf-overlay">
+    {/* Phase 5.1 (P2) — layer covers (z-index 0, SOUS le contenu des profils) */}
+    {covers.length > 0 && (
+      <div className="pf-bg" aria-hidden="true">
+        {bgShown.map((i) => (
+          <img key={`${i}-${covers[i]}`} src={covers[i]} alt="" className={i === bgIndex ? 'on' : ''} loading={i <= 1 ? 'eager' : 'lazy'} onError={(e) => { (e.currentTarget as HTMLImageElement).classList.add('bad'); }} />
+        ))}
+        <div className="pf-bg-shade" />
+      </div>
+    )}
+    <div className="pf-shell">
     <p className="pf-title">Qui regarde ?</p><p className="pf-sub">{user?.username} · {profiles.length}/5 profils</p>
     {loading ? <div className="mt-10 flex justify-center"><Loader2 className="h-6 w-6 animate-spin opacity-50" /></div> : <div className="pf-grid">
       {profiles.map((p) => <button key={p.id} type="button" className="pf-card" data-testid="profile-card" onClick={() => manage ? (p.has_pin ? guardEdit(p) : openEdit(p)) : pick(p)}><span className="pf-ava"><img src={avatarUrlOf(p.avatar)} onError={avatarFallback} alt="" />{manage && <span className="absolute inset-0 grid place-items-center bg-black/55"><Pencil className="h-6 w-6" /></span>}{!manage && p.is_kid && <span className="pf-badge kid"><Baby className="h-3 w-3" />{p.max_age}+</span>}{!manage && !p.is_kid && p.has_pin && <span className="pf-badge pin"><Lock className="h-3 w-3" /></span>}</span><span className="pf-name">{p.name}</span></button>)}
