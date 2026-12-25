@@ -118,21 +118,32 @@ test.describe('Phase 4 — fiabilité (prod réelle)', () => {
   test('p4-e · lecteur : plus de badge permanent « Sources : N » pendant la lecture', async ({ page }) => {
     await page.goto('/live', { waitUntil: 'domcontentloaded', timeout: 60_000 });
     // Session invité VIERGE : le vrai flux d'onboarding affiche le voile
-    // « version cinéma » puis les Conditions d'utilisation — on le suit
-    // comme un vrai visiteur (fermer, cocher, accepter) avant de naviguer.
-    const cineClose = page.getByRole('button', { name: 'Fermer' }).first();
-    if (await cineClose.count()) await cineClose.click({ timeout: 5_000 }).catch(() => {});
-    const termsCb = page.getByRole('checkbox', { name: /j'ai lu et j'accepte/i }).first();
-    if (await termsCb.count()) {
-      await termsCb.check({ timeout: 5_000 }).catch(() => {});
-      await page.getByRole('button', { name: /accepter et continuer/i }).click({ timeout: 5_000 }).catch(() => {});
-    }
-    await page.getByTestId('live-tab-grid').click({ timeout: 30_000 });
+    // « version cinéma » (qui RÉAPPARAÎT après acceptation des conditions —
+    // promo différée) puis les Conditions d'utilisation. Fermeture robuste
+    // à CHAQUE étape, comme le ferait un vrai visiteur.
+    const dismissOverlays = async () => {
+      const cineHide = page.getByRole('checkbox', { name: /ne plus afficher/i }).first();
+      if (await cineHide.count().catch(() => 0)) await cineHide.check({ timeout: 2_000 }).catch(() => {});
+      const cineClose = page.getByRole('button', { name: 'Fermer', exact: true }).first();
+      if (await cineClose.count().catch(() => 0)) await cineClose.click({ timeout: 2_000 }).catch(() => {});
+      const termsCb = page.getByRole('checkbox', { name: /j'ai lu et j'accepte/i }).first();
+      if (await termsCb.count().catch(() => 0)) {
+        await termsCb.check({ timeout: 2_000 }).catch(() => {});
+        await page.getByRole('button', { name: /accepter et continuer/i }).click({ timeout: 2_000 }).catch(() => {});
+      }
+    };
+    await dismissOverlays();
+    await page.getByTestId('live-tab-grid').click({ timeout: 30_000 }).catch(async () => {
+      await dismissOverlays();
+      await page.getByTestId('live-tab-grid').click({ timeout: 30_000 });
+    });
     const card = page.locator('.grid-channels [data-testid="live-card"]').first();
     await card.waitFor({ state: 'visible', timeout: 60_000 });
-    await card.click();
+    await dismissOverlays();
+    await card.click({ timeout: 15_000 }).catch(async () => { await dismissOverlays(); await card.click({ timeout: 15_000 }); });
     const watch = page.getByTestId('live-detail-watch');
-    await watch.click({ timeout: 15_000 });
+    await dismissOverlays();
+    await watch.click({ timeout: 15_000 }).catch(async () => { await dismissOverlays(); await watch.click({ timeout: 15_000 }); });
     await page.locator('.pb-backdrop').first().waitFor({ state: 'visible', timeout: 30_000 });
     await page.waitForTimeout(6_000); // marge de résolution/lecture
     // Le badge permanent (popup intrusive) est SUPPRIMÉ : il ne doit plus
