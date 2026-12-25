@@ -3273,6 +3273,11 @@ async function handleLiveStream(req, res, slug, u) {
   const ordered = prefer
     ? [...allSources].sort((a, b) => (String(a.slug) === prefer ? -1 : String(b.slug) === prefer ? 1 : 0))
     : allSources;
+  // Phase 5.1 (P0-1) — active_source ASSAINI : les objets sources internes
+  // portent player_url (clé Northlive en query string) pour les sondes
+  // serveur — jamais exposé au client. Slug/label/qualité suffisent au
+  // sélecteur de sources du lecteur.
+  const activeSourceShape = (s) => ({ slug: s.slug, source: s.source, label: s.label, quality: s.quality });
   const tried = [];
   for (const s of ordered.slice(0, 5)) {
     const sSlug = String(s.slug || '').replace(/^nl-/, '');
@@ -3287,7 +3292,7 @@ async function handleLiveStream(req, res, slug, u) {
       if (v.ok) {
         return send(res, 200, JSON.stringify({
           ok: true, url: v.url, referer_required: true, expires_at: v.expires_at,
-          active_source: s, sources: tried.concat({ slug: s.slug, source: s.source, label: s.label || sSlug, ok: true }).concat((v.sources || []).filter((t) => t.ok && t.slug !== s.slug)),
+          active_source: activeSourceShape(s), sources: tried.concat({ slug: s.slug, source: s.source, label: s.label || sSlug, ok: true }).concat((v.sources || []).filter((t) => t.ok && t.slug !== s.slug)),
           upstream_tried: v.sources || [],
         }), liveCors());
       }
@@ -3299,7 +3304,7 @@ async function handleLiveStream(req, res, slug, u) {
       if (probe.ok) {
         return send(res, 200, JSON.stringify({
           ok: true, url: s.player_url || c.player_url || '', referer_required: false, expires_at: null, source: 'paratv',
-          active_source: s, sources: tried.concat({ slug: s.slug, source: 'paratv', label: s.label || sSlug, ok: true }),
+          active_source: activeSourceShape(s), sources: tried.concat({ slug: s.slug, source: 'paratv', label: s.label || sSlug, ok: true }),
         }), { ...liveCors(), 'Cache-Control': 'public, max-age=60' });
       }
       tried.push({ slug: s.slug, source: 'paratv', label: s.label || sSlug, ok: false, reason: probe.reason });
