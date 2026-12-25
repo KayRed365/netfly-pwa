@@ -18,6 +18,27 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'dist');
 const PORT = Number(process.env.PORT) || 3000;
 const INDEX = path.join(ROOT, 'index.html');
 
+// Phase 4 (Bloc 1) — CHIEN DE GARDE d'évent-boucle (crash-only). Deux gels
+// complets du process ont été constatés en PRODUCTION (24/12 ~19:17 → 21:36
+// et 25/12 ~03:30) : conteneur resté « SUCCESS » mais plus AUCUNE sortie ni
+// réponse — reproduit sur le code Phase 3.5 comme sur la Phase 4, la cause
+// profonde (blocage silencieux) reste à identifier. Défense assumée et bornée
+// : si la boucle d'événements ne bat plus pendant 20 s, on quitte avec un
+// code non nul — Railway redémarre le déploiement (liveness retries) au lieu
+// de laisser l'app gelée des heures. Un redémarrage coûte quelques secondes
+// de préchauffage ; un gel permanent coûte une indisponibilité totale.
+let watchdogBeat = Date.now();
+let watchdogFreezes = 0;
+setInterval(() => {
+  const lag = Date.now() - watchdogBeat;
+  watchdogBeat = Date.now();
+  if (lag > 20_000) {
+    watchdogFreezes += 1;
+    console.error(`[watchdog] boucle d'événements gelée ${(lag / 1000).toFixed(1)} s (gel n°${watchdogFreezes}) — sortie forcée pour redémarrage Railway`);
+    process.exit(1);
+  }
+}, 5_000).unref();
+
 // === BFF (Backend-For-Frontend) ========================================
 // Le navigateur ne voit JAMAIS la clé d'API. Il appelle notre propre domaine
 // sur /api/*, et c'est ce serveur qui ajoute l'en-tête X-API-Key avant de
@@ -2587,6 +2608,16 @@ async function handleLiveTrending(req, res) {
 // IMDb TV. Un événement sans chaîne reste affiché « à venir » sans CTA lecture.
 const SPORTSDB_KEY = (process.env.SPORTSDB_KEY || '123').trim();
 const hotEventsCache = { t: 0, v: null };
+// Phase 4 (Bloc 2) — GARDE anti-chevauchement : les reconstrutions trop lentes
+// se chevauchaient (interval 4 min + requêtes clientes), multipliant sondes et
+// connexions amont — une seule reconstruction à la fois désormais.
+let hotEventsInflight = null;
+async function fetchHotEvents() {
+  if (hotEventsCache.v && Date.now() - hotEventsCache.t < 10 * 60_000) return hotEventsCache.v;
+  if (hotEventsInflight) return hotEventsInflight;
+  hotEventsInflight = fetchHotEventsInner().finally(() => { hotEventsInflight = null; });
+  return hotEventsInflight;
+}
 async function fetchJsonSafe(url, timeoutMs = 12_000) {
   try {
     const r = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': NORTHLIVE_UA }, signal: AbortSignal.timeout(timeoutMs) });
@@ -2694,8 +2725,9 @@ function matchScoreOf(kind, hits, toks) {
   return Math.min(0.1 + 0.6 * (hits / denom), 0.7);
 }
 
-async function fetchHotEvents() {
+async function fetchHotEventsInner() {
   if (hotEventsCache.v && Date.now() - hotEventsCache.t < 10 * 60_000) return hotEventsCache.v;
+  const t0 = Date.now();
   const nowSec = Math.floor(Date.now() / 1000);
   const seen = new Set();
   const evs = [];
@@ -2955,6 +2987,7 @@ async function fetchHotEvents() {
   const v = { total: hero.length, items: hero.slice(0, 16), server_now: nowSec };
   hotEventsCache.t = Date.now();
   hotEventsCache.v = v;
+  console.log(`[live] hot-events reconstruit en ${((Date.now() - t0) / 1000).toFixed(1)} s : ${v.total} événements (${probedCount} sondés, ${v.items.length} servis)`);
   return v;
 }
 // Phase 4 (Bloc 1) — READINESS : dépendances plafonnées, jamais bloquantes.
@@ -3464,6 +3497,7 @@ http.createServer((req, res) => {
       live: Boolean(API_UPSTREAM && API_KEY),
       northlive: Boolean(NORTHLIVE_API_KEY),
       sidecar: nlSidecarUp,
+      watchdog_freezes: watchdogFreezes,
     }), { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   }
   if (pathname === '/ready') return void handleReady(res);

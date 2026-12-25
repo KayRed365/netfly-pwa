@@ -55,10 +55,11 @@ test.describe('Phase 4 — fiabilité (prod réelle)', () => {
   // ------------------------------------------------------------------
   test('p4-b · hot-events : sport_status + broadcast présents et cohérents', async () => {
     const d = await api<{ total: number; items: Array<{ title: string; start: number; stop: number; sport_status?: string; status_source?: string; broadcast?: string; match_kind?: string; match_score?: number; channels?: unknown[] }> }>('/api/v2/live/hot-events');
-    test.skip(d.items.length === 0, 'aucun événement chaud ce jour (sources externes vides) — skip justifié');
+    const items = d.data?.items || [];
+    test.skip(items.length === 0, 'aucun événement chaud ce jour (sources externes vides) — skip justifié');
     const STATUSES = ['upcoming', 'live', 'finished', 'postponed', 'unknown'];
     const BROADCASTS = ['confirmed', 'potential', 'unavailable', 'unverified'];
-    for (const ev of d.items) {
+    for (const ev of items) {
       expect(STATUSES, `sport_status « ${ev.sport_status} » valide pour « ${ev.title} »`).toContain(ev.sport_status);
       expect(BROADCASTS, `broadcast « ${ev.broadcast} » valide pour « ${ev.title} »`).toContain(ev.broadcast);
       // 7.2 : un événement FINI ne revient jamais dans le hero (les finis
@@ -69,13 +70,13 @@ test.describe('Phase 4 — fiabilité (prod réelle)', () => {
         expect(['source', 'epg'], `live « ${ev.title} » adossé à la source ou l'EPG (status_source=${ev.status_source})`).toContain(ev.status_source);
       }
       // Diffusion confirmée ⇒ au moins une chaîne jouable promue ; broadcast
-      // unavailable ⇒ aucune chaîne (CTA retiré) — cohérence des 2 dimensions.
+      // unavailable/unverified ⇒ aucune chaîne (CTA retiré) — cohérence.
       const chCount = (ev.channels || []).length;
       if (ev.broadcast === 'confirmed' || ev.broadcast === 'potential') expect(chCount, `broadcast ${ev.broadcast} ⇒ chaîne promue pour « ${ev.title} »`).toBeGreaterThan(0);
       if (ev.broadcast === 'unavailable' || ev.broadcast === 'unverified') expect(chCount, `broadcast ${ev.broadcast} ⇒ pas de CTA pour « ${ev.title} »`).toBe(0);
     }
-    const kinds = new Set(d.items.map((e) => e.match_kind));
-    console.log(`[p4] hot-events total=${d.total} · statuts=${d.items.map((e) => e.sport_status).join(',')} · kinds=${[...kinds].join(',')}`);
+    const kinds = new Set(items.map((e) => e.match_kind));
+    console.log(`[p4] hot-events total=${d.data?.total} · statuts=${items.map((e) => e.sport_status).join(',')} · kinds=${[...kinds].join(',')}`);
   });
 
   // ------------------------------------------------------------------
@@ -116,7 +117,17 @@ test.describe('Phase 4 — fiabilité (prod réelle)', () => {
   // ------------------------------------------------------------------
   test('p4-e · lecteur : plus de badge permanent « Sources : N » pendant la lecture', async ({ page }) => {
     await page.goto('/live', { waitUntil: 'domcontentloaded', timeout: 60_000 });
-    await page.getByTestId('live-tab-grid').click();
+    // Session invité VIERGE : le vrai flux d'onboarding affiche le voile
+    // « version cinéma » puis les Conditions d'utilisation — on le suit
+    // comme un vrai visiteur (fermer, cocher, accepter) avant de naviguer.
+    const cineClose = page.getByRole('button', { name: 'Fermer' }).first();
+    if (await cineClose.count()) await cineClose.click({ timeout: 5_000 }).catch(() => {});
+    const termsCb = page.getByRole('checkbox', { name: /j'ai lu et j'accepte/i }).first();
+    if (await termsCb.count()) {
+      await termsCb.check({ timeout: 5_000 }).catch(() => {});
+      await page.getByRole('button', { name: /accepter et continuer/i }).click({ timeout: 5_000 }).catch(() => {});
+    }
+    await page.getByTestId('live-tab-grid').click({ timeout: 30_000 });
     const card = page.locator('.grid-channels [data-testid="live-card"]').first();
     await card.waitFor({ state: 'visible', timeout: 60_000 });
     await card.click();
