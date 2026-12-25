@@ -2614,6 +2614,95 @@ async function handleLiveTrending(req, res) {
 // partageant des mots-clés significatifs (équipes / combattants) — comme un
 // IMDb TV. Un événement sans chaîne reste affiché « à venir » sans CTA lecture.
 const SPORTSDB_KEY = (process.env.SPORTSDB_KEY || '123').trim();
+
+// --- Phase 5.1 (P1-4) — observabilité TheSportsDB --------------------------
+// Ambiguïté levée : chaque appel est loggé ([thesportsdb] HTTP {status} en
+// {ms}) et compté (fenêtre du jour) — /api/v2/live/status expose les compteurs
+// pour mesurer si la clé publique 123 est rate-limitée en prod (>100/j ?).
+const sportsdbStats = { day: '', calls: 0, errors: 0, last_status: null, last_ms: null };
+function sportsdbStamp() {
+  const d = new Date().toISOString().slice(0, 10);
+  if (sportsdbStats.day !== d) { sportsdbStats.day = d; sportsdbStats.calls = 0; sportsdbStats.errors = 0; }
+}
+async function fetchSportsDb(url, timeoutMs = 12_000) {
+  const t0 = Date.now();
+  sportsdbStamp();
+  let status = 0;
+  try {
+    const r = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': NORTHLIVE_UA }, signal: AbortSignal.timeout(timeoutMs) });
+    status = r.status;
+    if (!r.ok) return null;
+    return await r.json();
+  } catch { status = 0; return null; }
+  finally {
+    const ms = Date.now() - t0;
+    sportsdbStats.calls += 1;
+    sportsdbStats.last_status = status;
+    sportsdbStats.last_ms = ms;
+    if (!status || status >= 400) sportsdbStats.errors += 1;
+    const kind = url.includes('eventshighlights') ? 'eventshighlights' : url.includes('eventsday') ? 'eventsday' : 'autre';
+    console.log(`[thesportsdb] HTTP ${status || 'échec'} en ${ms} ms clé=${SPORTSDB_KEY} · ${kind} (jour : ${sportsdbStats.calls} appels, ${sportsdbStats.errors} erreurs)`);
+  }
+}
+
+// --- Phase 5.1 (P1-1a) — vidéos récap RÉELLES ------------------------------
+// Sources retenues (audit réel 25/12) : TheSportsDB eventshighlights.php
+// (primaire — strVideo YouTube réel, correspondance EXACTE par idEvent) puis
+// Dailymotion API (repli, sans clé, validé par tokens d'équipes). ScoreBat
+// (403 sans token) et YouTube search.list (403 sans clé) écartés.
+// AUCUNE vidéo téléchargée/stockée : métadonnées seulement (URL embed +
+// miniature), cache 24 h par événement — y compris les résultats négatifs
+// (évite de re-chercher toutes les 30 min un résumé inexistant).
+const recapVideoCache = new Map(); // clé événement → { t, val }
+const RECAP_VIDEO_TTL = 24 * 3600_000;
+const RECAP_DM_BUDGET = 8; // recherches Dailymotion max par reconstruction
+function recapVideoGet(key) {
+  const e = recapVideoCache.get(key);
+  return e && Date.now() - e.t < RECAP_VIDEO_TTL ? e.val : undefined;
+}
+function recapVideoSet(key, val) {
+  recapVideoCache.set(key, { t: Date.now(), val });
+  // bornage mémoire : au-delà de 400 entrées, on purge les plus anciennes.
+  if (recapVideoCache.size > 400) for (const k of [...recapVideoCache.keys()].slice(0, 100)) recapVideoCache.delete(k);
+}
+function youtubeEmbedOf(url) {
+  const s = String(url || '');
+  const m = s.match(/^https?:\/\/(?:www\.)?youtube\.com\/watch\?(?:[^#]*&)?v=([\w-]{11})/i) || s.match(/^https?:\/\/(?:www\.)?youtu\.be\/([\w-]{11})/i);
+  return m ? `https://www.youtube-nocookie.com/embed/${m[1]}?autoplay=1&rel=0` : null;
+}
+function dailymotionEmbedOf(url) {
+  const m = String(url || '').match(/dailymotion\.com\/(?:video|embed\/video)\/([a-zA-Z0-9]+)/i);
+  return m ? `https://www.dailymotion.com/embed/video/${m[1]}?autoplay=1` : null;
+}
+async function dailymotionRecapSearch(ev) {
+  const teams = (ev.teams || []).filter(Boolean);
+  if (teams.length < 2) return null;
+  const q = `${teams[0]} ${teams[1]} highlights`;
+  const d = await fetchJsonSafe(`https://api.dailymotion.com/videos?search=${encodeURIComponent(q)}&fields=id,title,thumbnail_360_url,duration,url&limit=5`, 8000);
+  const list = (d && d.list) || [];
+  // Anti-faux-positif : le titre doit contenir le token DISTINCTIF (le plus
+  // long) de CHAQUE équipe — « Real Madrid vs Barcelona » ne gagne jamais un
+  // match de « Real Sociedad vs Barcelona ».
+  const tokensOf = (t) => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4);
+  const strong = (t) => tokensOf(t).sort((a, b) => b.length - a.length)[0] || '';
+  const s0 = strong(teams[0]);
+  const s1 = strong(teams[1]);
+  if (!s0 || !s1) return null;
+  for (const v of list) {
+    const title = String(v.title || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    if (!title.includes(s0) || !title.includes(s1)) continue;
+    const embed = dailymotionEmbedOf(v.url);
+    if (!embed) continue;
+    return {
+      video: String(v.url),
+      embed_url: embed,
+      video_source: 'dailymotion',
+      video_thumb: String(v.thumbnail_360_url || ''),
+      video_duration_s: Number(v.duration) || null,
+    };
+  }
+  return null;
+}
 const hotEventsCache = { t: 0, v: null };
 // Phase 4 (Bloc 2) — GARDE anti-chevauchement : les reconstrutions trop lentes
 // se chevauchaient (interval 4 min + requêtes clientes), multipliant sondes et
@@ -2770,7 +2859,7 @@ async function fetchHotEventsInner() {
         const k = mark(p[2], p[0]);
         if (!seen.has(k)) {
           seen.add(k);
-          evs.push({ title: p[2], start: p[0], stop: p[1], sport: 'Sport', league: '', image: p[5] || '', fighters: [], teams: [], direct: chan });
+          evs.push({ title: p[2], start: p[0], stop: p[1], sport: 'Sport', league: '', image: p[5] || '', fighters: [], teams: [], direct: chan, source: 'epg' });
         }
       }
     }
@@ -2781,7 +2870,7 @@ async function fetchHotEventsInner() {
   const days = [0, 1].map((d) => new Date(Date.now() + d * 86_400_000).toISOString().slice(0, 10));
   const sports = ['Fighting', 'Soccer', 'Rugby', 'Basketball', 'Ice Hockey', 'American Football'];
   const jobs = [];
-  for (const d of days) for (const s of sports) jobs.push(fetchJsonSafe(`https://www.thesportsdb.com/api/v1/json/${SPORTSDB_KEY}/eventsday.php?d=${d}&s=${encodeURIComponent(s)}`));
+  for (const d of days) for (const s of sports) jobs.push(fetchSportsDb(`https://www.thesportsdb.com/api/v1/json/${SPORTSDB_KEY}/eventsday.php?d=${d}&s=${encodeURIComponent(s)}`));
   const results = await Promise.allSettled(jobs);
   for (const r of results) {
     const list = r.status === 'fulfilled' && r.value ? (r.value.events || []) : [];
@@ -2805,6 +2894,11 @@ async function fetchHotEventsInner() {
         sport: String(e.strSport || ''), league: String(e.strLeague || ''),
         image: e.strThumb || e.strPoster || e.strBanner || '',
         teams: [e.strHomeTeam, e.strAwayTeam].filter(Boolean).map((t) => String(t)),
+        // Phase 5.1 (P1-3) — provenance réelle de l'événement (audit/observabilité).
+        source: 'thesportsdb',
+        // Phase 5.1 (P1-1a) — idEvent conserve la correspondance exacte avec
+        // eventshighlights.php (strVideo réel) — jamais une recherche floue.
+        id: e.idEvent || null,
         // Phase 3.5 (Bloc 1.2) — diffuseur déclaré par la source (rarement
         // renseigné sur v1, mais PRIMÉ quand il l'est).
         station: [e.strTVStation, e.strChannel].filter(Boolean).map((s) => String(s).trim()).filter(Boolean).join(' / '),
@@ -2844,7 +2938,7 @@ async function fetchHotEventsInner() {
     }
     if (ts < nowSec - 3 * 3600) continue;
     seen.add(k);
-    evs.push({ title, start: ts, stop: ts + 4 * 3600, sport: 'Fighting', league: 'UFC', image: '', fighters: competitors, teams: [], station, declared: espnDeclared, postponed: espnPostponed });
+    evs.push({ title, start: ts, stop: ts + 4 * 3600, sport: 'Fighting', league: 'UFC', image: '', fighters: competitors, teams: [], station, declared: espnDeclared, postponed: espnPostponed, source: 'espn' });
   }
   // 4) Événement → chaîne (Phase 3.5, Bloc 1.2) — ordre de PRESSION :
   //    (a) les événements nés de NOTRE EPG portent déjà leur chaîne (certaine) ;
@@ -2864,6 +2958,7 @@ async function fetchHotEventsInner() {
       out.push({
         title: ev.title, sport: ev.sport, league: ev.league,
         start: ev.start, stop: ev.stop, image: ev.image || '', fighters: ev.fighters || [],
+        source: ev.source || 'unknown',
         sport_status: st.status, status_source: st.source,
         match_kind: 'epg', match_score: matchScoreOf('epg'),
         channels: [{ ...liveChannelShape(ev.direct), epg_match: { title: ev.title, start: ev.start, stop: ev.stop } }],
@@ -2875,6 +2970,7 @@ async function fetchHotEventsInner() {
       return {
         title: ev.title, sport: ev.sport, league: ev.league,
         start: ev.start, stop: ev.stop, image: ev.image || '', fighters: ev.fighters || [],
+        source: ev.source || 'unknown',
         sport_status: st.status, status_source: st.source,
         match_kind: kind, match_score: score,
         channels,
@@ -3052,7 +3148,7 @@ async function fetchRecaps() {
   const days = [1, 0].map((d) => new Date(Date.now() - d * 86_400_000).toISOString().slice(0, 10));
   const sports = ['Fighting', 'Soccer', 'Rugby', 'Basketball', 'Ice Hockey', 'American Football'];
   const jobs = [];
-  for (const d of days) for (const s of sports) jobs.push(fetchJsonSafe(`https://www.thesportsdb.com/api/v1/json/${SPORTSDB_KEY}/eventsday.php?d=${d}&s=${encodeURIComponent(s)}`));
+  for (const d of days) for (const s of sports) jobs.push(fetchSportsDb(`https://www.thesportsdb.com/api/v1/json/${SPORTSDB_KEY}/eventsday.php?d=${d}&s=${encodeURIComponent(s)}`));
   const results = await Promise.allSettled(jobs);
   for (const r of results) {
     const list = r.status === 'fulfilled' && r.value ? (r.value.events || []) : [];
@@ -3073,6 +3169,9 @@ async function fetchRecaps() {
         title,
         sport: String(e.strSport || ''), league: String(e.strLeague || ''),
         start: ts, finished_at: ts,
+        // Phase 5.1 (P1-1a) — idEvent : correspondance EXACTE avec les
+        // eventshighlights (strVideo réel), jamais une recherche floue.
+        id: e.idEvent || null,
         teams: [e.strHomeTeam, e.strAwayTeam].filter(Boolean).map((t) => String(t)),
         score: (hs !== null && hs !== undefined && as !== null && as !== undefined) ? { home: Number(hs), away: Number(as) } : null,
         status_declared: declared || null,
@@ -3109,6 +3208,42 @@ async function fetchRecaps() {
       }
     }
   } catch { /* EPG indisponible : les recaps TheSportsDB restent servis */ }
+  // --- Phase 5.1 (P1-1a) — VIDÉOS RÉELLES (embeds externes uniquement) ------
+  // 1) TheSportsDB eventshighlights.php : correspondance EXACTE par idEvent →
+  //    strVideo (YouTube) + strThumb. 2) Repli Dailymotion (sans clé, budget
+  //    8 recherches/reconstruction) validé par tokens d'équipes. 3) Cache 24 h
+  //    par événement (y compris négatif). Jamais d'URL fabriquée : sans vidéo
+  //    réelle, video/embed_url restent null et l'UI désactive le bouton.
+  {
+    const hlResults = await Promise.allSettled(days.map((d) => fetchSportsDb(`https://www.thesportsdb.com/api/v1/json/${SPORTSDB_KEY}/eventshighlights.php?d=${d}`, 8000)));
+    const byId = new Map();
+    for (const r of hlResults) {
+      const list = r.status === 'fulfilled' && r.value ? (r.value.tvhighlights || []) : [];
+      for (const h of list) if (h.idEvent && /^https?:\/\/\S+$/.test(String(h.strVideo || ''))) byId.set(String(h.idEvent), h);
+    }
+    let dmBudget = RECAP_DM_BUDGET;
+    for (const ev of out) {
+      const key = `${liveNorm(ev.title)}@${Math.floor(ev.start / 1800)}`;
+      const cached = recapVideoGet(key);
+      if (cached !== undefined) { Object.assign(ev, cached || {}); continue; }
+      const h = ev.id ? byId.get(String(ev.id)) : null;
+      if (h) {
+        const embed = youtubeEmbedOf(h.strVideo);
+        if (embed) {
+          const val = { video: String(h.strVideo), embed_url: embed, video_source: 'thesportsdb', video_thumb: String(h.strThumb || ev.image || ''), video_duration_s: null };
+          recapVideoSet(key, val);
+          Object.assign(ev, val);
+          continue;
+        }
+      }
+      if (dmBudget > 0 && (ev.teams || []).length >= 2) {
+        dmBudget -= 1;
+        const found = await dailymotionRecapSearch(ev).catch(() => null);
+        if (found) { recapVideoSet(key, found); Object.assign(ev, found); }
+        else recapVideoSet(key, null); // négatif mis en cache 24 h
+      }
+    }
+  }
   out.sort((a, b) => b.finished_at - a.finished_at);
   const v = { total: out.length, items: out.slice(0, 40), server_now: nowSec };
   recapsCache.t = Date.now();
@@ -3451,6 +3586,8 @@ async function handleLiveStatus(req, res) {
     northlive_key: Boolean(NORTHLIVE_API_KEY),
     northlive_sidecar: nlSidecarUp,
     northlive_sidecar_error: nlSidecarError || null,
+    // Phase 5.1 (P1-4) — taux d'appel réel de la clé publique 123.
+    thesportsdb: { calls_today: sportsdbStats.calls, errors_today: sportsdbStats.errors, last_status: sportsdbStats.last_status, last_ms: sportsdbStats.last_ms },
   }), { ...liveCors(), 'Cache-Control': 'no-store' });
 }
 // =========================================================================

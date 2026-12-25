@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Radio, Search, ChevronDown, ChevronLeft, ChevronRight, Globe, Tv, CalendarClock, LayoutGrid, Sparkles, Play, History } from 'lucide-react';
+import { Radio, Search, ChevronDown, ChevronLeft, ChevronRight, Globe, Tv, CalendarClock, LayoutGrid, Sparkles, Play, History, X } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import ChannelCard, { CountryFlag } from '@/components/ui/channel-card';
 import { ChannelCardSkeleton } from '@/components/ui/custom-skeleton';
@@ -63,6 +63,9 @@ export default function LiveTV() {
   // l'onglet (chargement différé, aucune requête au boot de la page).
   const [recaps, setRecaps] = useState<LiveRecap[] | null>(null);
   const [recapsLoading, setRecapsLoading] = useState(false);
+  // Phase 5.1 (P1-1b) — le bouton « Revoir » ouvre le MODAL iframe du résumé
+  // (YouTube/Dailymotion, lazy) — plus jamais openChannel ni Live TV.
+  const [recapVideo, setRecapVideo] = useState<LiveRecap | null>(null);
   useEffect(() => {
     if (tab !== 'recaps' || recaps !== null || recapsLoading) return;
     setRecapsLoading(true);
@@ -866,11 +869,17 @@ export default function LiveTV() {
             ) : (
               <div className="grid-channels" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))' }}>
                 {recaps.slice(0, 24).map((r, i) => (
-                  <article key={`${r.title}-${r.finished_at}-${i}`} className="glass overflow-hidden rounded-[18px]" data-testid="live-recap-card">
-                    {r.image ? (
-                      <img src={r.image} alt="" loading="lazy" decoding="async" className="h-32 w-full object-cover" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} />
-                    ) : null}
-                    <div className="p-3">
+                  <article key={`${r.title}-${r.finished_at}-${i}`} className="glass overflow-hidden rounded-[18px] flex flex-col" data-testid="live-recap-card">
+                    {/* Phase 5.1 (P1-1c) — emplacement image à hauteur FIXE : les
+                        cartes ne se déforment plus. Le dégradé Netfly est TOUJOURS
+                        derrière l'image : image absente ou en erreur → placeholder
+                        (plus jamais onError→display:none qui cassait la carte). */}
+                    <div className="live-recap-thumb" data-testid="live-recap-thumb">
+                      {(r.video_thumb || r.image) ? (
+                        <img src={r.video_thumb || r.image} alt="" loading="lazy" decoding="async" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} />
+                      ) : null}
+                    </div>
+                    <div className="p-3 flex-1 flex flex-col">
                       <p className="text-[12px] font-semibold text-[var(--gold-bright,#e8b64c)]">
                         {r.sport}{r.league ? ` · ${r.league}` : ''}
                       </p>
@@ -883,16 +892,25 @@ export default function LiveTV() {
                         <p className="mt-1 text-[12px] text-white/50">Score non communiqué par la source</p>
                       )}
                       <p className="mt-1 text-[12px] text-white/50">{formatDayHour(r.finished_at, nowSec)}{r.venue ? ` · ${r.venue}` : ''}</p>
-                      {r.video ? (
-                        <a href={r.video} target="_blank" rel="noreferrer" className="glass-button mt-2 !justify-center" data-testid="live-recap-video">
-                          Voir le résumé vidéo
-                        </a>
-                      ) : null}
-                      {r.channel ? (
-                        <button type="button" className="glass-button glass-gold mt-2 !justify-center" onClick={() => openChannel(r.channel as never)} data-testid="live-recap-channel">
-                          <Play className="h-4 w-4 fill-current" strokeWidth={1.8} /> Revoir sur {r.channel.name}
-                        </button>
-                      ) : null}
+                      <div className="mt-auto flex flex-col gap-2 pt-2">
+                        {/* P1-1b — « Revoir » = RÉSUMÉ vidéo uniquement. Avec embed →
+                            modal iframe (lazy, autoplay) ; sans vidéo réelle → bouton
+                            désactivé honnête. JAMAIS openChannel ici. */}
+                        {r.embed_url ? (
+                          <button type="button" className="glass-button glass-gold !justify-center" data-testid="live-recap-video" onClick={() => setRecapVideo(r)}>
+                            <Play className="h-4 w-4 fill-current" strokeWidth={1.8} /> Revoir le résumé
+                          </button>
+                        ) : (
+                          <button type="button" className="glass-button !justify-center opacity-50" data-testid="live-recap-video-missing" aria-disabled="true" disabled title="Résumé vidéo non disponible">
+                            Résumé vidéo non disponible
+                          </button>
+                        )}
+                        {r.channel ? (
+                          <button type="button" className="glass-button !justify-center" onClick={() => openChannel(r.channel as never)} data-testid="live-recap-channel">
+                            <Tv className="h-4 w-4" strokeWidth={1.8} /> Voir la chaîne · {r.channel.name}
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
                   </article>
                 ))}
@@ -901,6 +919,41 @@ export default function LiveTV() {
           </section>
         )}
       </main>
+
+      {/* Phase 5.1 (P1-1b) — MODAL résumé vidéo : iframe externes YouTube-nocookie /
+          Dailymotion (lazy + autoplay) — la vidéo reste sur sa plateforme, aucune
+          donnée vidéo ne passe par Netfly ; fermeture par ×, Échap ou clic voile. */}
+      {recapVideo && (
+        <div
+          className="recap-video-veil"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Résumé : ${recapVideo.title}`}
+          data-testid="recap-video-modal"
+          onClick={(e) => { if (e.target === e.currentTarget) setRecapVideo(null); }}
+        >
+          <div className="recap-video-card glass">
+            <div className="recap-video-head">
+              <p className="text-[14px] font-semibold leading-snug text-white">{recapVideo.title}</p>
+              <button type="button" className="glass-icon !h-9 !w-9" onClick={() => setRecapVideo(null)} aria-label="Fermer" data-testid="recap-video-close">
+                <X className="h-4 w-4" strokeWidth={1.8} />
+              </button>
+            </div>
+            <iframe
+              src={recapVideo.embed_url || undefined}
+              loading="lazy"
+              allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+              allowFullScreen
+              title={`Résumé : ${recapVideo.title}`}
+              className="recap-video-frame"
+              data-testid="recap-video-iframe"
+            />
+            <p className="recap-video-src">
+              Résumé hébergé par {recapVideo.video_source === 'dailymotion' ? 'Dailymotion' : 'YouTube'} · vidéo externe — Netfly ne stocke aucune vidéo.
+            </p>
+          </div>
+        </div>
+      )}
 
       {selectedChannel && !showWatchPartyModal && (
         <ErrorBoundary

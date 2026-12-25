@@ -199,12 +199,22 @@ export interface LiveRecap {
   league: string;
   start: number;
   finished_at: number;
+  /** idEvent TheSportsDB (correspondance exacte avec les highlights). */
+  id?: string | null;
   teams: string[];
   score: { home: number; away: number } | null;
   status_declared: string | null;
   venue: string | null;
   image: string;
+  /** URL source du résumé (YouTube/Dailymotion) — jamais fabriquée. */
   video: string | null;
+  /** Phase 5.1 (P1-1) — URL d'embed prête pour l'iframe du modal. */
+  embed_url?: string | null;
+  /** Provenance réelle de la vidéo. */
+  video_source?: 'thesportsdb' | 'dailymotion' | null;
+  /** Miniature dédiée au résumé (peut différer de image). */
+  video_thumb?: string | null;
+  video_duration_s?: number | null;
   /** Retransmission terminée de notre catalogue (rediffusion possible). */
   channel?: LiveChannel;
 }

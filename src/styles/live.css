@@ -748,3 +748,61 @@ html.flip-enabled .live-flip:focus-within .live-card-preview-shade { opacity: 1;
   font-size: 11.5px; color: rgba(255,255,255,.45);
   font-variant-numeric: tabular-nums;
 }
+
+/* ==== Phase 5.1 (P1-1) — cartes récaps + modal résumé vidéo ================ */
+/* Emplacement image à hauteur FIXE (180 px) : le dégradé Netfly est toujours
+   derrière l'image — image absente ou en erreur → placeholder propre, les
+   cartes ne se déforment plus et les boutons ne montent plus. */
+.live-recap-thumb {
+  position: relative;
+  height: 180px;
+  flex: none;
+  overflow: hidden;
+  background:
+    linear-gradient(140deg, rgba(210, 174, 109, .16), rgba(210, 174, 109, .04) 42%, rgba(0, 0, 0, .0)),
+    linear-gradient(180deg, #161616, #0b0b0b);
+}
+.live-recap-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+/* Modal résumé vidéo : iframe YouTube-nocookie / Dailymotion, 16/9, la vidéo
+   reste sur sa plateforme (aucune donnée vidéo via Netfly). */
+.recap-video-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 96;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(4, 4, 4, .8);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.recap-video-card {
+  width: min(880px, 100%);
+  border-radius: 18px;
+  padding: 14px 16px 12px;
+}
+.recap-video-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.recap-video-frame {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 0;
+  border-radius: 12px;
+  background: #000;
+}
+.recap-video-src {
+  margin-top: 8px;
+  text-align: center;
+  font-size: 11px;
+  color: rgba(255, 255, 255, .45);
+}
