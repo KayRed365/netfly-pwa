@@ -2620,20 +2620,33 @@ const SPORTSDB_KEY = (process.env.SPORTSDB_KEY || '123').trim();
 // {ms}) et compté (fenêtre du jour) — /api/v2/live/status expose les compteurs
 // pour mesurer si la clé publique 123 est rate-limitée en prod (>100/j ?).
 const sportsdbStats = { day: '', calls: 0, errors: 0, last_status: null, last_ms: null };
+const sportsdbCache = new Map(); // url → { t, data } (réponses réelles)
+const SPORTSDB_CACHE_TTL = 10 * 60_000;
+const SPORTSDB_STALE_TTL = 90 * 60_000;
 function sportsdbStamp() {
   const d = new Date().toISOString().slice(0, 10);
   if (sportsdbStats.day !== d) { sportsdbStats.day = d; sportsdbStats.calls = 0; sportsdbStats.errors = 0; }
 }
 async function fetchSportsDb(url, timeoutMs = 12_000) {
+  // Phase 5.1 (P1-4) — cache partagé + stale-while-error : eventsday est
+  // appelé par DEUX pipelines (hot-events toutes les ~10 min + recaps toutes
+  // les 30 min) avec les MÊMES URL — sans partage, ~40 appels/30 min ont
+  // déclenché des 429 RÉELS le 25/12 (compteur : last_status=429) et les
+  // récaps perdaient tous leurs événements TheSportsDB. Cache 10 min (zéro
+  // appel) puis, sur 429/échec, serve de la dernière valeur RÉELLE reçue
+  // (< 90 min) — jamais une donnée inventée, uniquement des données déjà
+  // reçues de la source.
+  const cached = sportsdbCache.get(url);
+  if (cached && Date.now() - cached.t < SPORTSDB_CACHE_TTL) return cached.data;
   const t0 = Date.now();
   sportsdbStamp();
   let status = 0;
+  let data = null;
   try {
     const r = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': NORTHLIVE_UA }, signal: AbortSignal.timeout(timeoutMs) });
     status = r.status;
-    if (!r.ok) return null;
-    return await r.json();
-  } catch { status = 0; return null; }
+    if (r.ok) data = await r.json();
+  } catch { status = 0; }
   finally {
     const ms = Date.now() - t0;
     sportsdbStats.calls += 1;
@@ -2643,6 +2656,16 @@ async function fetchSportsDb(url, timeoutMs = 12_000) {
     const kind = url.includes('eventshighlights') ? 'eventshighlights' : url.includes('eventsday') ? 'eventsday' : 'autre';
     console.log(`[thesportsdb] HTTP ${status || 'échec'} en ${ms} ms clé=${SPORTSDB_KEY} · ${kind} (jour : ${sportsdbStats.calls} appels, ${sportsdbStats.errors} erreurs)`);
   }
+  if (data) {
+    sportsdbCache.set(url, { t: Date.now(), data });
+    if (sportsdbCache.size > 60) for (const k of [...sportsdbCache.keys()].slice(0, 20)) sportsdbCache.delete(k);
+    return data;
+  }
+  if (cached && Date.now() - cached.t < SPORTSDB_STALE_TTL) {
+    console.warn(`[thesportsdb] HTTP ${status} — serve de la valeur réelle en cache (${Math.round((Date.now() - cached.t) / 60_000)} min) pendant le rate-limit`);
+    return cached.data;
+  }
+  return null;
 }
 
 // --- Phase 5.1 (P1-1a) — vidéos récap RÉELLES ------------------------------
