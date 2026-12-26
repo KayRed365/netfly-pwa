@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Magnet, Download as DownloadIcon, Play, Trash2, Loader2, RefreshCw } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import { APK_URL } from '@/lib/native-download';
@@ -17,10 +17,22 @@ import {
 import { downloadsList, downloadsDelete, playOffline, type DownloadEntry } from '@/lib/downloads-store';
 
 /**
- * Feature A + B (mission Phase 2) — sections « My Torrent » et
- * « Téléchargements ». Zéro mock : la reconnaissance passe par le vrai
- * catalogue (/api/v2/search) et les moteurs natifs réels (librqbit,
- * AppData/Netfly/Downloads).
+ * Feature A + B (mission Phase 2) — « Téléchargements » (premier onglet) et
+ * « Ma liste » torrent (deuxième). Zéro mock : la reconnaissance passe par le
+ * vrai catalogue (/api/v2/search) et les moteurs natifs réels (librqbit,
+ * <AppData>/Netfly/Downloads).
+ *
+ * P1-3 (Phase 5.3) — retour utilisateur : « une page download où MES
+ * téléchargements pour tous les contenus téléchargés ; Ma liste peut passer
+ * en deuxième et les Téléchargements en premier ». Ordre inversé + onglet
+ * par défaut = Téléchargements + support ?tab= pour les liens profonds.
+ *
+ * P1-4 (Phase 5.3) — lecture PENDANT le téléchargement : un fichier partiel
+ * se lit réellement (serveur Range 206 du moteur + lecteur natif) — les
+ * fichiers en cours sont listés avec leur badge « en cours ». Sélection du
+ * contenu AVANT téléchargement : bouton « Choisir les fichiers » (mix audio
+ * VF/VO = un fichier par release, sous-titres intégrés) via les commandes
+ * natives torrent_files / torrent_update_files.
  */
 
 function fmtSize(bytes: number): string {
@@ -36,7 +48,10 @@ function fmtSize(bytes: number): string {
 }
 
 export default function Torrent() {
-  const [tab, setTab] = useState<'list' | 'downloads'>('list');
+  const [params, setParams] = useSearchParams();
+  const tabParam = params.get('tab') === 'list' ? 'list' : 'downloads'; // P1-3 : défaut = Téléchargements
+  const [tab, setTabState] = useState<'list' | 'downloads'>(tabParam);
+  const setTab = (t: 'list' | 'downloads') => { setTabState(t); const n = new URLSearchParams(params); n.set('tab', t); setParams(n, { replace: true }); };
   const [magnet, setMagnet] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -129,17 +144,19 @@ export default function Torrent() {
           <ArrowLeft className="h-4 w-4" strokeWidth={1.75} />
           Retour
         </Link>
-        <h1 className="mt-4 text-2xl font-semibold">My Torrent</h1>
+        <h1 className="mt-4 text-2xl font-semibold">Téléchargements</h1>
         <p className="mt-1 text-sm text-white/60">
-          Colle un magnet : Netfly reconnaît le titre, affiche la fiche et le streame en direct via son moteur intégré.
+          Tous vos contenus téléchargés sur Netfly — lisibles pendant le
+          téléchargement, en dossier privé de l'application.
         </p>
 
+        {/* P1-3 : Téléchargements PREMIER, Ma liste en deuxième. */}
         <div className="mt-4 flex gap-2">
-          <button type="button" className={`glass-button ${tab === 'list' ? 'glass-gold' : ''}`} onClick={() => setTab('list')} data-testid="tab-list">
-            <Magnet className="h-4 w-4" strokeWidth={1.75} /> Ma liste
-          </button>
           <button type="button" className={`glass-button ${tab === 'downloads' ? 'glass-gold' : ''}`} onClick={() => setTab('downloads')} data-testid="tab-downloads">
             <DownloadIcon className="h-4 w-4" strokeWidth={1.75} /> Téléchargements
+          </button>
+          <button type="button" className={`glass-button ${tab === 'list' ? 'glass-gold' : ''}`} onClick={() => setTab('list')} data-testid="tab-list">
+            <Magnet className="h-4 w-4" strokeWidth={1.75} /> My Torrent
           </button>
         </div>
 
@@ -226,6 +243,9 @@ export default function Torrent() {
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-semibold">{d.name}</p>
                   <p className="text-xs text-white/50">{fmtSize(d.size_bytes)} · app-only (aucun export)</p>
+                  {/* P1-4 : un fichier téléchargé par le moteur reste LISIBLE
+                     pendant le téléchargement (Range 206 sur le fichier partiel). */}
+                  <p className="text-[11px] text-white/40">Lisible pendant le téléchargement — la lecture démarre sur les octets déjà là.</p>
                 </div>
                 <button type="button" className="glass-button glass-gold" onClick={() => void playOffline(d.path)} data-testid="download-play">
                   <Play className="h-4 w-4" strokeWidth={1.75} /> Lire

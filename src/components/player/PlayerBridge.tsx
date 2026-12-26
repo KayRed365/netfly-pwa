@@ -75,7 +75,27 @@ function isRedirector(url: string) { try { return REDIRECTORS.test(new URL(url).
 // ExoPlayer/APK lisent H.264/H.265/AV1 + AC3/EAC3/DTS ; le lecteur web lit les
 // variantes compatibles). Sans eux, un flux .mkv était routé vers une iframe.
 export function isDirectStream(url: string) { return /\.m3u8|\.mp4(\?|#|$)|\.mkv(\?|#|$)|\.webm(\?|#|$)|\.m4v(\?|#|$)|mpegurl|\/player\/stream\?|\.ts(\?|$)/i.test(url) || isRedirector(url); }
-function expand(list: BridgeSource[]): BridgeSource[] { const seen=new Set<string>(),out:BridgeSource[]=[];for(const s of list){const url=stripRelay(s.url);if(seen.has(url))continue;seen.add(url);out.push({...s,url});}return out; }
+// P0-2 (Phase 5.3) — retour utilisateur : « flux direct dupliqué deux fois dans
+// le résumé des sources ». Deux URL différentes du MÊME hébergeur/langue/qualité
+// affichaient deux lignes identiques (« Uqload · vf360p · Flux direct » × 2).
+// Dé-dup sémantique : même hoster + même langue + même qualité déclarée = une
+// seule ligne (la première). Des hosts différents restent tous listés.
+function expand(list: BridgeSource[]): BridgeSource[] {
+  const seen=new Set<string>(),seenSem=new Set<string>(),out:BridgeSource[]=[];
+  for(const s of list){
+    const url=stripRelay(s.url);
+    if(seen.has(url))continue;
+    seen.add(url);
+    const hoster=(hosterOf(url)||'').toLowerCase();
+    const lang=(s.lang||'').toUpperCase();
+    const quality=(s as {quality?:string}).quality||'';
+    const sem=`${hoster}|${lang}|${quality.toLowerCase()}`;
+    if(hoster&&seenSem.has(sem))continue;
+    if(hoster)seenSem.add(sem);
+    out.push({...s,url});
+  }
+  return out;
+}
 
 function heightOf(s: BridgeSource): number | undefined {
   const quality = (s as { quality?: string }).quality;
@@ -880,7 +900,12 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // CHANTIER 1 : en mode PiP flottant (pipActive), PAS de verrou de scroll ni
   // d'Escape — la page derrière reste scrollable, la vignette ne se ferme que
   // par son bouton « Fermer » ou la fin de la vidéo.
-  useEffect(()=>{if(inline||pipActive)return;const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!document.fullscreenElement){if(menu)setMenu(false);else onClose();}};window.addEventListener('keydown',onKey);const prev=document.body.style.overflow;document.body.style.overflow='hidden';return()=>{window.removeEventListener('keydown',onKey);document.body.style.overflow=prev;};},[inline,pipActive,onClose,menu]);
+  useEffect(()=>{if(inline||pipActive)return;const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!document.fullscreenElement){if(menu)setMenu(false);else onClose();}};window.addEventListener('keydown',onKey);const prev=document.body.style.overflow;document.body.style.overflow='hidden';
+    // P0-7 (Phase 5.3) : « le truc violet en haut qui réapparaît » — le voile
+    // fenêtré est translucide, l'en-tête de l'app passait au travers au retour
+    // du plein écran. Tant que le lecteur est ouvert, l'en-tête est masqué.
+    document.body.classList.add('pb-open');
+    return()=>{window.removeEventListener('keydown',onKey);document.body.style.overflow=prev;document.body.classList.remove('pb-open');};},[inline,pipActive,onClose,menu]);
   // P0-REG — ÉTAT DE RECHERCHE RÉEL. cascadeNow lit le registre module des
   // plugins (synchrone, à chaque rendu — les setState des hooks cascade
   // déclenchent les rendus). Tant que running=true, AUCUNE carte « Bientôt

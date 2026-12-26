@@ -83,6 +83,14 @@ cleanExpiredCache(memoryCache, 60 * 60 * 1000);
   }
 })();
 
+// P0-3/P0-4 (Phase 5.3) : timeout client — plus aucune requête catalogue sans
+// borne. La liste chaînes (2,5 Mo) a un budget large (40 s), les autres
+// catalogues 20 s (le serveur répond à 0,5-2,5 s mesurés ; un appel qui pend
+// au-delà ne débloquera plus jamais « +1 min » d'écran figé).
+function apiTimeoutFor(url: string): number {
+  return /\/live\/channels/.test(url) ? 40_000 : 20_000;
+}
+
 async function cachedFetch<T>(url: string, ttl: number): Promise<T> {
   const cached = memoryCache.get(url);
   if (cached && Date.now() - cached.timestamp < ttl) {
@@ -90,7 +98,7 @@ async function cachedFetch<T>(url: string, ttl: number): Promise<T> {
   }
 
   // Pas d'en-tête X-API-Key ici : le BFF l'ajoute côté serveur.
-  const response = await fetch(url);
+  const response = await fetch(url, { signal: AbortSignal.timeout(apiTimeoutFor(url)) });
 
   if (!response.ok) {
     throw new Error(`API Error: ${response.status}`);
@@ -222,6 +230,9 @@ export interface Channel {
   country_code?: string | null;
   quality?: string;
   live?: boolean;
+  /** P0-6 (Phase 5.3) : numéro de chaîne STABLE (ParaTV = préfixe du slug,
+   *  Northlive = hash immuable 5000+) — affiché sur la carte, cherchable. */
+  num?: number | null;
 }
 
 export interface LiveChannels {

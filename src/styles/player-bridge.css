@@ -70,13 +70,28 @@
 .pb-cinema .pb-winbar .glass-button[aria-label="Fermer"]{display:none}
 .pb-cinema .pb-srcmenu{top:64px;max-height:min(420px,calc(100% - 76px))}
 
+/* P0-7 (Phase 5.3) : en-tête de l'app masqué tant que le lecteur est ouvert —
+   l'en-tête ne passe plus au travers du voile translucide (aucun liseré violet). */
+body.pb-open header, body.pb-open .nav-top, body.pb-open .bottom-nav { visibility: hidden; }
+
 @media (max-width:640px){
   .pb-windowed{place-items:start center;padding-top:max(12px,env(safe-area-inset-top))}
   .pb-stage{border-radius:16px;max-height:none}
   .pb-meta{padding:12px;gap:12px}.pb-meta-poster{width:52px}
-  .pb-srcbtn span{display:none}
-  .pb-srcbtn{width:40px;padding:0;justify-content:center}
+  /* P0-2 (Phase 5.3) — retour utilisateur : « Sources » icon-only ressemblait à
+     un point et le titre chevauchait « Résolution ». Texte TOUJOURS visible,
+     cibles tactiles ≥ 44 px sur tous les boutons, menu jouable au doigt. */
+  .pb-srcbtn{height:44px;padding:0 16px;gap:7px}
+  .pb-srcbtn span{display:inline}
+  .pb-winbar{top:-56px;gap:8px}
+  .pb-winbar .glass-round{width:44px;height:44px}
+  .pb-srcmenu button{min-height:44px;padding:10px 10px}
   .pb-srcmenu{top:8px;right:8px;width:calc(100% - 16px);max-height:calc(100% - 16px)}
+  /* Titre et méta empilés sans chevauchement : la rangée titre passe à la ligne
+     et chaque bloc méta garde sa marge au-dessus du suivant. */
+  .pb-meta-titlerow{flex-wrap:wrap;row-gap:2px}
+  .pb-meta-txt h3{font-size:17px;line-height:1.25;overflow-wrap:anywhere}
+  .pb-meta-sub,.pb-meta-src{margin-top:6px}
 }
 @media (prefers-reduced-motion:reduce){.pb-backdrop,.pb-window,.pb-srcmenu,.pb-veil{animation:none}}
 

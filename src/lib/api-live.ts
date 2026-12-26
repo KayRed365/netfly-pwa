@@ -434,11 +434,17 @@ export function kidAllowsChannel(c: LiveChannel, maxAge: number | null): boolean
   return cid === 'kids' || cid === 'anime';
 }
 
-/** Filtre recherche : nom de chaîne OU programme en cours. */
+/** Filtre recherche : nom de chaîne, numéro stable, OU programme en cours. */
 export function liveSearchMatch(c: LiveChannel, term: string, epg?: LiveNowNext | null): boolean {
   const t = term.trim().toLowerCase();
   if (!t) return true;
   if ((c.name || '').toLowerCase().includes(t)) return true;
+  // P0-6 (Phase 5.3) — recherche PAR NUMÉRO : « 1 » → TF1, « 5101 » → Northlive.
+  // Préfixe : « 51 » affiche toutes les chaînes dont le numéro commence par 51.
+  if (Number.isFinite(c.num as number) && /^\d{1,4}$/.test(t)) {
+    const n = String(c.num);
+    if (n === t || (t !== '0' && n.startsWith(t.replace(/^0+/, '')))) return true;
+  }
   if (epg?.now?.title && epg.now.title.toLowerCase().includes(t)) return true;
   if (epg?.next?.title && epg.next.title.toLowerCase().includes(t)) return true;
   return false;

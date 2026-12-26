@@ -86,7 +86,7 @@ export default function ProfileGate() {
   // Rotation en fondu 9 s conservée · prefers-reduced-motion respecté ·
   // repli dégradé DA si aucune donnée (dégradé statique d'origine).
   // NB : TOUS les hooks restent AVANT le retour anticipé plus bas.
-  interface HeroItem { kind: 'live' | 'vod'; title: string; backdrop: string; meta: string; live?: boolean }
+  interface HeroItem { kind: 'live' | 'vod'; title: string; backdrop: string; meta: string; live?: boolean; rating?: number | null; year?: number | null; genres?: string[]; station?: string; sport?: string; start?: string | null }
   const [covers, setCovers] = useState<HeroItem[]>([]);
   const [bgIndex, setBgIndex] = useState(0);
   const [bgShown, setBgShown] = useState<number[]>([]);
@@ -231,10 +231,23 @@ export default function ProfileGate() {
         ))}
         <div className="pf-bg-shade" />
         {covers[bgIndex] && (
-          <div className="pf-bg-meta">
+          <div className="pf-bg-meta pf-bg-meta-ice">
             {covers[bgIndex].live ? <span className="pf-bg-live">EN DIRECT</span> : null}
             <p className="pf-bg-title">{covers[bgIndex].title}</p>
-            {covers[bgIndex].meta ? <p className="pf-bg-info">{covers[bgIndex].meta}</p> : null}
+            <div className="pf-bg-chips">
+              {Number.isFinite(covers[bgIndex].rating as number) && (covers[bgIndex].rating as number) > 0 ? (
+                <span className="pf-bg-chip pf-bg-chip-rate">★ {covers[bgIndex].rating}</span>
+              ) : null}
+              {covers[bgIndex].year ? <span className="pf-bg-chip">{covers[bgIndex].year}</span> : null}
+              {(covers[bgIndex].genres || []).slice(0, 2).map((g) => (
+                <span key={g} className="pf-bg-chip">{g}</span>
+              ))}
+              {covers[bgIndex].station ? <span className="pf-bg-chip pf-bg-chip-st">{covers[bgIndex].station}</span> : null}
+              {covers[bgIndex].sport ? <span className="pf-bg-chip pf-bg-chip-st">{covers[bgIndex].sport}</span> : null}
+              {!covers[bgIndex].live && covers[bgIndex].meta && !(covers[bgIndex].genres || []).length ? (
+                <span className="pf-bg-chip pf-bg-chip-st">{covers[bgIndex].meta}</span>
+              ) : null}
+            </div>
           </div>
         )}
       </div>

@@ -89,6 +89,7 @@ export function LiveChannelCard({ channel, epg, fav, nowSec, onClick, onPlay, on
             ) : (
               <span className="live-card-logo-fallback">{(channel.name || '?').slice(0, 2).toUpperCase()}</span>
             )}
+            {channel.num ? <span className="live-card-num" data-testid="live-card-num" title={`Numéro ${channel.num}`}>{channel.num}</span> : null}
             <span className="live-badge live-badge-sm"><span className="live-badge-dot" />Direct</span>
             <span className="live-card-hint" aria-hidden><Info className="h-3.5 w-3.5" strokeWidth={1.9} /></span>
           </span>

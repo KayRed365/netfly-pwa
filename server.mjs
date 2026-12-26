@@ -2177,6 +2177,42 @@ async function buildLiveCatalog() {
     channels.length = 0;
     channels.push(...merged);
     const dupMerged = preDedup - channels.length;
+    // ── P0-6 (Phase 5.3) — NUMÉROS DE CHAÎNES STABLES + recherche par numéro ──
+    // Demande utilisateur : « rechercher par numéros aussi, et que les numéros
+    // restent fixes ». Attribution :
+    //   · ParaTV : le préfixe NUMÉRIQUE du slug EST le numéro historique de la
+    //     chaîne (`1_1__tf1` → 1, `3001_3001__tf1` → 3001) — identique au zapping.
+    //   · Northlive (slug `nl-…`) : 5000 + hash FNV-1a du slug (mod 4000) —
+    //     déterministe et immuable (même slug = même numéro, redémarrages et
+    //     redéploiements compris). Collision → on avance d'un cran jusqu'à un
+    //     numéro libre (dans l'ordre trié des slugs, donc reproductible).
+    // La map `byNum` sert à la recherche « par numéro » côté /live/channels.
+    {
+      const used = new Set();
+      const byNum = new Map();
+      const fnv = (str) => {
+        let h = 0x811c9dc5;
+        for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+        return h >>> 0;
+      };
+      const ordered = [...channels].sort((a, b) => String(a.slug).localeCompare(String(b.slug)));
+      for (const c of ordered) {
+        const mPre = /^\s*(\d{1,4})\s*[._-]/.exec(String(c.slug || ''));
+        let num = mPre ? Number(mPre[1]) : 0;
+        if (num > 0 && num < 5000) {
+          if (used.has(num)) num = 0; // préfixe dupliqué (variante) : numéro hashé
+        } else num = 0;
+        if (!num) {
+          num = 5000 + (fnv(String(c.slug)) % 4000);
+          while (used.has(num) && num < 8999) num++;
+          if (used.has(num)) num = 0; // extrêmement improbable : pas de numéro
+        }
+        if (num) { used.add(num); c.num = num; byNum.set(num, c.slug); }
+      }
+      liveNumIndex = byNum;
+      const numbered = [...used].length;
+      console.log(`[live] numéros de chaînes attribués : ${numbered}/${channels.length} (ParaTV préfixe, Northlive hash 5000+)`);
+    }
     const v = {
       at: Date.now(), channels,
       bySlug: new Map(channels.map((c) => [c.slug, c])),
@@ -2510,6 +2546,9 @@ function liveCors() {
 function liveChannelShape(c) {
   return {
     name: c.name, url: c.url || '', newsid: c.newsid, slug: c.slug, logo: c.logo || '',
+    // P0-6 (Phase 5.3) : numéro de chaîne STABLE (ParaTV = préfixe du slug,
+    // Northlive = hash immuable 5000+) affiché sur les cartes et cherchable.
+    num: c.num || null,
     category: c.category || 'Direct', category_id: c.category_id || '',
     // Phase 5.1 (P0-1) — player_url RETIRÉ de la réponse : c'était la porte de
     // sortie de la clé Northlive (862 chaînes servaient api_key=… au client,
@@ -2533,7 +2572,11 @@ async function handleLiveChannels(req, res, u) {
   const term = (q.get('q') || '').trim().toLowerCase();
   if (country) list = list.filter((c) => (c.country_code || '').toUpperCase() === country || (c.country || '').toUpperCase() === country);
   if (category && category !== 'all') list = list.filter((c) => (c.category || '').trim() === category || (c.category_id || '') === category);
-  if (term) list = list.filter((c) => (c.name || '').toLowerCase().includes(term));
+  if (term) list = list.filter((c) =>
+    (c.name || '').toLowerCase().includes(term)
+    // P0-6 : recherche PAR NUMÉRO — « 1 » → TF1, « 5101 » → chaîne Northlive.
+    || (Number.isFinite(c.num) && (String(c.num) === term || String(c.num).startsWith(term.replace(/^0+/, '') || ' ')))
+  );
   const categories = {};
   for (const c of list) {
     const key = (c.category || 'Autres').trim();
@@ -2659,6 +2702,9 @@ async function buildHeroPayload() {
         meta: [ev.station, ev.league, ev.sport].filter(Boolean).map(String).slice(0, 2).join(' · '),
         live: ev.sport_status === 'live',
         start: ev.start || null,
+        // P1-1 : champs distincts pour le bandeau « ice » (diffuseur, sport).
+        station: String(ev.station || ''),
+        sport: String(ev.sport || ''),
       });
       if (items.filter((x) => x.kind === 'live').length >= 5) break;
     }
@@ -2697,6 +2743,9 @@ async function buildHeroPayload() {
           meta: [Number.isFinite(card.rating) ? `★ ${card.rating}` : '', (card.genres || []).slice(0, 2).join(', ')].filter(Boolean).join(' · '),
           rating: Number(card.rating) || null,
           genres: (card.genres || []).slice(0, 3),
+          // P1-1 (Phase 5.3) : année demandée explicitement (« trop peu
+          // d'informations ») — release_date année du titre.
+          year: /^\d{4}/.test(String(card.release_date || '')) ? Number(String(card.release_date).slice(0, 4)) : (Number(card.year) || null),
         });
         if (items.filter((x) => x.kind === 'vod').length >= 6) break;
       }
@@ -2713,20 +2762,27 @@ async function buildHeroPayload() {
   return { total: mixed.length, items: mixed.slice(0, 12), server_now: Math.floor(Date.now() / 1000) };
 }
 async function handleTrendingHero(req, res) {
-  if (heroCache.v && Date.now() - heroCache.t < 10 * 60_000) {
+  // P0-3 (Phase 5.3) — STALE-WHILE-REVALIDATE : « premier chargement +1 min ».
+  // Le build froid mesuré en prod prend 50 s (event loop occupé + fiches amont) ;
+  // le client n'attend plus JAMAIS le build : cache périmé = servi instantanément
+  // + rebuild en arrière-plan ; cache vide = repli `pending` honnête immédiat.
+  if (heroCache.v) {
+    if (Date.now() - heroCache.t >= 10 * 60_000 && !heroCache.building) {
+      heroCache.building = buildHeroPayload()
+        .then((v) => { heroCache.v = v; heroCache.t = Date.now(); return v; })
+        .catch(() => null)
+        .finally(() => { heroCache.building = null; });
+    }
     return send(res, 200, JSON.stringify(heroCache.v), { ...liveCors(), 'Cache-Control': 'public, max-age=60' });
   }
-  // Une seule construction à la fois ; les requêtes concurrentes attendent la
-  // même promesse (jamais N builds parallèles).
+  // Une seule construction à la fois ; le premier visiteur après un boot froid
+  // reçoit `pending` sans attendre (le fond VOD s'affiche d'abord côté client).
   if (!heroCache.building) {
     heroCache.building = buildHeroPayload()
       .then((v) => { heroCache.v = v; heroCache.t = Date.now(); return v; })
       .catch(() => null)
       .finally(() => { heroCache.building = null; });
   }
-  const v = await heroCache.building;
-  if (v && v.total) return send(res, 200, JSON.stringify(v), { ...liveCors(), 'Cache-Control': 'public, max-age=60' });
-  // Repli honnête : pas encore prêt (boot froid) — le client re-tentera.
   return send(res, 200, JSON.stringify({ total: 0, items: [], pending: true }), { ...liveCors(), 'Cache-Control': 'no-store' });
 }
 // --- Bloc 6 (mission 24/12) — ÉVÉNEMENTS CHAUDS avec vraies images --------
@@ -2823,6 +2879,8 @@ function youtubeEmbedOf(url) {
   const m = s.match(/^https?:\/\/(?:www\.)?youtube\.com\/watch\?(?:[^#]*&)?v=([\w-]{11})/i) || s.match(/^https?:\/\/(?:www\.)?youtu\.be\/([\w-]{11})/i);
   return m ? `https://www.youtube-nocookie.com/embed/${m[1]}?autoplay=1&rel=0` : null;
 }
+// P0-6 (Phase 5.3) — index numéro de chaîne → slug (recherche « par numéro »).
+let liveNumIndex = new Map();
 const hotEventsCache = { t: 0, v: null };
 // Phase 4 (Bloc 2) — GARDE anti-chevauchement : les reconstrutions trop lentes
 // se chevauchaient (interval 4 min + requêtes clientes), multipliant sondes et
@@ -3363,6 +3421,30 @@ async function fetchRecaps() {
     // Phase 5.2 (P1-2) — YouTube (TheSportsDB strVideo) SEUL : le repli
     // Dailymotion est retiré (embed « forbidden » réel en Côte d'Ivoire).
     // Sans vidéo réelle → pas d'entrée vidéo (l'UI désactive le bouton).
+    // P2 (Phase 5.3) — repli ScoreBat Video API (football, résumés OFFICIELS)
+    // pour les événements sans YouTube TheSportsDB. La v3 exige un token
+    // (variable SCOREBAT_TOKEN — sans token, 403 mesuré) ; la v1 publique est
+    // FIGÉE depuis 27/04/2026 (warning officiel de l'endpoint) : elle ne peut
+    // matcher que des événements anciens, on l'accepte avec une fenêtre de
+    // date large (7 jours) et les tokens d'équipes (jamais de faux positif).
+    let scorebatFeed = null;
+    const scorebatToken = (process.env.SCOREBAT_TOKEN || '').trim();
+    try {
+      if (scorebatToken) {
+        const sb = await fetchJsonSafe(`https://www.scorebat.com/video-api/v3/feed/?token=${encodeURIComponent(scorebatToken)}`, 9000);
+        if (sb && Array.isArray(sb.feed) && sb.feed.length) scorebatFeed = sb.feed;
+      }
+      if (!scorebatFeed) {
+        const v1 = await fetchJsonSafe('https://www.scorebat.com/video-api/v1/', 9000);
+        if (Array.isArray(v1) && v1.length) scorebatFeed = v1;
+      }
+    } catch { /* ScoreBat indisponible : récaps YouTube seuls */ }
+    // Le champ `embed` de ScoreBat = bloc HTML avec iframe ; on extrait le src.
+    const scorebatIframeSrc = (embedHtml) => {
+      const m = /<iframe[^>]*src='([^']+)'|<iframe[^>]*src="([^"]+)"/i.exec(String(embedHtml || ''));
+      return (m && (m[1] || m[2])) || '';
+    };
+    const sbTokensOf = (title) => eventTokens(String(title || ''));
     for (const ev of out) {
       const key = `${liveNorm(ev.title)}@${Math.floor(ev.start / 1800)}`;
       const cached = recapVideoGet(key);
@@ -3375,6 +3457,46 @@ async function fetchRecaps() {
           recapVideoSet(key, val);
           Object.assign(ev, val);
           continue;
+        }
+      }
+      // Repli ScoreBat : l'iframe officielle extraite du champ `embed`
+      // (ou l'URL YouTube ré-embeddée) ; validation : ≥ 2 tokens d'équipes
+      // partagés ET (v1 figée) date à ± 7 jours de l'événement.
+      if (scorebatFeed) {
+        const evT = sbTokensOf(ev.title);
+        if (evT.length) {
+          const score = (item) => {
+            const itT = new Set([...sbTokensOf(item.title), ...sbTokensOf(item.side1?.name), ...sbTokensOf(item.side2?.name)]);
+            let n = 0;
+            for (const t of evT) if (itT.has(t)) n++;
+            return n;
+          };
+          let best = null, bestN = 0;
+          for (const item of scorebatFeed) {
+            const n = score(item);
+            if (n > bestN) { best = item; bestN = n; }
+          }
+          if (best && bestN >= 2) {
+            // Fenêtre de date : l'item porte `date` (v1) ou `date` ISO (v3).
+            const dOk = (() => {
+              const itd = Date.parse(String(best.date || ''));
+              if (!Number.isFinite(itd)) return true; // pas de date : on laisse les tokens décider
+              return Math.abs(itd - ev.start * 1000) <= 7 * 24 * 3600 * 1000;
+            })();
+            const src = scorebatIframeSrc(best.embed) || youtubeEmbedOf(best.embed || '') || '';
+            if (dOk && /^https:\/\//.test(src)) {
+              const val = {
+                video: String(best.websiteUrl || src),
+                embed_url: src,
+                video_source: 'scorebat',
+                video_thumb: String(best.thumbnail || best.thumbnailUrl || ev.image || ''),
+                video_duration_s: null,
+              };
+              recapVideoSet(key, val);
+              Object.assign(ev, val);
+              continue;
+            }
+          }
         }
       }
       recapVideoSet(key, null); // négatif mis en cache 24 h
@@ -3474,8 +3596,20 @@ async function handleSeekMetrics(req, res) {
 }
 
 async function handleLiveHotEvents(req, res) {
-  const v = await fetchHotEvents().catch(() => ({ total: 0, items: [] }));
-  return send(res, 200, JSON.stringify(v), { ...liveCors(), 'Cache-Control': 'public, max-age=300' });
+  // P1-2 (Phase 5.3) — STALE-WHILE-REVALIDATE : le client ne doit JAMAIS
+  // attendre une reconstruction (26 s mesurés en prod sur cache périmé,
+  // « au chaud / pour vous +3 min »). Cache présent (même périmé) : servi
+  // immédiatement, rebuild déclenché en arrière-plan. Cache vide (boot) :
+  // repli `pending` honnête, reconstruction en tâche de fond, le client
+  // re-tente (le LiveTV recharge déjà périodiquement).
+  if (hotEventsCache.v) {
+    if (Date.now() - hotEventsCache.t >= 10 * 60_000 && !hotEventsInflight) {
+      void fetchHotEvents().catch(() => null);
+    }
+    return send(res, 200, JSON.stringify(hotEventsCache.v), { ...liveCors(), 'Cache-Control': 'public, max-age=60' });
+  }
+  if (!hotEventsInflight) void fetchHotEvents().catch(() => null);
+  return send(res, 200, JSON.stringify({ total: 0, items: [], pending: true }), { ...liveCors(), 'Cache-Control': 'no-store' });
 }
 // Événements : programmes à venir (sport d'abord) sur les 5 jours EPG.
 async function handleLiveEvents(req, res) {

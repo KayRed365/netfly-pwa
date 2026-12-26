@@ -141,6 +141,18 @@
   text-transform: none; line-height: 1;
 }
 .live-badge-sm { position: absolute; top: 8px; right: 8px; height: 20px; padding: 0 8px; font-size: 10px; }
+
+/* P0-6 (Phase 5.3) — numéro de chaîne STABLE sur la carte : chip discret en
+   haut à gauche (le badge « Direct » reste en haut à droite). Cherchable :
+   taper « 1 » ou « 5101 » dans la recherche Live retrouve la chaîne. */
+.live-card-num {
+  position: absolute; top: 8px; left: 8px; z-index: 3;
+  min-width: 22px; height: 20px; padding: 0 7px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 999px; font-size: 10.5px; font-weight: 700; letter-spacing: .02em;
+  color: #f0d28f; background: rgba(10, 10, 12, .78); border: 1px solid rgba(210, 174, 109, .5);
+  font-variant-numeric: tabular-nums;
+}
 /* Phase 4 (Bloc 2) — statut sportif NON confirmé (inconnu / reporté) : badge
    neutre, sans pastille rouge pulsante — jamais un faux « En direct ». */
 .live-badge-muted { color: rgba(255, 255, 255, .72); border-style: dashed; }

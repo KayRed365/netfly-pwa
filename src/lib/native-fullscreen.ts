@@ -73,15 +73,32 @@ export async function toggleFullscreen(): Promise<boolean> {
  * l'API standard requestFullscreen() côté composant. Retourne true si le
  * shell natif a réellement traité la demande.
  */
+/** P0-7 (Phase 5.3) : état de la fenêtre avant notre plein écran — la sortie
+ * rend EXACTEMENT cet état (maximisé re-maximisé, taille fenêtrée restaurée).
+ * Avant : la sortie re-taille la fenêtre au format de base, l'utilisateur
+ * voyait « la fenêtre de l'EXE se réduit avec la fenêtre du média ». */
+let fsRestore: { maximized: boolean } | null = null;
+
 export async function setShellFullscreen(on: boolean): Promise<boolean> {
   const w = window as TauriGlobal;
-  const cur = w.__TAURI__?.window?.getCurrentWindow?.();
+  const cur = w.__TAURI__?.window?.getCurrentWindow?.() as
+    | (NonNullable<ReturnType<NonNullable<TauriWindowApi['getCurrentWindow']>>> & { isMaximized?: () => Promise<boolean>; maximize?: () => Promise<void> })
+    | undefined;
   if (!cur?.setFullscreen) return false;
   try {
     const current = cur.isFullscreen ? await cur.isFullscreen().catch(() => false) : false;
     if (current === on) return true;
+    if (on) {
+      const isMaximized = cur.isMaximized ? await cur.isMaximized().catch(() => false) : false;
+      fsRestore = { maximized: isMaximized };
+    }
     await cur.setFullscreen(on);
     await cur.setDecorations?.(!on).catch(() => undefined);
+    if (!on && fsRestore?.maximized) {
+      // Sortie de plein écran : on rend la fenêtre maximisée comme avant.
+      await cur.maximize?.().catch(() => undefined);
+    }
+    if (!on) fsRestore = null;
     return true;
   } catch (err) {
     console.warn('[native-fullscreen] plein écran refusé par le shell (permission ?)', err);

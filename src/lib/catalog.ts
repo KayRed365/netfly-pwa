@@ -143,7 +143,19 @@ interface CacheEntry {
 function loadCache(): Map<string, CacheEntry> {
   try {
     const stored = localStorage.getItem(CACHE_KEY);
-    if (stored) return new Map(Object.entries(JSON.parse(stored)));
+    if (stored) {
+      const parsed = JSON.parse(stored) as Record<string, unknown>;
+      const out: Array<[string, CacheEntry]> = [];
+      for (const [k, v] of Object.entries(parsed)) {
+        // P0-4 : chaque entrée doit être {data, timestamp} — une entrée
+        // déformée (écriture interrompue, quota) est jetée, pas resservie.
+        const e = v as { data?: unknown; timestamp?: unknown };
+        if (e && typeof e === 'object' && typeof e.timestamp === 'number' && 'data' in e) {
+          out.push([k, { data: e.data, timestamp: e.timestamp }]);
+        }
+      }
+      return new Map(out);
+    }
   } catch {
     // stockage indisponible ou corrompu : on repart d'un cache vide
   }
@@ -183,18 +195,55 @@ export function kidsParams(max: number | null): string {
   return max === null ? '' : `&kids=1&max_age=${max}`;
 }
 
+// P0-4 (Phase 5.3) — budgets client PAR ROUTE, TOUJOURS PLUS COURTS que le
+// serveur (fiche/season 45 s, catalogues 25 s côté BFF) : le client n'attend
+// plus une réponse déjà morte côté serveur. Avant : `fetch` SANS timeout —
+// la fiche pouvait pendre indéfiniment (« +1 min pour charger les pages »)
+// et l'écran restait en chargement sans jamais rendre la main.
+function budgetFor(path: string): number {
+  if (/\/v2\/title\//.test(path)) return 30_000; // fiche / saison / sources (serveur 45 s)
+  return 15_000; // catalogues / recherche (serveur 25 s)
+}
+
+/** P0-4 — une entrée de cache abîmée (JSON 200 mais forme inattendue) ne doit
+ * JAMAIS être resservie : c'est l'état « page blanche durable » constaté sur
+ * Gravity Falls — crash au rendu, re-cache, crash identique au re-entry.
+ * Validation minimale par forme attendue, sinon l'entrée est purgeée. */
+function cacheLooksSane(path: string, data: unknown): boolean {
+  if (!data || typeof data !== 'object') return false;
+  if (/\/v2\/title\//.test(path)) {
+    const d = data as { id?: unknown; title?: unknown };
+    return typeof d.id === 'string' && typeof d.title === 'string';
+  }
+  return true; // catalogues : objet/tableau générique suffisant
+}
+
 async function get<T>(path: string, ttl: number): Promise<T> {
   const url = `${API_BASE_URL}${path}`;
   const hit = cache.get(url);
-  if (hit && Date.now() - hit.timestamp < ttl) return hit.data as T;
+  if (hit && Date.now() - hit.timestamp < ttl) {
+    if (cacheLooksSane(path, hit.data)) return hit.data as T;
+    cache.delete(url); // entrée corrompue : jamais resservie
+    saveCache();
+  }
 
   // Pas d'en-tête X-API-Key ici : le BFF l'ajoute côté serveur.
-  const response = await fetch(url);
+  let response: Response;
+  try {
+    response = await fetch(url, { signal: AbortSignal.timeout(budgetFor(path)) });
+  } catch (err) {
+    throw new Error(`API v2 timeout (${budgetFor(path)} ms) sur ${path}`);
+  }
   if (!response.ok) {
     throw new Error(`API v2 ${response.status} sur ${path}`);
   }
 
   const data = fixObjectEncoding(await response.json()) as T;
+  if (!cacheLooksSane(path, data)) {
+    // Réponse 200 mais forme invalide : on refuse de la mettre en cache
+    // (le crash au rendu ne doit pas se répéter pendant une heure).
+    throw new Error(`API v2 réponse invalide sur ${path}`);
+  }
   cache.set(url, { data, timestamp: Date.now() });
   saveCache();
   return data;
