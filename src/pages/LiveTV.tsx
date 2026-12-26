@@ -15,9 +15,10 @@ import { type Channel, type LiveChannels } from '@/lib/api';
 import { loadChannels, flattenChannels, countryOf } from '@/lib/channels';
 import {
   fetchLiveCatalog, fetchLiveEpgNow, fetchLiveTrending, fetchLiveEvents, fetchLiveForYou, fetchLiveHotEvents, fetchLiveRecaps,
-  kidAllowsChannel, liveSearchMatch, formatHours, formatDayHour, logoProxyUrl, hotEventStatus,
+  kidAllowsChannel, liveSearchMatch, formatHours, formatDayHour, logoProxyUrl, hotEventStatus, resolveLiveMediaUrl,
   type LiveChannel, type LiveNowNext, type TrendingItem, type LiveEvent, type HotEvent, type LiveRecap,
 } from '@/lib/api-live';
+import { toast } from 'sonner';
 import { readLiveFavs, toggleLiveFav, pushLiveHistory, readLiveHistory, liveTasteCats, upsertLiveContinue } from '@/lib/live-favs';
 import { applyHoverFlipClass } from '@/lib/hover-flip';
 import { kidMaxAge } from '@/lib/kids-filter';
@@ -293,7 +294,13 @@ export default function LiveTV() {
     });
     const derived = Array.from(counts.keys()).sort((a, b) => a.localeCompare(b, 'fr'));
     const guaranteed = liveCategories
-      ? (maxAge <= 12 ? ['Enfants'] : ['Enfants', 'Anime']).filter((n) => !derived.includes(n))
+      // Phase 5.2 (P1-1) — « Jeunesse » est la SEULE catégorie jeunesse du set
+      // fermé (lib/live-canon RAW_CAT_TO_LABEL) : la chip garantie d'un profil
+      // restreint dit « Jeunesse » (et non « Enfants », qui réintroduisait une
+      // 2e catégorie concurrente — retour utilisateur incident 25/12).
+      // 13-16 ans : « Anime » reste garantie (les chaînes anime ont un label
+      // fermé qui ne s'appelle pas « Anime »).
+      ? (maxAge !== null && maxAge <= 12 ? ['Jeunesse'] : ['Jeunesse', 'Anime']).filter((n) => !derived.includes(n))
       : [];
     return ['all', ...guaranteed, ...derived];
   }, [kidChannels, liveCategories, maxAge]);
@@ -399,6 +406,23 @@ export default function LiveTV() {
     setActiveWatchRoom(room);
   };
 
+  // Phase 5.2 (P1-3) — Watch Party Live : `player_url` n'existe plus dans les
+  // réponses BFF (retrait Phase 5.1 — clé Northlive jamais exposée). Le flux
+  // est RÉSOLU au moment où l'utilisateur ouvre la Watch Party, via le BFF
+  // (/v2/live/stream/<slug>) — la room reçoit une m3u8 jouable au lieu de
+  // `undefined`. Échec honnête : toast + modal non ouvert.
+  const [wpMediaUrl, setWpMediaUrl] = useState<string>('');
+  const openWatchParty = useCallback(async (c: LiveChannel) => {
+    setWpMediaUrl('');
+    setShowWatchPartyModal(true);
+    const url = await resolveLiveMediaUrl(c).catch(() => null);
+    if (url) setWpMediaUrl(url);
+    else {
+      setShowWatchPartyModal(false);
+      toast.error("Flux de la chaîne indisponible pour la Watch Party — réessaie dans quelques secondes.");
+    }
+  }, []);
+
   const countLabel = catalogDone
     ? `${filtered.length} chaîne${filtered.length > 1 ? 's' : ''}${country !== 'all' ? ' dans ce pays' : ''}${category !== 'all' ? ` · ${category}` : ''}`
     : 'Chargement du catalogue…';
@@ -419,7 +443,7 @@ export default function LiveTV() {
             <p className="mt-1 text-[var(--fs-meta)] text-muted-foreground">{countLabel}</p>
             {maxAge !== null && (
               <p className="mt-1 text-[12px] text-white/45" data-testid="live-kids-note">
-                Profil {maxAge} ans : chaînes {maxAge <= 12 ? 'Enfants' : 'Enfants et Animation'} uniquement.
+                Profil {maxAge} ans : chaînes Jeunesse uniquement.
               </p>
             )}
           </div>
@@ -965,7 +989,7 @@ export default function LiveTV() {
             channel={selectedChannel}
             epg={selectedChannel.epgId ? epg[selectedChannel.epgId] : null}
             onClose={() => setSelectedChannel(null)}
-            onWatchParty={() => setShowWatchPartyModal(true)}
+            onWatchParty={() => void openWatchParty(selectedChannel)}
           />
         </ErrorBoundary>
       )}
@@ -976,7 +1000,7 @@ export default function LiveTV() {
           onClose={() => setShowWatchPartyModal(false)}
           onRoomCreated={handleWatchPartyCreated}
           mediaTitle={selectedChannel.name}
-          mediaUrl={selectedChannel.player_url}
+          mediaUrl={wpMediaUrl || ''}
           mediaType="live"
           coverUrl={selectedChannel.logo}
         />

@@ -309,6 +309,44 @@
   inset: 0;
   background: linear-gradient(180deg, rgba(7, 7, 7, 0.72), rgba(7, 7, 7, 0.5) 46%, rgba(7, 7, 7, 0.9));
 }
+/* Phase 5.2 (P2-1) — métadonnées du visuel de fond (style héros VOD) :
+   titre + note/genre ou diffuseur, EN bas à gauche, discret (opacité 0.7),
+   jamais au-dessus des profils (z-index inférieur à .pf-shell). */
+.pf-bg-meta {
+  position: absolute;
+  left: clamp(16px, 4vw, 48px);
+  bottom: clamp(14px, 3.5vh, 40px);
+  max-width: min(46vw, 520px);
+  z-index: 0;
+  opacity: 0.7;
+  text-align: left;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.8));
+}
+.pf-bg-meta .pf-bg-live {
+  display: inline-block;
+  margin-bottom: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(226, 62, 62, 0.22);
+  border: 1px solid rgba(226, 62, 62, 0.55);
+  color: #ff8a8a;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+.pf-bg-meta .pf-bg-title {
+  margin: 0;
+  font-size: clamp(15px, 2vw, 22px);
+  font-weight: 700;
+  color: #fff;
+  line-height: 1.25;
+}
+.pf-bg-meta .pf-bg-info {
+  margin: 2px 0 0;
+  font-size: clamp(11px, 1.1vw, 13px);
+  color: rgba(255, 255, 255, 0.72);
+}
 @media (prefers-reduced-motion: reduce) {
   .pf-bg img { transition: none; }
 }

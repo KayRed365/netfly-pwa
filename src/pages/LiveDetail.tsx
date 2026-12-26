@@ -262,7 +262,7 @@ export default function LiveDetail() {
           <h1 className="mt-4 text-[var(--fs-title)] font-bold">Chaîne non autorisée</h1>
           <p className="mt-2 max-w-md text-[var(--fs-body)] text-muted-foreground">
             Le profil {maxAge} ans ne peut pas voir cette chaîne. Seules les chaînes
-            {' '}{maxAge && maxAge <= 12 ? 'Enfants' : 'Enfants et Animation'} sont accessibles.
+            {' '}{maxAge && maxAge <= 12 ? 'Jeunesse' : 'Jeunesse et Animation'} sont accessibles.
           </p>
           <Link to="/live" className="glass-button-primary mt-6 inline-flex items-center gap-2" style={{ padding: '11px 24px' }}>
             <Tv className="h-4 w-4" strokeWidth={1.8} /> Voir d'autres chaînes

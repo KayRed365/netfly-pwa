@@ -250,6 +250,25 @@ export interface LiveStreamResolve {
   reason?: string;
 }
 
+/**
+ * Phase 5.2 (P1-3) — URL média D'UNE chaîne live pour la Watch Party.
+ * La Phase 5.1 a retiré `player_url` des réponses BFF (clé Northlive en
+ * query string jamais exposée) — les deux consommateurs Watch Party
+ * (CreateRoomModal via LiveTV, ContentSelectorModal pickChannel) recevaient
+ * `undefined` et créaient des rooms muettes. Cette aide résout le flux via le
+ * BFF (`/v2/live/stream/<slug>`, sondes serveur + fallback sources) et rend
+ * l'URL m3u8 RÉSOLUE — identique à ce que le lecteur Netfly reçoit au clic.
+ * Les canaux plugin (URL directe locale) restent servis sans résolution.
+ */
+export async function resolveLiveMediaUrl(c: { slug?: string; newsid?: string; name?: string; player_url?: string; url?: string }): Promise<string | null> {
+  const direct = c.player_url || c.url;
+  if (direct) return direct;
+  const slug = String(c.slug || c.newsid || c.name || '').trim();
+  if (!slug) return null;
+  const r = await resolveLiveStream(slug, { timeoutMs: 30_000 }).catch(() => null);
+  return r?.ok && r.url ? r.url : null;
+}
+
 /* ---------- Phase 3.1 — fiche chaîne /live/<slug> ---------- */
 
 export interface LiveChannelFull {

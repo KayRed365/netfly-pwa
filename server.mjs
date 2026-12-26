@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 // Bloc 3 + 4.4 (mission 24/12) — canonisation/dédup + classement pays/catégorie
 // : module partagé avec les tests vitest (lib/live-canon.mjs).
-import { nlCanonName, nlCanonKey, nlQualityOf, nlServerLetter, nlCountryOf, nlCategoryOf, liveCategoryLabel } from './lib/live-canon.mjs';
+import { nlCanonName, nlCanonKey, nlQualityOf, nlServerLetter, nlCountryOf, nlCategoryOf, liveCategoryLabel, teamsMatchTitle, teamNamesOf } from './lib/live-canon.mjs';
 // Phase 5.1 (P0-3) — chien de garde HORS-THREAD (worker_threads) : son timer
 // tire même quand la boucle principale est gelée — un gel muet ne peut plus
 // durer des heures (gels réels 24/12 19:17→21:36 et 25/12 03:30).
@@ -35,7 +35,14 @@ const INDEX = path.join(ROOT, 'index.html');
 // le thread principal gelé ne peut plus empêcher la détection. En cas de gel,
 // le worker écrit l'état (gel cumulé + dernier job) puis process.exit(1) —
 // Railway redémarre automatiquement le déploiement.
-const watchdog = startWatchdog();
+// Phase 5.2 (P0-1) — grâce au boot 60 s (le préchauffage EPG+catalogue+sondes
+// ne doit plus déclencher un kill dès la première minute), seuil 45 s (le
+// budget sondes hot-events = 30 s rendait le seuil de 20 s trop juste) et
+// CAP de kills : en prod 25/12, un gel récurrent toutes les 2-8 min a tué le
+// process 7 fois en ~2 h jusqu'à l'abandon de Railway (CRASHED = « service
+// non disponible »). Au-delà de 3 kills, le watchdog se désarme et l'app reste
+// servie en mode dégradé surveillé (exposé par /health et /status).
+const watchdog = startWatchdog({ timeoutMs: 45_000, bootGraceMs: 60_000, maxKills: 3 });
 console.log(`[watchdog] hors-thread armé — mode ${watchdog.mode}, tick ${watchdog.interval_ms} ms, exit après ${watchdog.timeout_ms / 1000} s muette${watchdog.freezes ? ` · ${watchdog.freezes} gel(s) cumulé(s)` : ''}`);
 
 // === BFF (Backend-For-Frontend) ========================================
@@ -162,8 +169,20 @@ async function proxyApi(req, res, originalUrl) {
   const target = API_UPSTREAM + upstreamPath + qs;
 
   try {
-    // Phase 4 (Bloc 1) — entête amont plafonnée à 25 s (TTFB) : jamais de
-    // requête cliente pendante indéfiniment sur un amont endormi/bloqué.
+    // Phase 4 (Bloc 1) — entête amont plafonnée (TTFB) : jamais de requête
+    // cliente pendante indéfiniment sur un amont endormi/bloqué.
+    // Phase 5.2 (P0-3) — budgets PAR ROUTE : en prod 25/12, /v2/play/<jeton>
+    // (extraction Onyx FROIDE de l'épisode : frembed.blog parcouru + cascade
+    // extracteurs) répondait en 30-90 s pendant que le proxy BFF coupait à
+    // 25 s → 502 ttfb_timeout → « aucun flux ne marche » (Gravity Falls S1E1)
+    // pendant que Vikings (cache amont chaud) marchait. Mesuré réel local :
+    // /v2/play amont = 200 en 1,4 s (cache chaud) vs >25 s (froid).
+    //   /v2/play/…            → 90 s (extraction Onyx froide, sonde 25/12)
+    //   /v2/title/…           → 45 s (find_refs Onyx _POOL 25-30 s + FS 25 s)
+    //   défaut (catalogues)   → 25 s (inchangé — non-régression)
+    const ttfbBudget = upstreamPath.startsWith('/v2/play/') ? 90_000
+      : upstreamPath.startsWith('/v2/title/') ? 45_000
+      : 25_000;
     const { promise: upstreamP, controller } = fetchUpstreamBounded(target, {
       method: req.method,
       headers: {
@@ -173,7 +192,7 @@ async function proxyApi(req, res, originalUrl) {
         'Accept-Language': req.headers['accept-language'] || 'fr',
       },
       redirect: 'follow',
-    }, 25_000);
+    }, ttfbBudget);
     // Le client parti en cours de stream libère immédiatement le fetch amont
     // (plus de sockets amont accumulées derrière un utilisateur pressé).
     res.on('close', () => { if (!res.writableEnded) controller.abort(new Error('client_gone')); });
@@ -2602,6 +2621,95 @@ async function handleLiveTrending(req, res) {
   liveTrendingSnap.t = Date.now();
   return send(res, 200, JSON.stringify(v), { ...liveCors(), 'Cache-Control': 'public, max-age=30' });
 }
+
+// --- Phase 5.2 (P2-1) — HERO « Qui regarde ? » (backdrops 16:9) ------------
+// Retour utilisateur 25/12 : le fond du sélecteur de profils montrait des
+// POSTERS nus (2:3) et « ne s'affiche pas à la première visite ». Attendu :
+// des BACKDROPS 16:9 « comme les héros VOD », avec métadonnées (titre,
+// chaîne/network, note, genre) — discret (opacité ~0.7), sans concurrencer
+// les profils.
+// Une requête UNIQUE et RAPIDE : le client n'attend plus deux fetches
+// trending en série (cause du « rien au premier rendu »). Sources réelles :
+//   · live : hot-events déjà construits (images 16:9 + diffuseur + sport) ;
+//   · VOD : trending amont (note + genres) enrichi des BACKDROPS de la fiche
+//     IMDb (/v2/title/<id> → backdrops[], images 1920px 16:9 réelles).
+// Cache 10 min, fiches amont en parallèle (budget 8 s chacune), échec =
+// élément retiré (jamais de placeholder mensonger).
+const heroCache = { t: 0, v: null };
+async function handleTrendingHero(req, res) {
+  if (heroCache.v && Date.now() - heroCache.t < 10 * 60_000) {
+    return send(res, 200, JSON.stringify(heroCache.v), { ...liveCors(), 'Cache-Control': 'public, max-age=60' });
+  }
+  const items = [];
+  // 1) Live : événements chauds 16:9 avec diffuseur (le plus récent d'abord).
+  try {
+    const hot = await fetchHotEvents();
+    for (const ev of (hot?.items || []).slice(0, 12)) {
+      if (!ev.image) continue;
+      if (ev.broadcast === 'unavailable') continue;
+      items.push({
+        kind: 'live',
+        title: String(ev.title || ''),
+        backdrop: String(ev.image),
+        meta: [ev.station, ev.league, ev.sport].filter(Boolean).map(String).slice(0, 2).join(' · '),
+        live: ev.sport_status === 'live',
+        start: ev.start || null,
+      });
+      if (items.filter((x) => x.kind === 'live').length >= 5) break;
+    }
+  } catch { /* hot-events indisponible : VOD seul */ }
+  // 2) VOD : trending amont → fiches → backdrops 16:9 (note + genres).
+  if (API_UPSTREAM && API_KEY) {
+    try {
+      const tFetch = (kind) => fetchUpstreamBounded(`${API_UPSTREAM}/v2/trending?kind=${kind}&limit=10`, {
+        headers: { 'X-API-Key': API_KEY, Accept: 'application/json' },
+      }, 12_000).promise.then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] }));
+      const [movies, series] = await Promise.all([tFetch('movie'), tFetch('series')]);
+      const pool = [];
+      const seenIds = new Set();
+      for (const list of [movies.items || [], series.items || []]) {
+        for (const it of list) {
+          if (!it?.id || seenIds.has(it.id)) continue;
+          seenIds.add(it.id);
+          pool.push(it);
+        }
+      }
+      pool.sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+      const fiches = await Promise.allSettled(pool.slice(0, 7).map((it) =>
+        fetchUpstreamBounded(`${API_UPSTREAM}/v2/title/${encodeURIComponent(it.id)}`, {
+          headers: { 'X-API-Key': API_KEY, Accept: 'application/json' },
+        }, 10_000).promise.then((r) => (r.ok ? r.json() : null)).catch(() => null)
+      ));
+      for (const f of fiches) {
+        if (f.status !== 'fulfilled' || !f.value) continue;
+        const card = f.value;
+        const backdrop = Array.isArray(card.backdrops) ? String(card.backdrops[0] || '') : '';
+        if (!backdrop) continue;
+        items.push({
+          kind: 'vod',
+          title: String(card.title || ''),
+          backdrop,
+          meta: [Number.isFinite(card.rating) ? `★ ${card.rating}` : '', (card.genres || []).slice(0, 2).join(', ')].filter(Boolean).join(' · '),
+          rating: Number(card.rating) || null,
+          genres: (card.genres || []).slice(0, 3),
+        });
+        if (items.filter((x) => x.kind === 'vod').length >= 6) break;
+      }
+    } catch { /* amont indisponible : live seul */ }
+  }
+  // Alternance live/VOD pour la rotation (chaîne + cinéma mêlés).
+  const live = items.filter((x) => x.kind === 'live');
+  const vod = items.filter((x) => x.kind === 'vod');
+  const mixed = [];
+  for (let i = 0; i < Math.max(live.length, vod.length); i++) {
+    if (vod[i]) mixed.push(vod[i]);
+    if (live[i]) mixed.push(live[i]);
+  }
+  const v = { total: mixed.length, items: mixed.slice(0, 12), server_now: Math.floor(Date.now() / 1000) };
+  heroCache.v = v;
+  heroCache.t = Date.now();
+  return send(res, 200, JSON.stringify(v), { ...liveCors(), 'Cache-Control': 'public, max-age=60' });
+}
 // --- Bloc 6 (mission 24/12) — ÉVÉNEMENTS CHAUDS avec vraies images --------
 // Sources gratuites réelles (testées du jour) :
 //   · TheSportsDB clé publique « 123 » (l'ancienne clé « 3 » est désactivée) :
@@ -2669,16 +2777,19 @@ async function fetchSportsDb(url, timeoutMs = 12_000) {
 }
 
 // --- Phase 5.1 (P1-1a) — vidéos récap RÉELLES ------------------------------
-// Sources retenues (audit réel 25/12) : TheSportsDB eventshighlights.php
-// (primaire — strVideo YouTube réel, correspondance EXACTE par idEvent) puis
-// Dailymotion API (repli, sans clé, validé par tokens d'équipes). ScoreBat
-// (403 sans token) et YouTube search.list (403 sans clé) écartés.
+// Source retenue (audit réel 25/12) : TheSportsDB eventshighlights.php
+// (strVideo YouTube réel, correspondance EXACTE par idEvent).
+// Phase 5.2 (P1-2) — le repli Dailymotion est RETIRÉ : retour utilisateur en
+// Côte d'Ivoire = embed Dailymotion « forbidden » (blocage géo réel, pas un
+// artefact de sandbox). Aucun bouton ne doit mener à une vidéo injouable —
+// sans vidéo YouTube réelle, le bouton reste désactivé honnêtement (l'UI
+// Phase 5.1 gère déjà ce cas). Réactivation possible plus tard si Dailymotion
+// redevient lisible dans la région (voir git : fonction retirée ce commit).
 // AUCUNE vidéo téléchargée/stockée : métadonnées seulement (URL embed +
 // miniature), cache 24 h par événement — y compris les résultats négatifs
 // (évite de re-chercher toutes les 30 min un résumé inexistant).
 const recapVideoCache = new Map(); // clé événement → { t, val }
 const RECAP_VIDEO_TTL = 24 * 3600_000;
-const RECAP_DM_BUDGET = 8; // recherches Dailymotion max par reconstruction
 function recapVideoGet(key) {
   const e = recapVideoCache.get(key);
   return e && Date.now() - e.t < RECAP_VIDEO_TTL ? e.val : undefined;
@@ -2692,39 +2803,6 @@ function youtubeEmbedOf(url) {
   const s = String(url || '');
   const m = s.match(/^https?:\/\/(?:www\.)?youtube\.com\/watch\?(?:[^#]*&)?v=([\w-]{11})/i) || s.match(/^https?:\/\/(?:www\.)?youtu\.be\/([\w-]{11})/i);
   return m ? `https://www.youtube-nocookie.com/embed/${m[1]}?autoplay=1&rel=0` : null;
-}
-function dailymotionEmbedOf(url) {
-  const m = String(url || '').match(/dailymotion\.com\/(?:video|embed\/video)\/([a-zA-Z0-9]+)/i);
-  return m ? `https://www.dailymotion.com/embed/video/${m[1]}?autoplay=1` : null;
-}
-async function dailymotionRecapSearch(ev) {
-  const teams = (ev.teams || []).filter(Boolean);
-  if (teams.length < 2) return null;
-  const q = `${teams[0]} ${teams[1]} highlights`;
-  const d = await fetchJsonSafe(`https://api.dailymotion.com/videos?search=${encodeURIComponent(q)}&fields=id,title,thumbnail_360_url,duration,url&limit=5`, 8000);
-  const list = (d && d.list) || [];
-  // Anti-faux-positif : le titre doit contenir le token DISTINCTIF (le plus
-  // long) de CHAQUE équipe — « Real Madrid vs Barcelona » ne gagne jamais un
-  // match de « Real Sociedad vs Barcelona ».
-  const tokensOf = (t) => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4);
-  const strong = (t) => tokensOf(t).sort((a, b) => b.length - a.length)[0] || '';
-  const s0 = strong(teams[0]);
-  const s1 = strong(teams[1]);
-  if (!s0 || !s1) return null;
-  for (const v of list) {
-    const title = String(v.title || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-    if (!title.includes(s0) || !title.includes(s1)) continue;
-    const embed = dailymotionEmbedOf(v.url);
-    if (!embed) continue;
-    return {
-      video: String(v.url),
-      embed_url: embed,
-      video_source: 'dailymotion',
-      video_thumb: String(v.thumbnail_360_url || ''),
-      video_duration_s: Number(v.duration) || null,
-    };
-  }
-  return null;
 }
 const hotEventsCache = { t: 0, v: null };
 // Phase 4 (Bloc 2) — GARDE anti-chevauchement : les reconstrutions trop lentes
@@ -3028,12 +3106,26 @@ async function fetchHotEventsInner() {
     }
     // (c) mots-clés du TITRE — uniquement des NOMS (le token partagé ne doit
     // jamais être un mot générique du sport).
+    // Phase 5.2 (P1-4) — VALIDATION ÉQUIPES DISTINCTIVES : quand les deux
+    // équipes sont identifiables (champs source ou découpe du titre), le
+    // programme EPG doit contenir le token DISTINCTIF de chacune (token de
+    // ville/qualificatif pondéré 2 — cf. live-canon.teamsMatchTitle). Constat
+    // incident 25/12 : « Lokomotiv Yaroslavl / CSKA Moscou » (KHL) matchait le
+    // programme « Lokomotiv Moscou - CSKA Moscou » (football) par le seul
+    // token partagé « lokomotiv » — le CTA faisait croire au match KHL sur la
+    // chaîne diffusant le match de football.
+    const evTeams = (ev.teams || []).filter(Boolean).length >= 2
+      ? ev.teams
+      : teamNamesOf(ev.title);
+    const teamsKnown = evTeams.length >= 2;
     const etoks = eventTokens(ev.title).filter((t) => t.length >= 5 && !GENERIC_SPORT_TOKENS.has(t));
     const matches = [];
     for (const sp of sportProgs) {
       let hits = 0;
       for (const t of etoks) if (sp.tokens.has(t)) hits++;
-      if (hits >= 1) matches.push({ channel: sp.chan, prog: { title: sp.title, start: sp.start, stop: sp.stop }, hits });
+      if (hits < 1) continue;
+      if (teamsKnown && !teamsMatchTitle(sp.title, evTeams)) continue;
+      matches.push({ channel: sp.chan, prog: { title: sp.title, start: sp.start, stop: sp.stop }, hits });
     }
     matches.sort((a, b) => b.hits - a.hits || a.prog.start - b.prog.start);
     const seenCh = new Set();
@@ -3249,7 +3341,9 @@ async function fetchRecaps() {
       const list = r.status === 'fulfilled' && r.value ? (r.value.tvhighlights || []) : [];
       for (const h of list) if (h.idEvent && /^https?:\/\/\S+$/.test(String(h.strVideo || ''))) byId.set(String(h.idEvent), h);
     }
-    let dmBudget = RECAP_DM_BUDGET;
+    // Phase 5.2 (P1-2) — YouTube (TheSportsDB strVideo) SEUL : le repli
+    // Dailymotion est retiré (embed « forbidden » réel en Côte d'Ivoire).
+    // Sans vidéo réelle → pas d'entrée vidéo (l'UI désactive le bouton).
     for (const ev of out) {
       const key = `${liveNorm(ev.title)}@${Math.floor(ev.start / 1800)}`;
       const cached = recapVideoGet(key);
@@ -3264,12 +3358,7 @@ async function fetchRecaps() {
           continue;
         }
       }
-      if (dmBudget > 0 && (ev.teams || []).length >= 2) {
-        dmBudget -= 1;
-        const found = await dailymotionRecapSearch(ev).catch(() => null);
-        if (found) { recapVideoSet(key, found); Object.assign(ev, found); }
-        else recapVideoSet(key, null); // négatif mis en cache 24 h
-      }
+      recapVideoSet(key, null); // négatif mis en cache 24 h
     }
   }
   // Phase 5.1 (P1-1) — les récaps AVEC vidéo réelle passent en tête (la
@@ -3621,6 +3710,15 @@ async function handleLiveStatus(req, res) {
       age_s: liveTrendingSnap.t ? Math.round((Date.now() - liveTrendingSnap.t) / 1000) : null,
       building: Boolean(liveTrendingSnap.building),
     },
+    // Phase 5.2 (P0-2) — état Northlive HONNÊTE et structuré : enabled +
+    // reason explicite quand la clé manque (le rapport d'incident 25/12
+    // exigeait « northlive: { enabled, reason } » au lieu d'un booléen muet).
+    northlive: {
+      enabled: Boolean(NORTHLIVE_API_KEY),
+      reason: NORTHLIVE_API_KEY ? null : 'missing_key',
+      sidecar: nlSidecarUp,
+      sidecar_error: nlSidecarError || null,
+    },
     northlive_key: Boolean(NORTHLIVE_API_KEY),
     northlive_sidecar: nlSidecarUp,
     northlive_sidecar_error: nlSidecarError || null,
@@ -3721,7 +3819,7 @@ http.createServer((req, res) => {
       northlive: Boolean(NORTHLIVE_API_KEY),
       sidecar: nlSidecarUp,
       watchdog_freezes: watchdog.freezes,
-      watchdog: { mode: watchdog.mode, interval_ms: watchdog.interval_ms, timeout_ms: watchdog.timeout_ms, last_freeze_at: watchdog.last_freeze_at, last_job: watchdog.last_job },
+      watchdog: { mode: watchdog.mode, interval_ms: watchdog.interval_ms, timeout_ms: watchdog.timeout_ms, boot_grace_ms: watchdog.boot_grace_ms, max_kills: watchdog.max_kills, kills: watchdog.kills, degraded: watchdog.degraded, last_freeze_at: watchdog.last_freeze_at, last_job: watchdog.last_job },
     }), { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   }
   if (pathname === '/ready') return void handleReady(res);
@@ -3752,6 +3850,7 @@ http.createServer((req, res) => {
   if (pathname === '/api/v2/live/channels') return void handleLiveChannels(req, res, new URL(req.url, 'http://x'));
   if (pathname === '/api/v2/live/epg') return void handleLiveEpg(req, res, new URL(req.url, 'http://x'));
   if (pathname === '/api/v2/live/trending') return void handleLiveTrending(req, res);
+  if (pathname === '/api/v2/trending/hero') return void handleTrendingHero(req, res);
   if (pathname === '/api/v2/live/events') return void handleLiveEvents(req, res);
   if (pathname === '/api/v2/live/hot-events') return void handleLiveHotEvents(req, res);
   if (pathname === '/api/v2/live/recaps') return void handleLiveRecaps(req, res);

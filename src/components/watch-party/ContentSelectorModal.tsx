@@ -17,6 +17,7 @@ import {
   type TitleDetails,
 } from '@/lib/catalog';
 import { getEpisodeSources, getSeasonAvailable } from '@/lib/catalog-episodes';
+import { resolveLiveMediaUrl } from '@/lib/api-live';
 import CustomMediaTab from './CustomMediaTab';
 import '@/styles/live.css';
 
@@ -291,19 +292,27 @@ export default function ContentSelectorModal({ isOpen, onClose, onSelectContent 
     }
   }
 
-  function pickChannel(c: Channel) {
-    const url = c.player_url || c.url;
-    if (!url) {
-      toast.error('Cette chaîne ne fournit pas de flux.');
-      return;
+  // Phase 5.2 (P1-3) — chaîne live : `player_url` n'est plus exposé par le BFF
+  // (Phase 5.1 — clé Northlive jamais en clair). Résolution via /v2/live/stream
+  // au moment du choix ; les canaux plugin (URL directe) passent sans résolution.
+  async function pickChannel(c: Channel) {
+    setResolving('chan');
+    try {
+      const url = await resolveLiveMediaUrl(c);
+      if (!url) {
+        toast.error('Flux de la chaîne indisponible — réessaie dans quelques secondes.');
+        return;
+      }
+      onSelectContent({
+        title: c.name,
+        mediaUrl: url,
+        mediaType: 'live',
+        coverUrl: c.logo || '',
+        streamingOptions: [{ url, player: 'Direct', version: 'Live' }],
+      });
+    } finally {
+      setResolving(null);
     }
-    onSelectContent({
-      title: c.name,
-      mediaUrl: url,
-      mediaType: 'live',
-      coverUrl: c.logo || '',
-      streamingOptions: [{ url, player: 'Direct', version: 'Live' }],
-    });
   }
 
   if (!isOpen) return null;
@@ -454,7 +463,7 @@ export default function ContentSelectorModal({ isOpen, onClose, onSelectContent 
                       <ChannelCard
                         key={c.newsid || `${c.name}-${c.player_url}-${i}`}
                         channel={c}
-                        onClick={pickChannel}
+                        onClick={(ch) => void pickChannel(ch)}
                       />
                     ))}
                   </div>

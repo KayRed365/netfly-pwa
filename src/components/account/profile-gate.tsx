@@ -73,39 +73,42 @@ export default function ProfileGate() {
     if (needsPick) { setView({ k: 'pick' }); setErr(''); setManage(false); guardFails.current = 0; setLockLeft(0); }
   }, [needsPick]);
 
-  // === Phase 5.1 (P2) — fond animé « Qui regarde ? » =========================
-  // NB : TOUS les hooks restent AVANT le retour anticipé plus bas (un hook
-  // déclaré après « return null » changeait le nombre de hooks entre deux
-  // rendus et plantait l'app — cf. CI e2e-real 2026-12-15).
-  // Vraies affiches IMDb du catalogue trending (films + séries mieux notés,
-  // mix en alternance, URL uniques) — jamais de fausse affiche ni de fausse
-  // note. Rotation en fondu toutes les 9 s, préchargement de 2 covers en
-  // avance, repli dégradé DA si une image ne charge pas,
-  // prefers-reduced-motion respecté (pas de rotation automatique).
-  const [covers, setCovers] = useState<string[]>([]);
+  // === Phase 5.2 (P2-1) — fond « Qui regarde ? » v2 (backdrops 16:9) ========
+  // Retour utilisateur incident 25/12 : posters nus 2:3 + « rien au premier
+  // rendu ». Corrections :
+  //   · UNE seule requête rapide (/api/v2/trending/hero — backdrops 16:9
+  //     réels + métadonnées : titre, note, genre, chaîne/league) au lieu de
+  //     deux fetches trending dont le plus lent bloquait l'affichage ;
+  //   · affichage DÈS la première donnée (set incrémental, préchargement
+  //     Image avant bascule — pas de flash) ;
+  //   · bandeau de métadonnées discret (style héros VOD : titre + note +
+  //     genre/diffuseur), opacité 0.7, JAMAIS par-dessus les profils.
+  // Rotation en fondu 9 s conservée · prefers-reduced-motion respecté ·
+  // repli dégradé DA si aucune donnée (dégradé statique d'origine).
+  // NB : TOUS les hooks restent AVANT le retour anticipé plus bas.
+  interface HeroItem { kind: 'live' | 'vod'; title: string; backdrop: string; meta: string; live?: boolean }
+  const [covers, setCovers] = useState<HeroItem[]>([]);
   const [bgIndex, setBgIndex] = useState(0);
   const [bgShown, setBgShown] = useState<number[]>([]);
   useEffect(() => {
     let alive = true;
     (async () => {
       try {
-        const pickPosters = (d: { items?: Array<{ poster?: { thumb?: string | null } | null; rating?: number | null }> }) =>
-          (d.items || []).filter((t) => t.poster && t.poster.thumb).sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0)).map((t) => t.poster!.thumb!);
-        const [movies, series] = await Promise.all([
-          fetch('/api/v2/trending?kind=movie&limit=20', { signal: AbortSignal.timeout(10_000) }).then((r) => r.json()).catch(() => ({})),
-          fetch('/api/v2/trending?kind=series&limit=20', { signal: AbortSignal.timeout(10_000) }).then((r) => r.json()).catch(() => ({})),
-        ]);
-        const m = pickPosters(movies);
-        const s = pickPosters(series);
-        const mixed: string[] = [];
-        const seen = new Set<string>();
-        for (let i = 0; i < Math.max(m.length, s.length); i++) for (const src of [m[i], s[i]]) if (src && !seen.has(src)) { seen.add(src); mixed.push(src); }
-        if (alive && mixed.length) {
-          const top = mixed.slice(0, 18);
-          setCovers(top);
-          setBgShown([0, 1, 2].filter((i) => i < top.length)); // 2 covers en avance déjà rendues (préchargées)
+        const d = await fetch('/api/v2/trending/hero', { signal: AbortSignal.timeout(12_000) })
+          .then((r) => (r.ok ? r.json() : { items: [] }))
+          .catch(() => ({ items: [] as HeroItem[] }));
+        const items: HeroItem[] = (d.items || [])
+          .filter((t: HeroItem) => t && t.backdrop && t.title)
+          .slice(0, 12);
+        if (alive && items.length) {
+          // Premier visuel affiché dès réception, préchargé AVANT bascule.
+          const preload = (u: string) => { const im = new Image(); im.src = u; return im; };
+          preload(items[0].backdrop);
+          if (items[1]) preload(items[1].backdrop);
+          setCovers(items);
+          setBgShown([0, 1].filter((i) => i < items.length));
         }
-      } catch { /* pas de covers : le dégradé statique d'origine reste */ }
+      } catch { /* pas de hero : le repli dégradé d'origine reste */ }
     })();
     return () => { alive = false; };
   }, []);
@@ -116,7 +119,7 @@ export default function ProfileGate() {
       setBgIndex((i) => {
         const n = covers.length;
         const nxt = (i + 1) % n;
-        setBgShown((r) => [...new Set([...r, nxt, (nxt + 1) % n, (nxt + 2) % n])]); // la suivante préchargée en avance
+        setBgShown((r) => [...new Set([...r, nxt, (nxt + 1) % n])]); // la suivante préchargée en avance
         return nxt;
       });
     }, 9000);
@@ -219,13 +222,21 @@ export default function ProfileGate() {
   }
 
   return <div className="pf-overlay">
-    {/* Phase 5.1 (P2) — layer covers (z-index 0, SOUS le contenu des profils) */}
+    {/* Phase 5.2 (P2-1) — layer covers 16:9 (z-index 0, SOUS le contenu) +
+        bandeau de métadonnées discret (titre, note/genre ou diffuseur) */}
     {covers.length > 0 && (
       <div className="pf-bg" aria-hidden="true">
         {bgShown.map((i) => (
-          <img key={`${i}-${covers[i]}`} src={covers[i]} alt="" className={i === bgIndex ? 'on' : ''} loading={i <= 1 ? 'eager' : 'lazy'} onError={(e) => { (e.currentTarget as HTMLImageElement).classList.add('bad'); }} />
+          <img key={`${i}-${covers[i]?.backdrop}`} src={covers[i]?.backdrop} alt="" className={i === bgIndex ? 'on' : ''} loading={i <= 1 ? 'eager' : 'lazy'} onError={(e) => { (e.currentTarget as HTMLImageElement).classList.add('bad'); }} />
         ))}
         <div className="pf-bg-shade" />
+        {covers[bgIndex] && (
+          <div className="pf-bg-meta">
+            {covers[bgIndex].live ? <span className="pf-bg-live">EN DIRECT</span> : null}
+            <p className="pf-bg-title">{covers[bgIndex].title}</p>
+            {covers[bgIndex].meta ? <p className="pf-bg-info">{covers[bgIndex].meta}</p> : null}
+          </div>
+        )}
       </div>
     )}
     <div className="pf-shell">
