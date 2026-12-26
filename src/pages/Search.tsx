@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Search as SearchIcon, X, Clock, Film, Tv, Layers, Magnet, Loader2 } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import TitleCard from '@/components/ui/title-card';
@@ -29,7 +30,10 @@ const ULTRA_HOT = 4;
  * seules les cartes réellement cliquées rejoignent les « Recherches récentes ».
  */
 export default function Search() {
-  const [query, setQuery] = useState('');
+  // P0-2 (Phase 5.4) : ?q= préremplit la recherche — le magnet tapé dans la
+  // page Téléchargements et les liens profonds atterrissent dans la barre.
+  const [params] = useSearchParams();
+  const [query, setQuery] = useState(params.get('q') || '');
   const [results, setResults] = useState<Card[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<TabType>('all');
@@ -87,6 +91,12 @@ export default function Search() {
     const id = setTimeout(() => void run(query), 420);
     return () => clearTimeout(id);
   }, [query, run]);
+
+  // ?q= change sans remontage (lien profond depuis la page Téléchargements).
+  useEffect(() => {
+    const q = params.get('q') || '';
+    setQuery((cur) => (cur === q ? cur : q));
+  }, [params]);
 
   const remember = useCallback((item: Card) => setRecent(addRecentTitle(item)), []);
 
