@@ -58,6 +58,14 @@ export function setHostSecret(roomId: string, secret: string | null, code?: stri
   if (code) write(HKC + code.toUpperCase(), secret);
 }
 
+/** P56 (P0-4) : vrai si ce navigateur DÉTIENT le secret d'hôte de la salle
+ *  (créateur ou hôte qui a rejoint par le code). Indépendant du participant_id
+ *  scopé par profil — un changement de profil ne doit JAMAIS retirer les
+ *  commandes hôte (durée de salle) à qui possède le secret. */
+export function hasHostSecret(roomId: string): boolean {
+  return Boolean(read(HK + roomId));
+}
+
 export function clearRoomSecrets(roomId: string, code?: string) {
   write(PK + roomId, null);
   write(HK + roomId, null);

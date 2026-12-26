@@ -15,6 +15,16 @@ export interface DownloadEntry {
   added_ms: number;
 }
 
+/** P56 (P1-3) — progression RÉELLE d'un téléchargement HTTP (download_start). */
+export interface DownloadStatus {
+  name: string;
+  downloadedBytes: number;
+  /** Taille totale annoncée par le serveur (0 = inconnue). */
+  totalBytes: number;
+  done: boolean;
+  error?: string | null;
+}
+
 type TauriWindow = Window & {
   __TAURI__?: {
     core?: { invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T> };
@@ -50,6 +60,32 @@ export async function downloadsDelete(name: string): Promise<boolean | null> {
   } catch (e) {
     console.warn('[downloads] suppression impossible', e);
     return false;
+  }
+}
+
+/** P56 (P1-3) — progression réelle d'un téléchargement HTTP, ou `null` (hors
+ *  shell natif OU téléchargement inconnu — ex. fichier torrent hors HTTP). */
+export async function downloadStatus(name: string): Promise<DownloadStatus | null> {
+  const t = tauri();
+  if (!t?.core?.invoke) return null;
+  try {
+    return await t.core.invoke<DownloadStatus | null>('download_status', { name });
+  } catch {
+    return null;
+  }
+}
+
+/** P56 (P1-3) — démarre un téléchargement HTTP (flux direct résolu) dans le
+ *  dossier app-only. Répond IMMÉDIATEMENT avec l'entrée (le fichier apparaît
+ *  dans Téléchargements pendant l'écriture), ou `null` hors shell natif. */
+export async function downloadStart(url: string, name: string): Promise<DownloadStatus | null> {
+  const t = tauri();
+  if (!t?.core?.invoke) return null;
+  try {
+    return await t.core.invoke<DownloadStatus>('download_start', { url, name });
+  } catch (e) {
+    console.warn('[downloads] démarrage impossible', e);
+    return null;
   }
 }
 

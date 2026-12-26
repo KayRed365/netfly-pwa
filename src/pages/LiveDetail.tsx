@@ -396,6 +396,8 @@ export default function LiveDetail() {
                 <p className="mt-3 text-[var(--fs-body)] font-semibold text-white/90 animate-fade-in-up stagger-1" data-testid="live-detail-now-title">
                   {now.title}
                 </p>
+                {/* P56 (P1-4) — même avertissement sur la fiche héro. */}
+                <p className="mt-1 text-[11px] text-white/45">Programme indicatif — l'horaire amont peut différer du flux réel.</p>
                 {now.desc ? (
                   <p className="live-detail-synopsis mt-1.5 animate-fade-in-up stagger-1">{now.desc}</p>
                 ) : null}
@@ -498,6 +500,11 @@ export default function LiveDetail() {
               <div className="live-now-body">
                 <span className="live-now-title">{now.title}</span>
                 {now.desc ? <span className="live-now-desc">{now.desc}</span> : null}
+                {/* P56 (P1-4) — l'EPG XMLTVFr est INDICATIF : plusieurs chaînes
+                    (Boomerang constaté) diffusent un programme différent de la
+                    grille amont. On l'affiche avec l'avertissement au lieu de
+                    mentir, et sans casser les chaînes où il est exact. */}
+                <span className="text-[11px] text-white/45">Programme indicatif — l'horaire amont peut différer du flux réel.</span>
                 <span className="live-now-meta">
                   {formatHours(now.start, now.stop)}{now.category ? ` · ${now.category}` : ''} · {remainingLabel(now, nowSec)}
                 </span>

@@ -140,6 +140,12 @@
   .dl-card:hover { transform: none; }
 }
 
-/* P1-8 (Phase 5.5) — progression vivante des téléchargements. */
-@keyframes dlProgress { 0% { width: 24%; } 50% { width: 62%; } 100% { width: 84%; } }
-.dl-progress { animation: dlProgress 2.4s ease-in-out infinite alternate; }
+/* P56 (P1-3) — progression RÉELLE : la largeur est posée par le JS quand la
+   taille totale est connue (download_status : octets écrits / Content-Length) ;
+   barre indéterminée (balayage) sinon — plus jamais une fausse progression
+   figée à un pourcentage inventé. */
+@keyframes dlIndeterminate { 0% { transform: translateX(-110%); } 100% { transform: translateX(340%); } }
+.dl-progress-ind { width: 30%; animation: dlIndeterminate 1.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .dl-progress-ind { animation: none; width: 100%; opacity: 0.4; }
+}

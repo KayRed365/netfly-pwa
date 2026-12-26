@@ -30,6 +30,11 @@ import '@/styles/player-live.css';
 import { APK_URL } from '@/lib/native-download';
 import { resolveTorrentStream, isTorrentUrl } from '@/lib/native-torrent';
 import { isNativeShell } from '@/lib/native-shell';
+// P56 (5.5 réparation) — les sources torrent Stremio du menu Sources étaient
+// SILENCIEUSEMENT mortes : l'effect référence resolveImdbId/stremioStreams/
+// StremioTorrent/torrentLabel qui n'étaient PAS importés (ReferenceError
+// avalée par le .catch). L'import manquant est rétabli.
+import { resolveImdbId, stremioStreams, torrentLabel, type StremioTorrent } from '@/lib/stremio';
 // P0-REG (mission 19/12) : état SYNCHRONE de la cascade plugin (registre
 // module). Lu au rendu : si la recherche est encore en cours, la carte
 // « Bientôt disponible » est INTERDITE — c'est elle qui mentait sur Vikings

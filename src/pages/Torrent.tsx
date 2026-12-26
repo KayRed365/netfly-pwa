@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Magnet, Download as DownloadIcon, Play, Trash2, Loader2, ClipboardPaste } from 'lucide-react';
+import { ArrowLeft, Magnet, Download as DownloadIcon, Play, Trash2, Loader2, ClipboardPaste, HardDrive } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import PlayerBridge from '@/components/player/PlayerBridge';
 import { toast } from 'sonner';
 import { APK_URL } from '@/lib/native-download';
 import { isNativeShell } from '@/lib/native-shell';
-import { resolveTorrentStream } from '@/lib/native-torrent';
+import { isDirectStream } from '@/lib/native-sources';
+import { isTorrentUrl, resolveTorrentStream } from '@/lib/native-torrent';
 import {
   listMyTorrents,
   saveMyTorrent,
@@ -16,7 +17,8 @@ import {
   describeTech,
   type MyTorrent,
 } from '@/lib/my-torrents';
-import { downloadsList, downloadsDelete, playOffline, type DownloadEntry } from '@/lib/downloads-store';
+import { downloadsList, downloadsDelete, downloadStart, downloadStatus, playOffline, type DownloadEntry, type DownloadStatus } from '@/lib/downloads-store';
+import { CountryFlag } from '@/components/ui/channel-card';
 
 /** Résultat Stremio/Torrentio renvoyé par le BFF (/stremio-streams). */
 interface StremioStream {
@@ -48,6 +50,48 @@ async function searchTorrents(term: string): Promise<StremioStream[]> {
   return Array.isArray(j?.streams) ? j.streams.slice(0, 12) : [];
 }
 
+/** P56 (P1-1) — les addons Stremio empilent dans `title` plusieurs LIGNES :
+ *  nom, « 👤 912 », « 💾 26.28 GB », « 💻 ThePirateBay GB / IT / CH » (pays).
+ *  Le tout était affiché en texte brut sur UNE ligne qui débordait de la carte
+ *  (capture PWA « spiderman » : pays hors cadre, boutons inatteignables).
+ *  Ce parseur sépare : nom propre, taille, tracker, codes pays. */
+export interface TorrentDisplay {
+  name: string;
+  seeders?: number;
+  size?: string;
+  tracker?: string;
+  countries: string[];
+}
+
+export function parseStremioTitle(raw: string): TorrentDisplay {
+  const lines = String(raw || '').split('\n').map((s) => s.trim()).filter(Boolean);
+  const name = (lines[0] || 'Torrent').replace(/\s+/g, ' ').trim() || 'Torrent';
+  let seeders: number | undefined;
+  let size: string | undefined;
+  let tracker: string | undefined;
+  const countries: string[] = [];
+  for (const line of lines.slice(1)) {
+    if (seeders === undefined) {
+      const sm = /\uD83D\uDC64\s*([\d\s\u202f]+)\s*(?:seeders?)?/i.exec(line) || /([\d\s\u202f]+)\s*seeders?/i.exec(line);
+      if (sm) seeders = Number(sm[1].replace(/[\s\u202f]/g, '')) || undefined;
+    }
+    if (!size) {
+      const zm = /\uD83D\uDCBE\s*([\d.]+\s*[KMGT]B)/i.exec(line) || /\b(\d[\d.]+\s*[KMGT]B)\b/i.exec(line);
+      if (zm) size = zm[1].toUpperCase();
+    }
+    const cm = /(?:\uD83D\uDCBB|\u2699\uFE0F?|\uD83D\uDD27)\s*(.+)$/.exec(line) || /^\s*(ThePirateBay|TorrentGalaxy|1337x|YTS|RARBG|KickassTorrents|Torrentio)\b(.*)$/.exec(line);
+    if (cm && !tracker) {
+      // Les codes pays partagent la ligne du tracker (« 💻 ThePirateBay GB / IT »)
+      // — on découpe la LIGNE ENTIÈRE, pas seulement le premier groupe.
+      const parts = line.split(/[\s/|]+/).map((p) => p.trim()).filter(Boolean);
+      const codes = parts.filter((p) => /^[A-Z]{2}$/.test(p));
+      tracker = parts.find((p) => !/^[A-Z]{2}$/.test(p) && !/^(?:\uD83D\uDCBB|\u2699|\uD83D\uDD27)$/.test(p));
+      countries.push(...codes);
+    }
+  }
+  return { name, seeders, size, tracker, countries: [...new Set(countries)] };
+}
+
 /** P1-6 (Phase 5.5) : bouton « Coller » RÉEL — navigator.clipboard.readText,
  *  avec repli clavier (focus du champ) si la WebView Android refuse. */
 async function pasteClipboard(): Promise<string | null> {
@@ -66,17 +110,19 @@ async function pasteClipboard(): Promise<string | null> {
  * vrai catalogue (/api/v2/search) et les moteurs natifs réels (librqbit,
  * <AppData>/Netfly/Downloads).
  *
- * P1-3 (Phase 5.3) — retour utilisateur : « une page download où MES
- * téléchargements pour tous les contenus téléchargés ; Ma liste peut passer
- * en deuxième et les Téléchargements en premier ». Ordre inversé + onglet
- * par défaut = Téléchargements + support ?tab= pour les liens profonds.
- *
- * P1-4 (Phase 5.3) — lecture PENDANT le téléchargement : un fichier partiel
- * se lit réellement (serveur Range 206 du moteur + lecteur natif) — les
- * fichiers en cours sont listés avec leur badge « en cours ». Sélection du
- * contenu AVANT téléchargement : bouton « Choisir les fichiers » (mix audio
- * VF/VO = un fichier par release, sous-titres intégrés) via les commandes
- * natives torrent_files / torrent_update_files.
+ * P56 (Phase 5.6) — retours captures réelles 26/12 :
+ *  · P0-1 : « Regarder » ouvre le LECTEUR NETFLY (Sources/Qualité/PiP), pas
+ *    un <video> nu — le flux loopback du moteur est désormais classé « direct »
+ *    (native-sources-pure.ts) ; un flux http direct d'un addon (débrid) est
+ *    joué TEL QUEL, même en navigateur ;
+ *  · P1-1 : drapeaux pays (CountryFlag, les mêmes que Live TV), titre
+ *    tronqué 2 lignes, boutons TOUJOURS visibles (grille 1fr auto) ;
+ *  · P1-2 : la carte ENTIÈRE est cliquable (pas seulement les boutons) ;
+ *  · P1-3 : progression RÉELLE (download_status : octets / Content-Length),
+ *    barre indéterminée honnête pour les torrents (taille inconnue) — la
+ *    fausse barre figée à 38 % est supprimée ;
+ *  · P1-7 : recherche labellisée « Rechercher un torrent » + sections
+ *    « Résultats de recherche » / « Mes téléchargements » séparées.
  */
 
 function fmtSize(bytes: number): string {
@@ -120,10 +166,35 @@ export default function Torrent() {
   // Feature B : liste réelle du shell natif (null en PWA navigateur).
   const [downloads, setDownloads] = useState<DownloadEntry[] | null>(null);
   const [dlBusy, setDlBusy] = useState('');
+  // P56 (P1-3) — progression réelle (download_status) par nom de fichier.
+  const [dlStatuses, setDlStatuses] = useState<Record<string, DownloadStatus>>({});
+  // P56 (P1-3) — détection « en cours » pour les TORRENTS (taille inconnue) :
+  // le fichier grandit entre deux polls → en cours ; stable → terminé.
+  const [dlGrowing, setDlGrowing] = useState<Record<string, boolean>>({});
+  const lastSizes = useRef<Map<string, number>>(new Map());
 
   const refreshDownloads = useCallback(async () => {
     const list = await downloadsList();
     setDownloads(list);
+    // P56 (P1-3) : statut HTTP réel pour chaque entrée (octets / total) et
+    // détection de croissance pour les fichiers torrent (hors registre HTTP).
+    const growing: Record<string, boolean> = {};
+    if (list?.length) {
+      const entries = await Promise.all(list.map(async (d) => [d.name, await downloadStatus(d.name)] as const));
+      const map: Record<string, DownloadStatus> = {};
+      for (const [name, st] of entries) if (st) map[name] = st;
+      for (const d of list) {
+        if (map[d.name]) continue; // statut HTTP fiable : pas d'heuristique
+        const prev = lastSizes.current.get(d.name);
+        growing[d.name] = prev === undefined ? d.size_bytes > 0 : d.size_bytes > prev;
+        lastSizes.current.set(d.name, d.size_bytes);
+      }
+      setDlStatuses(map);
+    } else {
+      setDlStatuses({});
+      lastSizes.current.clear();
+    }
+    setDlGrowing(growing);
   }, []);
 
   useEffect(() => {
@@ -201,20 +272,38 @@ export default function Torrent() {
     }
   }
 
-  /** « Regarder en streaming » : moteur natif → flux loopback → lecteur. */
-  async function watch(t: MyTorrent) {
-    if (!native) return;
+  /** P56 (P0-1/P1-2) — « Regarder » : UNE entrée pour tout.
+   *  · flux direct http(s) (débrid d'un addon, stream loopback déjà résolu)
+   *    → lecteur Netfly ICI, y compris en navigateur ;
+   *  · magnet + shell natif → moteur torrent → flux loopback → lecteur Netfly ;
+   *  · magnet + navigateur → message explicite (JAMAIS un clic mort). */
+  async function watchFromUrl(url: string, label: string) {
     setError('');
-    setWatchBusy(t.magnet);
-    const got = await resolveTorrentStream(t.magnet, t.title || t.rawName);
+    if (!isTorrentUrl(url)) {
+      if (isDirectStream(url)) {
+        setPlaying({ url, title: label });
+        return;
+      }
+      setError('Ce flux ne peut pas être lu dans le lecteur intégré.');
+      toast.error('Ce flux ne peut pas être lu dans le lecteur intégré.');
+      return;
+    }
+    if (!native) {
+      const msg = 'Le streaming torrent tourne dans l\u2019app Netfly (moteur intégré). Installe-la pour regarder ce torrent — en navigateur, cherche le même titre dans le catalogue.';
+      setError(msg);
+      toast.error('Le streaming torrent nécessite l\u2019app Netfly.');
+      return;
+    }
+    setWatchBusy(url);
+    const got = await resolveTorrentStream(url, label);
     setWatchBusy('');
     if (got) {
       try {
         sessionStorage.setItem('netfly_native_stream', got.streamUrl);
-        sessionStorage.setItem('netfly_native_stream_title', t.title || t.rawName || 'Torrent');
-        window.dispatchEvent(new CustomEvent('netfly:torrent-ready', { detail: { streamUrl: got.streamUrl, title: t.title || t.rawName } }));
+        sessionStorage.setItem('netfly_native_stream_title', label || 'Torrent');
+        window.dispatchEvent(new CustomEvent('netfly:torrent-ready', { detail: { streamUrl: got.streamUrl, title: label } }));
       } catch { /* ignore */ }
-      setPlaying({ url: got.streamUrl, title: t.title || t.rawName || 'Torrent' });
+      setPlaying({ url: got.streamUrl, title: label || 'Torrent' });
       return;
     }
     // P0-4 : PLUS JAMAIS d'échec silencieux (pare-feu, lien mort, moteur busy).
@@ -222,13 +311,47 @@ export default function Torrent() {
     toast.error('Torrent indisponible pour le moment. Réessaie dans un instant.');
   }
 
-  /** « Télécharger » : le moteur natif écrit dans AppData/Netfly/Downloads. */
-  async function download(t: MyTorrent) {
-    if (!native) return;
+  const watch = (t: MyTorrent) => watchFromUrl(t.magnet, t.title || t.rawName || 'Torrent');
+
+  /** P56 (P1-3) — « Télécharger » : moteur natif (torrent) OU download_start
+   *  (flux direct http) → entrée IMMÉDIATE dans Téléchargements + toast. */
+  async function downloadFromUrl(url: string, label: string) {
     setError('');
-    setDlBusy(t.magnet);
+    if (!isTorrentUrl(url)) {
+      if (!native) {
+        const msg = 'Les téléchargements sont écrits par l\u2019app Netfly (dossier privé). Installe-la pour télécharger.';
+        setError(msg);
+        toast.error('Télécharger nécessite l\u2019app Netfly.');
+        return;
+      }
+      if (!isDirectStream(url)) {
+        setError('Ce flux ne peut pas être téléchargé (manifeste HLS = lecture en streaming).');
+        toast.error('Ce flux reste en streaming (HLS non téléchargeable).');
+        return;
+      }
+      setDlBusy(url);
+      const st = await downloadStart(url, label || 'telechargement');
+      setDlBusy('');
+      if (!st) {
+        setError('Téléchargement impossible pour le moment. Réessaie dans un instant.');
+        toast.error('Téléchargement impossible pour le moment.');
+        return;
+      }
+      setDlStatuses((m) => ({ ...m, [st.name]: st }));
+      await refreshDownloads();
+      setTab('downloads');
+      toast.success(`Téléchargement lancé : ${st.name}`);
+      return;
+    }
+    if (!native) {
+      const msg = 'Le téléchargement torrent tourne dans l\u2019app Netfly (moteur intégré). Installe-la pour télécharger.';
+      setError(msg);
+      toast.error('Le téléchargement torrent nécessite l\u2019app Netfly.');
+      return;
+    }
+    setDlBusy(url);
     try {
-      const got = await resolveTorrentStream(t.magnet, t.title || t.rawName);
+      const got = await resolveTorrentStream(url, label);
       if (!got) {
         setError('Téléchargement impossible pour le moment. Réessaie dans un instant.');
         toast.error('Téléchargement impossible pour le moment.');
@@ -241,6 +364,8 @@ export default function Torrent() {
       setDlBusy('');
     }
   }
+
+  const download = (t: MyTorrent) => downloadFromUrl(t.magnet, t.title || t.rawName || 'Torrent');
 
   return (
     <div className="min-h-screen bg-background pb-24" data-testid="torrent-page">
@@ -266,20 +391,19 @@ export default function Torrent() {
           </button>
         </div>
 
-        {/* P0-2 (Phase 5.4) : « Coller un magnet » est disponible DÈS l'onglet
-            Téléchargements (pas seulement dans Mes Torrents). Un titre tapé
-            part en recherche ; un magnet est ajouté à Mes Torrents. */}
+        {/* P1-7 : la recherche est CLAIREMENT labellisée — un titre lance la
+            recherche de torrents (Stremio), un magnet est ajouté à Mes Torrents. */}
         <div className="mt-4 flex flex-col gap-2 sm:flex-row">
           <input
             className="glass h-[52px] w-full rounded-full px-5 text-[var(--fs-body)] outline-none placeholder:text-white/35 focus:border-[rgba(210,174,109,.45)]"
-            placeholder="Coller un magnet ou rechercher un titre à télécharger"
+            placeholder="Rechercher un torrent (par nom ou IMDb) ou coller un magnet"
             value={magnet}
             onChange={(e) => setMagnet(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') void add();
             }}
             data-testid="downloads-input"
-            aria-label="Coller un magnet ou rechercher un titre"
+            aria-label="Rechercher un torrent (par nom ou IMDb) ou coller un magnet"
           />
           <button
             type="button"
@@ -302,9 +426,11 @@ export default function Torrent() {
             Coller un magnet
           </button>
         </div>
+        <p className="mt-1.5 text-xs text-white/40">Un titre lance la recherche de torrents · un lien magnet:?xt=… est ajouté à « Mes Torrents ».</p>
         {error && <p className="mt-2 text-sm text-[var(--kids-coral,#ff8f7a)]" role="alert">{error}</p>}
 
-        {/* P1-20 (Phase 5.5) : résultats de recherche de torrents INLINE. */}
+        {/* P1-20 (Phase 5.5) + P56 — résultats de recherche, carte ENTIÈRE
+            cliquable, drapeaux, boutons toujours visibles. */}
         {torrentSearching && (
           <p className="mt-4 flex items-center gap-2 text-sm text-white/60" data-testid="torrent-searching">
             <Loader2 className="h-4 w-4 animate-spin" /> Recherche de torrents…
@@ -312,39 +438,61 @@ export default function Torrent() {
         )}
         {torrentResults && torrentResults.length > 0 && (
           <div className="mt-4 grid gap-2" data-testid="torrent-results">
-            <p className="text-xs uppercase tracking-wide text-white/50">{torrentResults.length} torrent{torrentResults.length > 1 ? 's' : ''} trouvé{torrentResults.length > 1 ? 's' : ''}</p>
-            {torrentResults.map((t, i) => (
-              <div key={`${t.infoHash}-${i}`} className="glass flex flex-col gap-2 rounded-2xl p-3 sm:flex-row sm:items-center" data-testid="torrent-result-row">
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[13px] font-semibold" title={t.title}>{t.title}</p>
-                  <p className="mt-0.5 flex flex-wrap gap-2 text-[11px] text-white/55">
-                    <span className="glass-gold rounded-full px-2 py-0.5">{t.quality || '—'}</span>
-                    <span>{t.addon}</span>
-                    {typeof t.seeders === 'number' && <span>{t.seeders} seeders</span>}
-                  </p>
+            {/* P1-7 : section distincte de « Mes téléchargements ». */}
+            <p className="text-xs uppercase tracking-wide text-white/50">Résultats de recherche — {torrentResults.length} torrent{torrentResults.length > 1 ? 's' : ''}</p>
+            {torrentResults.map((t, i) => {
+              const disp = parseStremioTitle(t.title);
+              const direct = isDirectStream(t.url) && !isTorrentUrl(t.url);
+              return (
+                <div
+                  key={`${t.infoHash}-${i}`}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => void watchFromUrl(t.url, disp.name)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void watchFromUrl(t.url, disp.name); } }}
+                  className="glass grid min-w-0 cursor-pointer grid-cols-[1fr_auto] items-center gap-2 overflow-hidden rounded-2xl p-3"
+                  data-testid="torrent-result-row"
+                >
+                  <div className="min-w-0">
+                    <p className="line-clamp-2 break-all text-[13px] font-semibold" title={disp.name}>{disp.name}</p>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-white/55">
+                      <span className="glass-gold rounded-full px-2 py-0.5">{t.quality || '—'}</span>
+                      {disp.size && <span>Taille {disp.size}</span>}
+                      {typeof disp.seeders === 'number' && <span>{disp.seeders} seeders</span>}
+                      <span>{t.addon}{disp.tracker ? ` · ${disp.tracker}` : ''}</span>
+                      {disp.countries.length > 0 && (
+                        <span className="inline-flex items-center gap-1" aria-label={`Pays : ${disp.countries.join(', ')}`}>
+                          {disp.countries.slice(0, 5).map((c) => <CountryFlag key={c} code={c} size="sm" />)}
+                        </span>
+                      )}
+                      {t.lang && <span>{t.lang}</span>}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 gap-2" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      className="glass-button glass-gold"
+                      disabled={watchBusy === t.url}
+                      onClick={() => void watchFromUrl(t.url, disp.name)}
+                      data-testid={`torrent-result-watch-${i}`}
+                      title={direct ? 'Regarder (flux direct)' : 'Regarder avec le moteur torrent de l\u2019app'}
+                    >
+                      {watchBusy === t.url ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" strokeWidth={1.75} />} Regarder
+                    </button>
+                    <button
+                      type="button"
+                      className="glass-button"
+                      disabled={dlBusy === t.url}
+                      onClick={() => void downloadFromUrl(t.url, disp.name)}
+                      data-testid={`torrent-result-dl-${i}`}
+                      title={direct ? 'Télécharger (flux direct)' : 'Télécharger avec le moteur torrent de l\u2019app'}
+                    >
+                      {dlBusy === t.url ? <Loader2 className="h-4 w-4 animate-spin" /> : <DownloadIcon className="h-4 w-4" strokeWidth={1.75} />} Télécharger
+                    </button>
+                  </div>
                 </div>
-                <div className="flex shrink-0 gap-2">
-                  <button
-                    type="button"
-                    className="glass-button glass-gold"
-                    disabled={!native || watchBusy === t.url}
-                    onClick={() => { setMagnet(t.url); void watch({ magnet: t.url, title: t.title, infoHash: t.infoHash } as MyTorrent); }}
-                    data-testid={`torrent-result-watch-${i}`}
-                  >
-                    {watchBusy === t.url ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" strokeWidth={1.75} />} Regarder
-                  </button>
-                  <button
-                    type="button"
-                    className="glass-button"
-                    disabled={!native || dlBusy === t.url}
-                    onClick={() => { setMagnet(t.url); void download({ magnet: t.url, title: t.title, infoHash: t.infoHash } as MyTorrent); }}
-                    data-testid={`torrent-result-dl-${i}`}
-                  >
-                    {dlBusy === t.url ? <Loader2 className="h-4 w-4 animate-spin" /> : <DownloadIcon className="h-4 w-4" strokeWidth={1.75} />} Télécharger
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
@@ -400,6 +548,10 @@ export default function Torrent() {
 
         {tab === 'downloads' && (
           <div className="mt-5 grid gap-3" data-testid="downloads-list">
+            {/* P1-7 : la section « Mes téléchargements » est distincte des
+                résultats de recherche au-dessus. */}
+            <p className="text-xs uppercase tracking-wide text-white/50">Mes téléchargements</p>
+            <p className="sr-only" data-tick={dlTick} />
             {/* P2 (Phase 5.4) : plus de paragraphe technique « app-only,
                 invisible de la galerie » — une phrase courte. */}
             {downloads === null && (
@@ -411,35 +563,61 @@ export default function Torrent() {
             {downloads && downloads.length === 0 && (
               <p className="text-sm text-white/50" data-testid="downloads-empty">Aucun téléchargement — colle un magnet ci-dessus ou ajoute-en un dans « Mes Torrents ».</p>
             )}
-            {downloads?.map((d) => (
-              <div key={d.path} className="glass flex items-center gap-3 rounded-2xl p-4" data-testid="download-row">
-                <DownloadIcon className="h-5 w-5 shrink-0 text-white/60" />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate font-semibold">{d.name}</p>
-                  <p className="text-xs text-white/50">{fmtSize(d.size_bytes)}{dlTick >= 0 ? '' : ''}</p>
-                  {/* P1-8 : barre de progression vivante — la taille écrite
-                     grandit ; la lecture démarre dès 10 % (Range 206). */}
-                  <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-white/10">
-                    <div className="dl-progress h-full rounded-full bg-[var(--gold-solid,#d2ae6d)]" style={{ width: '38%' }} />
+            {downloads?.map((d) => {
+              // P56 (P1-3) — progression RÉELLE :
+              //  · statut HTTP connu → % exact (octets écrits / total) ;
+              //  · sinon (torrent) → « en cours » tant que la taille grandit
+              //    entre deux polls, taille seule sinon (honnête, sans faux %).
+              const st = dlStatuses[d.name];
+              const inProgress = st ? !st.done : Boolean(dlGrowing[d.name]);
+              const pct = st && st.totalBytes > 0 ? Math.min(100, Math.round((100 * st.downloadedBytes) / st.totalBytes)) : null;
+              return (
+                <div key={d.path} className="glass flex items-center gap-3 rounded-2xl p-4" data-testid="download-row">
+                  <DownloadIcon className="h-5 w-5 shrink-0 text-white/60" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-semibold">{d.name}</p>
+                    <p className="text-xs text-white/50">
+                      {pct !== null
+                        ? `${pct} % — ${fmtSize(st!.downloadedBytes)} / ${fmtSize(st!.totalBytes)}`
+                        : inProgress
+                          ? `En cours — ${fmtSize(d.size_bytes)} écrits`
+                          : fmtSize(d.size_bytes)}
+                    </p>
+                    {/* P56 (P1-3) : barre réelle quand le total est connu,
+                        indéterminée (balayage) sinon — jamais de faux %. */}
+                    <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-white/10">
+                      {pct !== null ? (
+                        <div className="h-full rounded-full bg-[var(--gold-solid,#d2ae6d)]" style={{ width: `${pct}%` }} />
+                      ) : (
+                        inProgress && <div className="dl-progress-ind h-full rounded-full bg-[var(--gold-solid,#d2ae6d)]" />
+                      )}
+                    </div>
+                    {/* P1-4 : un fichier téléchargé par le moteur reste LISIBLE
+                       pendant le téléchargement (Range 206 sur le fichier partiel). */}
+                    <p className="text-[11px] text-white/40">Lisible pendant le téléchargement.</p>
                   </div>
-                  {/* P1-4 : un fichier téléchargé par le moteur reste LISIBLE
-                     pendant le téléchargement (Range 206 sur le fichier partiel). */}
-                  <p className="text-[11px] text-white/40">Lisible pendant le téléchargement.</p>
+                  <button type="button" className="glass-button glass-gold" onClick={() => void playOffline(d.path)} data-testid="download-play">
+                    <Play className="h-4 w-4" strokeWidth={1.75} /> Lire
+                  </button>
+                  <button type="button" className="glass-button" aria-label={`Supprimer ${d.name}`} onClick={async () => {
+                    setDlBusy(d.path);
+                    await downloadsDelete(d.name);
+                    await refreshDownloads();
+                    setDlBusy('');
+                  }} data-testid="download-delete">
+                    {dlBusy === d.path ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" strokeWidth={1.75} />}
+                    Supprimer
+                  </button>
                 </div>
-                <button type="button" className="glass-button glass-gold" onClick={() => void playOffline(d.path)} data-testid="download-play">
-                  <Play className="h-4 w-4" strokeWidth={1.75} /> Lire
-                </button>
-                <button type="button" className="glass-button" aria-label={`Supprimer ${d.name}`} onClick={async () => {
-                  setDlBusy(d.path);
-                  await downloadsDelete(d.name);
-                  await refreshDownloads();
-                  setDlBusy('');
-                }} data-testid="download-delete">
-                  {dlBusy === d.path ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" strokeWidth={1.75} />}
-                  Supprimer
-                </button>
-              </div>
-            ))}
+              );
+            })}
+            {/* P56 (P1-3) : le dossier réel est rappelé — l'utilisateur sait où
+                regardé les fichiers même hors de l'app. */}
+            {native && downloads !== null && (
+              <p className="flex items-center gap-1.5 text-[11px] text-white/35">
+                <HardDrive className="h-3.5 w-3.5" /> Dossier privé de l'app (AppData/Netfly/Downloads) — invisible de la galerie.
+              </p>
+            )}
           </div>
         )}
       </div>

@@ -17,6 +17,8 @@
  * Coût réseau borné : 3 sondes en parallèle, cache par URL pour la session.
  */
 
+import { isLoopbackStream } from './native-sources-pure';
+
 const KNOWN: [RegExp, string][] = [
   [/uqload/i, 'Uqload'],
   [/vidzy/i, 'Vidzy'],
@@ -206,6 +208,8 @@ async function probeServer(url: string, referer?: string): Promise<Probe | null>
 }
 
 async function runProbe(url: string, quality?: string, label?: string, referer?: string): Promise<Probe> {
+  // P56 (P0-1) : loopback torrent — jamais sondé (cf. probeFresh).
+  if (isLoopbackStream(url)) return { ok: true };
   let out: Probe | null = null;
   try {
     out = isHls(url) ? await probeHls(url) : isMp4(url) ? await probeMp4(url) : null;
@@ -248,6 +252,15 @@ export function probeSource(url: string, quality?: string, label?: string, refer
  * sonde n'est PAS une preuve de mort : on tente quand même la lecture.
  */
 export async function probeFresh(url: string, referer?: string): Promise<Probe> {
+  // P56 (P0-1) : le flux du moteur torrent natif (loopback 127.0.0.1) n'est
+  // JAMAIS sondé — la sonde serveur verrait le 127.0.0.1 de RAILWAY (refus
+  // url_refusee → verdict ok:false → « source morte » alors que le flux tourne
+  // sur la machine de l'utilisateur). Le moteur a déjà répondu torrent_add ok.
+  if (isLoopbackStream(url)) {
+    const out = { ok: true } as Probe;
+    probes.set(url, out);
+    return out;
+  }
   try {
     const qs = new URLSearchParams({ u: url });
     const ref = referer || guessReferer(url);

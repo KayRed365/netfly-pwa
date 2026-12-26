@@ -32,6 +32,12 @@ except ImportError:
     sys.exit(1)
 
 PORT = int(os.environ.get("NL_SIDECAR_PORT", "9467"))
+# P56 (P0-2/P1-5) — LIMITEUR DE CONCURRENCE TLS : chaque handshake curl_cffi
+# chrome124 coûte du CPU ; sans limite, les tempêtes de sondes (catalogue
+# + hot-events + résolutions) saturaient le container Railway et affamaient
+# le process Node (event loop muette 46-50 s → watchdog kill → cycle de
+# redémarrages mesuré le 26/12). 8 poignées de main simultanées max.
+UP_SEM = threading.BoundedSemaphore(int(os.environ.get("NL_SIDECAR_MAX_CONC", "8")))
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
 # Referer exigé par le CDN Northlive pour les flux (Bloc 4.1 / Bloc 5.2).
@@ -108,9 +114,13 @@ class Handler(BaseHTTPRequestHandler):
             headers["Range"] = rng
 
         up = session()
+        # P56 : le handshake TLS (la partie CPU chère) est borné ; le pompage
+        # du corps (I/O) reste hors section critique pour ne pas bloquer les
+        # autres requêtes pendant un transfert long.
         try:
-            r = up.get(url, headers=headers, timeout=(10, 25), stream=True,
-                       allow_redirects=True)
+            with UP_SEM:
+                r = up.get(url, headers=headers, timeout=(10, 25), stream=True,
+                           allow_redirects=True)
         except Exception as e:
             return self._send_json(200, {"ok": False, "error": "upstream_fail",
                                          "reason": str(e)[:200]})

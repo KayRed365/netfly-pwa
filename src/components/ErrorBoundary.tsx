@@ -37,6 +37,20 @@ export default class ErrorBoundary extends Component<Props, State> {
     // Diagnostic : la cause réelle reste en console (preuve E2E), l'écran
     // utilisateur reste propre (zéro trace technique à l'écran).
     console.error(`[ErrorBoundary${this.props.label ? `:${this.props.label}` : ''}]`, error, info.componentStack || '');
+    // P56 (P2-1) — les crashes deviennent VISIBLES côté serveur : rapport
+    // fire-and-forget au BFF (/api/v2/crash-report), log Railway + compteur
+    // /health. Aucun blocage : échec réseau ignoré silencieusement.
+    try {
+      const body = JSON.stringify({
+        label: this.props.label || 'app',
+        message: String(error?.message || error).slice(0, 200),
+        stack: String(error?.stack || '').slice(0, 1000),
+        component: String(info.componentStack || '').slice(0, 500),
+        href: location.href,
+        ua: navigator.userAgent,
+      });
+      fetch('/api/v2/crash-report', { method: 'POST', body, keepalive: true }).catch(() => undefined);
+    } catch { /* jamais bloquer l'UI pour un rapport */ }
   }
 
   reset = () => {

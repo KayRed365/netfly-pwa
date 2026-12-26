@@ -29,6 +29,20 @@ export interface NormalizedSource {
 }
 
 /**
+ * P56 (P0-1) — les flux du moteur torrent natif (librqbit, serveur Range
+ * loopback) n'ont AUCUNE extension : `http://127.0.0.1:<port>/torrents/<id>/stream/0`.
+ * Sans cette règle, la source était classée « externe » → rendue en iframe
+ * hébergeur → lecteur HTML5 basique (captures EXE 26/12 : « Hexed » hors du
+ * lecteur Netfly). Un loopback ne peut être QUE notre propre moteur.
+ */
+const LOOPBACK_STREAM_RE = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\/(?:torrents|stream)\//i;
+
+/** P56 (P0-1) : vrai pour le flux Range 206 du moteur torrent natif (loopback). */
+export function isLoopbackStream(url: string): boolean {
+  return LOOPBACK_STREAM_RE.test(String(url || '').toLowerCase().split('?')[0]);
+}
+
+/**
  * Un flux est « direct » s'il est lisible sans lecteur tiers : HLS, MP4,
  * MKV/WebM/M4V (Phase 8.2 — mpv côté EXE et ExoPlayer côté APK lisent
  * H.264/H.265/AV1 et AC3/EAC3/DTS ; le navigateur web lit les variantes
@@ -39,6 +53,7 @@ export function isDirectStream(url: string, type?: string): boolean {
   const u = String(url || '').toLowerCase().split('?')[0];
   const t = String(type || '').toLowerCase();
   if (t === 'embed' || t === 'iframe') return false;
+  if (LOOPBACK_STREAM_RE.test(u)) return true;
   return (
     t === 'hls' ||
     t === 'mp4' ||

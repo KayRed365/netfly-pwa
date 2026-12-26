@@ -1470,6 +1470,34 @@ async function handleImdbSuggest(req, res) {
   }
 }
 
+// P56 (P2-1) — collecte des crashes client (ErrorBoundary). Corps JSON borné
+// 8 Ko : { label, message, stack, href, ua }. Log Railway + compteur 24 h
+// exposé dans /health — plus aucun crash silencieux.
+const crashStats = { day: '', count: 0, last: null };
+function crashStamp() {
+  const d = new Date().toISOString().slice(0, 10);
+  if (crashStats.day !== d) { crashStats.day = d; crashStats.count = 0; }
+}
+async function handleCrashReport(req, res) {
+  try {
+    const chunks = [];
+    let total = 0;
+    for await (const c of req) {
+      total += c.length;
+      if (total > 8192) break;
+      chunks.push(c);
+    }
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+    crashStamp();
+    crashStats.count += 1;
+    crashStats.last = { at: new Date().toISOString(), label: String(body.label || '').slice(0, 60), message: String(body.message || '').slice(0, 200) };
+    console.error(`[crash-report] #${crashStats.count} ${crashStats.last.label} :: ${crashStats.last.message} :: ${String(body.href || '').slice(0, 80)} :: ${String(body.stack || '').slice(0, 400).replace(/\n/g, ' | ')}`);
+    send(res, 204, '', { 'Access-Control-Allow-Origin': '*' });
+  } catch {
+    send(res, 204, '');
+  }
+}
+
 async function handleStremioStreams(req, res) {
   const cors = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'private, max-age=120' };
   if (req.method === 'OPTIONS') return send(res, 204, '', { ...cors, 'Access-Control-Allow-Methods': 'GET, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' });
@@ -2242,6 +2270,15 @@ async function buildLiveCatalog() {
       })(),
       northliveCount, matchedEpg: matched, dedupMerged: dupMerged,
     };
+    // P56 (P0-2/P1-5, incident réel 26/12 11:51) — GARDE-FOU AMONTEMENT : un
+    // build qui perd >40 % des chaînes (amont partiellement épuisé : 2881 → 809)
+    // ne remplace JAMAIS un catalogue sain récent. Avant ce garde-fou, le
+    // catalogue amputé restait en cache 15 min → « Northlive invisible ».
+    const prevCat = liveCatCache.v;
+    if (prevCat && prevCat.channels.length >= 500 && channels.length < prevCat.channels.length * 0.6) {
+      console.warn(`[live] catalogue amputé ignoré : ${channels.length} chaînes vs ${prevCat.channels.length} en cache — l'ancien reste servi, nouvelle tentative au prochain cycle`);
+      return prevCat;
+    }
     liveCatCache.v = v;
     liveCatCache.t = Date.now();
     console.log(`[live] catalogue fusionné : ${channels.length} chaînes logiques (amont+nl brutes ${preDedup} · dédup ${dupMerged} · northlive ${northliveCount} · EPG apparié ${matched})`);
@@ -3269,15 +3306,23 @@ async function fetchHotEventsInner() {
     return a.start - b.start;
   });
   // Sonde de jouabilité avant tout CTA + réconciliation horaire avec l'EPG du
-  // diffuseur. Budgets bornés : 30 s global ET 40 événements maximum — le
+  // diffuseur. Budgets bornés (P56) : 15 s global ET 12 sondes maximum — le
   // hero n'affiche que ~16 éléments et la rangée une vingtaine : sonder des
   // centaines de programmes EPG serait un gaspillage réseau (briefing 14).
   // Au-delà des plafonds : diffusion « unverified » (fail-closed — jamais de
   // « Regarder la chaîne » vers une source non vérifiée).
-  const probeDeadline = Date.now() + 30_000;
-  const PROBE_MAX = 40;
+  const probeDeadline = Date.now() + 15_000;
+  // P56 (P0-2/P1-5) : 40 sondes × sidecar TLS = tempête CPU dans le container
+  // (Node affamé 46-50 s, watchdog tuait, Railway redémarrait — cycle mesuré
+  // 11:19→12:00 le 26/12). Le hero n'affiche que 16 éléments : 12 sondes
+  // plafonnées à 15 s suffisent, les suivantes partent « unverified » (fail-closed).
+  const PROBE_MAX = 12;
   let probedCount = 0;
   for (const ev of hero) {
+    // P56 (P0-2/P1-5) : yield EXPLICITE entre chaque sonde — pendant que le
+    // sidecar gère ses TLS, l'event loop doit servir les requêtes HTTP
+    // (sans ce yield, les /api et / restent suspendus pendant le lot entier).
+    await new Promise((r) => setImmediate(r));
     if (!ev.channels.length) { ev.broadcast = 'unavailable'; continue; }
     // P0-3 (Phase 5.3) : plus de lot « démarré juste avant l'échéance » qui
     // dépassait le budget de 30 s de ~20 s (mesuré 50,3 s le 26/12) — sous
@@ -4010,6 +4055,8 @@ http.createServer((req, res) => {
       northlive: Boolean(NORTHLIVE_API_KEY),
       sidecar: nlSidecarUp,
       watchdog_freezes: watchdog.freezes,
+      crash_reports_24h: crashStats.count,
+      crash_last: crashStats.last,
       watchdog: { mode: watchdog.mode, interval_ms: watchdog.interval_ms, timeout_ms: watchdog.timeout_ms, boot_grace_ms: watchdog.boot_grace_ms, max_kills: watchdog.max_kills, kills: watchdog.kills, degraded: watchdog.degraded, last_freeze_at: watchdog.last_freeze_at, last_job: watchdog.last_job },
     }), { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   }
@@ -4032,6 +4079,10 @@ http.createServer((req, res) => {
   if (pathname === '/vstream' || pathname === '/vstream.m3u8') return void handleVStream(req, res);
   if (pathname === '/stremio-streams') return void handleStremioStreams(req, res);
   if (pathname === '/imdb-suggest') return void handleImdbSuggest(req, res);
+  // P56 (P2-1) — rapport de crash client : l'ErrorBoundary POST ses erreurs
+  // (fire-and-forget, firewalled par un rate-limit doux) — les crashes réels
+  // deviennent visibles dans les logs Railway + compteur /health.
+  if (pathname === '/api/v2/crash-report') return void handleCrashReport(req, res);
   // Phase 3 — Live TV : endpoints BFF dédiés (AVANT le proxy /api/* générique).
   // Le catalogue fusionne l'amont ParaTV + Northlive (clé serveur uniquement)
   // et l'EPG XMLTVFr pré-compilé ; aucun jeton/api_key ne sort du serveur.

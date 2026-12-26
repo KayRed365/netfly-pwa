@@ -11,6 +11,11 @@ import {
   updateRoomMedia, subscribeToKickEvents, isHost as isRoomHost, sendSystemMessage,
 } from '@/lib/watch-party';
 import { systemMessage } from '@/lib/watch-party-system';
+// P56 (P0-4) — la commande « durée de la salle » suit le SECRET d'hôte (pas
+// seulement le participant_id scopé par profil) : après un changement de
+// profil, l'hôte qui a recréé/rejoint sa salle garde le réglage de durée.
+import { hasHostSecret } from '@/lib/watch-party-secrets';
+import { recoverHostSecret } from '@/lib/watch-party';
 import { readScoped } from '@/lib/profile-storage';
 import type { ExpiryMode } from '@/lib/watch-party-expiry';
 import { PLAYER_URL, PLAYER_ORIGIN, isPlayerMessage } from '@/lib/player-bridge';
@@ -132,6 +137,23 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
   const [lockBump, setLockBump] = useState(0);
 
   const amHost = isRoomHost(currentRoom);
+  // P56 (P0-4) — cause racine « durée toujours pas réparée » : isHost compare
+  // room.host_id au participant_id DU PROFIL ACTIF ; après un changement de
+  // profil (identité scopée 5.4), l'hôte réel n'était plus reconnu → le menu
+  // durée ne s'ouvrait jamais (canConfigure=false). Désormais :
+  //  · le secret d'hôte présent (localStorage) suffit à configurer la durée ;
+  //  · sinon, une récupération UNIQUE par code (wp_join_room → host_secret)
+  //    est tentée en arrière-plan ; si elle réussit, canConfigure passe à true.
+  const [hostRecovered, setHostRecovered] = useState(false);
+  const recoverTriedRef = useRef<string>('');
+  useEffect(() => {
+    const rid = currentRoom.id;
+    if (!rid || amHost || hasHostSecret(rid)) return;
+    if (recoverTriedRef.current === rid) return;
+    recoverTriedRef.current = rid;
+    void recoverHostSecret(currentRoom.code).then((ok) => { if (ok) setHostRecovered(true); }).catch(() => undefined);
+  }, [currentRoom.id, currentRoom.code, amHost]);
+  const canConfigureTimer = amHost || hasHostSecret(currentRoom.id) || hostRecovered;
   const isLive = currentRoom.media_type === 'live';
 
   useEffect(() => { localStorage.setItem(OVERLAY_KEY, overlayOn ? '1' : '0'); }, [overlayOn]);
@@ -365,7 +387,7 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
       <button onClick={quit} className="glass-icon" aria-label="Quitter la salle" title="Quitter la salle"><X className="h-5 w-5" strokeWidth={1.9} /></button>
       {currentRoom.cover_url && <img src={currentRoom.cover_url} alt="" className={`wp-room-cover ${isLive ? 'logo' : ''}`} />}
       <div className="min-w-0 flex-1"><p className="truncate text-[var(--fs-body)] font-semibold">{currentRoom.title || 'Aucun contenu'}</p><p className="flex items-center gap-2 text-[11px] text-white/55">{isLive ? <Radio className="h-3 w-3" /> : <Film className="h-3 w-3" />}{kindLabel}{!isLive && <span className={`wp-sync ${synced ? 'ok' : 'off'}`}>{synced ? 'Synchronisé' : 'Resynchronisation…'}</span>}{sharedControl && <span className="wp-sync ok">Contrôle partagé</span>}</p></div>
-      <RoomTimer roomId={currentRoom.id} roomCode={currentRoom.code} mode={currentRoom.expiry_mode} expiresAt={currentRoom.expires_at} canConfigure={amHost} onChanged={onExpiryChanged} />
+      <RoomTimer roomId={currentRoom.id} roomCode={currentRoom.code} mode={currentRoom.expiry_mode} expiresAt={currentRoom.expires_at} canConfigure={canConfigureTimer} onChanged={onExpiryChanged} />
       <button onClick={copyCode} className={`glass-button !py-1.5 !text-xs ${copied ? 'glass-gold' : ''}`} title="Copier le code">{copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}{currentRoom.code}</button>
       <button className="wp-avatars" onClick={() => setShowMembers((v) => !v)} aria-expanded={showMembers} aria-label="Participants">{participants.slice(0, 5).map((p) => <span key={p.id} className="wp-avatar" title={`${p.participant_name} · ${roleLabel(p)}`}>{initials(p.participant_name)}</span>)}{participants.length > 5 && <span className="wp-avatar more">+{participants.length - 5}</span>}</button>
       {sources.length > 1 && <button onClick={() => setShowSources((v) => !v)} className="glass-icon" title="Sources"><List className="h-4 w-4" /></button>}

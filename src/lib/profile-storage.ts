@@ -64,6 +64,12 @@ export function readScoped(base: string): string | null {
     const legacy = localStorage.getItem(base);
     if (legacy === null) return null;
     localStorage.setItem(key, legacy);
+    // P56 (P0-3) — la clé HISTORIQUE partagée est supprimée après la copie :
+    // tant qu'elle restait, tout accès sans profil actif (sessionStorage vidé,
+    // EXE relancé avec un profil à PIN) retombait sur la liste COMMUNE →
+    // « Ma Liste partagée entre les profils » (retour utilisateur 26/12).
+    // Chaque profil garde sa copie scopée ; l'ancien stockage commun disparaît.
+    try { localStorage.removeItem(base); } catch { /* ignore */ }
     return legacy;
   } catch {
     return null;
