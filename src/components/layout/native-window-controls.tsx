@@ -33,6 +33,30 @@ function isAndroid() {
 
 export default function NativeWindowControls() {
   const [win, setWin] = useState<TauriWin | null>(null);
+  // P0-8 (Phase 5.4) : pendant le plein écran du MÉDIA (cinéma PlayerBridge,
+  // requestFullscreen, F11 natif), les contrôles OS disparaissent — « Réduire »
+  // ne doit jamais réduire la fenêtre EXE pendant que le média occupe l'écran.
+  const [hidden, setHidden] = useState(false);
+
+  useEffect(() => {
+    const sync = () => {
+      const fs = Boolean(document.fullscreenElement);
+      const cinema = document.body.classList.contains('pb-cinema') ||
+        (window as unknown as { __nfCinema?: boolean }).__nfCinema === true;
+      setHidden(fs || cinema);
+    };
+    const onCinema = (e: Event) => {
+      const on = Boolean((e as CustomEvent<{ on?: boolean }>).detail?.on);
+      (window as unknown as { __nfCinema?: boolean }).__nfCinema = on;
+      sync();
+    };
+    document.addEventListener('fullscreenchange', sync);
+    window.addEventListener('netfly:cinema', onCinema);
+    return () => {
+      document.removeEventListener('fullscreenchange', sync);
+      window.removeEventListener('netfly:cinema', onCinema);
+    };
+  }, []);
 
   useEffect(() => {
     if (isAndroid()) return;
@@ -57,7 +81,7 @@ export default function NativeWindowControls() {
     };
   }, []);
 
-  if (!win) return null;
+  if (!win || hidden) return null;
 
   return (
     <div className="nwc" role="toolbar" aria-label="Fenêtre">

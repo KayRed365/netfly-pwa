@@ -98,6 +98,8 @@ export default function Index() {
   // Identifiant du profil actif : refetch des rangées à CHAQUE changement de
   // profil (avant, un passage adulte -> adulte ne rechargeait rien).
   const [activeId, setActiveId] = useState<string | null>(() => readActive()?.id ?? null);
+  // P0-9 (Phase 5.4) : bouton « Réessayer » du bandeau catalogue indisponible.
+  const [reloadTick, setReloadTick] = useState(0);
   useEffect(() => {
     const onProfileChanged = () => setActiveId(readActive()?.id ?? null);
     window.addEventListener('netfly:profile-changed', onProfileChanged);
@@ -212,7 +214,7 @@ export default function Index() {
       cancelled = true;
       if (clearTimer.current) window.clearTimeout(clearTimer.current);
     };
-  }, [isKid, restricted, activeId]);
+  }, [isKid, restricted, activeId, reloadTick]);
 
   /**
    * Reprise depuis « Continuer à regarder ».
@@ -413,8 +415,16 @@ export default function Index() {
       <div className="after-hero pb-10">
         {catalogError && !isLoading && (
           <div className="page-x mb-6">
-            <div className="surface-panel p-4 text-[var(--fs-meta)] text-muted-foreground">
-              Le catalogue est momentanément indisponible. Réessaie dans quelques minutes.
+            <div className="surface-panel flex flex-wrap items-center justify-between gap-3 p-4 text-[var(--fs-meta)] text-muted-foreground">
+              <span>Le catalogue est momentanément indisponible.</span>
+              <button
+                type="button"
+                className="glass-button glass-gold shrink-0"
+                data-testid="catalog-retry"
+                onClick={() => { setIsLoading(true); setCatalogError(false); setReloadTick((t) => t + 1); }}
+              >
+                Réessayer
+              </button>
             </div>
           </div>
         )}

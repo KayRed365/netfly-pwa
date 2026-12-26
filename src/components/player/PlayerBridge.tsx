@@ -377,6 +377,10 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   const toggleCinema=useCallback(async()=>{
     const next=!cinemaRef.current;
     setCinema(next);
+    // P0-8 (Phase 5.4) : les contrôles OS de la fenêtre (Réduire/Agrandir) se
+    // masquent pendant le plein écran média — appuyer « Réduire » ne devait
+    // JAMAIS réduire la fenêtre EXE pendant que le média occupe l'écran.
+    window.dispatchEvent(new CustomEvent('netfly:cinema',{detail:{on:next}}));
     const native=await setShellFullscreen(next).catch(()=>false);
     if(!native){
       try{

@@ -232,9 +232,16 @@ async function get<T>(path: string, ttl: number): Promise<T> {
   try {
     response = await fetch(url, { signal: AbortSignal.timeout(budgetFor(path)) });
   } catch (err) {
+    // P0-9 (Phase 5.4) — repli STALE-IF-ERROR : un boot EXE hors-ligne, un
+    // Railway qui redémarre ou un réseau 3G qui coupe ne doivent JAMAIS
+    // aboutir à « Aucun catalogue » : la dernière copie saine sert de repli.
+    const stale = cache.get(url);
+    if (stale && cacheLooksSane(path, stale.data)) return stale.data as T;
     throw new Error(`API v2 timeout (${budgetFor(path)} ms) sur ${path}`);
   }
   if (!response.ok) {
+    const stale = cache.get(url);
+    if (stale && cacheLooksSane(path, stale.data)) return stale.data as T;
     throw new Error(`API v2 ${response.status} sur ${path}`);
   }
 
