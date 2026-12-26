@@ -94,7 +94,7 @@ export default function ProfileGate() {
     let alive = true;
     (async () => {
       try {
-        const d = await fetch('/api/v2/trending/hero', { signal: AbortSignal.timeout(12_000) })
+        const d = await fetch('/api/v2/trending/hero', { signal: AbortSignal.timeout(20_000) })
           .then((r) => (r.ok ? r.json() : { items: [] }))
           .catch(() => ({ items: [] as HeroItem[] }));
         const items: HeroItem[] = (d.items || [])

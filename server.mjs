@@ -2635,15 +2635,20 @@ async function handleLiveTrending(req, res) {
 //     IMDb (/v2/title/<id> → backdrops[], images 1920px 16:9 réelles).
 // Cache 10 min, fiches amont en parallèle (budget 8 s chacune), échec =
 // élément retiré (jamais de placeholder mensonger).
-const heroCache = { t: 0, v: null };
-async function handleTrendingHero(req, res) {
-  if (heroCache.v && Date.now() - heroCache.t < 10 * 60_000) {
-    return send(res, 200, JSON.stringify(heroCache.v), { ...liveCors(), 'Cache-Control': 'public, max-age=60' });
-  }
+const heroCache = { t: 0, v: null, building: null };
+async function buildHeroPayload() {
   const items = [];
   // 1) Live : événements chauds 16:9 avec diffuseur (le plus récent d'abord).
+  //    Phase 5.2 (itération) — budget COURT (8 s) : si les hot-events sont
+  //    encore en reconstruction (32-42 s mesurés après un boot froid), le hero
+  //    part avec les VOD seuls plutôt que de faire attendre le client au-delà
+  //    de son timeout — le prochain refresh les ajoutera.
   try {
-    const hot = await fetchHotEvents();
+    const fresh = hotEventsCache.v && Date.now() - hotEventsCache.t < 10 * 60_000;
+    const hot = fresh ? hotEventsCache.v : await Promise.race([
+      fetchHotEvents().catch(() => null),
+      new Promise((r) => setTimeout(() => r(null), 8_000)),
+    ]);
     for (const ev of (hot?.items || []).slice(0, 12)) {
       if (!ev.image) continue;
       if (ev.broadcast === 'unavailable') continue;
@@ -2705,10 +2710,24 @@ async function handleTrendingHero(req, res) {
     if (vod[i]) mixed.push(vod[i]);
     if (live[i]) mixed.push(live[i]);
   }
-  const v = { total: mixed.length, items: mixed.slice(0, 12), server_now: Math.floor(Date.now() / 1000) };
-  heroCache.v = v;
-  heroCache.t = Date.now();
-  return send(res, 200, JSON.stringify(v), { ...liveCors(), 'Cache-Control': 'public, max-age=60' });
+  return { total: mixed.length, items: mixed.slice(0, 12), server_now: Math.floor(Date.now() / 1000) };
+}
+async function handleTrendingHero(req, res) {
+  if (heroCache.v && Date.now() - heroCache.t < 10 * 60_000) {
+    return send(res, 200, JSON.stringify(heroCache.v), { ...liveCors(), 'Cache-Control': 'public, max-age=60' });
+  }
+  // Une seule construction à la fois ; les requêtes concurrentes attendent la
+  // même promesse (jamais N builds parallèles).
+  if (!heroCache.building) {
+    heroCache.building = buildHeroPayload()
+      .then((v) => { heroCache.v = v; heroCache.t = Date.now(); return v; })
+      .catch(() => null)
+      .finally(() => { heroCache.building = null; });
+  }
+  const v = await heroCache.building;
+  if (v && v.total) return send(res, 200, JSON.stringify(v), { ...liveCors(), 'Cache-Control': 'public, max-age=60' });
+  // Repli honnête : pas encore prêt (boot froid) — le client re-tentera.
+  return send(res, 200, JSON.stringify({ total: 0, items: [], pending: true }), { ...liveCors(), 'Cache-Control': 'no-store' });
 }
 // --- Bloc 6 (mission 24/12) — ÉVÉNEMENTS CHAUDS avec vraies images --------
 // Sources gratuites réelles (testées du jour) :
@@ -3903,6 +3922,12 @@ http.createServer((req, res) => {
     try { await fetchHotEvents(); } catch { /* non bloquant */ }
   };
   void prewarmLive();
+  // Phase 5.2 (P2-1, itération) — le hero « Qui regarde ? » est préchauffé au
+  // boot : le PREMIER visiteur ne paie jamais la construction froide (le
+  // client abandonne au-delà de son timeout et n'aurait pas de fond).
+  void buildHeroPayload()
+    .then((v) => { heroCache.v = v; heroCache.t = Date.now(); })
+    .catch(() => { /* repli dégradé côté client */ });
   // Rafraîchissement en tâche de fond : le catalogue TTL 15 min, l'instantané
   // trending 2 min et les événements chauds (cache interne 10 min) sont
   // recalculés HORS requête — plus jamais une rangée qui attend.
