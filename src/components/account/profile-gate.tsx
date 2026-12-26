@@ -90,6 +90,10 @@ export default function ProfileGate() {
   const [covers, setCovers] = useState<HeroItem[]>([]);
   const [bgIndex, setBgIndex] = useState(0);
   const [bgShown, setBgShown] = useState<number[]>([]);
+  // Phase 5.4 (P0-1) : si le backdrop courant échoue (APK hors-ligne, réseau
+  // lent), le bandeau de texte disparaît aussi — jamais de carte posée sur un
+  // fond noir (constat capture APK : « fond noir + carte Dune »).
+  const [bgFailed, setBgFailed] = useState<number[]>([]);
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -227,11 +231,13 @@ export default function ProfileGate() {
     {covers.length > 0 && (
       <div className="pf-bg" aria-hidden="true">
         {bgShown.map((i) => (
-          <img key={`${i}-${covers[i]?.backdrop}`} src={covers[i]?.backdrop} alt="" className={i === bgIndex ? 'on' : ''} loading={i <= 1 ? 'eager' : 'lazy'} onError={(e) => { (e.currentTarget as HTMLImageElement).classList.add('bad'); }} />
+          <img key={`${i}-${covers[i]?.backdrop}`} src={covers[i]?.backdrop} alt="" className={i === bgIndex ? 'on' : ''} loading={i <= 1 ? 'eager' : 'lazy'} onError={(e) => { (e.currentTarget as HTMLImageElement).classList.add('bad'); setBgFailed((f) => (f.includes(i) ? f : [...f, i])); }} />
         ))}
         <div className="pf-bg-shade" />
-        {covers[bgIndex] && (
-          <div className="pf-bg-meta pf-bg-meta-ice">
+        {covers[bgIndex] && !bgFailed.includes(bgIndex) && (
+          /* Phase 5.4 (P0-1) : TEXTE SIMPLE dans la DA (pas de carte, pas de
+             glassmorphism sur le titre) — infos en chips dorées discrètes. */
+          <div className="pf-bg-meta">
             {covers[bgIndex].live ? <span className="pf-bg-live">EN DIRECT</span> : null}
             <p className="pf-bg-title">{covers[bgIndex].title}</p>
             <div className="pf-bg-chips">

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Magnet, Download as DownloadIcon, Play, Trash2, Loader2, RefreshCw } from 'lucide-react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { ArrowLeft, Magnet, Download as DownloadIcon, Play, Trash2, Loader2, ClipboardPaste } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import { APK_URL } from '@/lib/native-download';
 import { isNativeShell } from '@/lib/native-shell';
@@ -49,6 +49,7 @@ function fmtSize(bytes: number): string {
 
 export default function Torrent() {
   const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
   const tabParam = params.get('tab') === 'list' ? 'list' : 'downloads'; // P1-3 : défaut = Téléchargements
   const [tab, setTabState] = useState<'list' | 'downloads'>(tabParam);
   const setTab = (t: 'list' | 'downloads') => { setTabState(t); const n = new URLSearchParams(params); n.set('tab', t); setParams(n, { replace: true }); };
@@ -86,6 +87,16 @@ export default function Torrent() {
 
   async function add() {
     setError('');
+    // P0-2 (Phase 5.4) : le champ accepte un magnet OU un titre — un nom
+    // simple part en recherche au lieu d'une erreur technique.
+    if (!/^magnet:/i.test(magnet.trim()) && !/^(https?:)/i.test(magnet.trim())) {
+      if (magnet.trim().length >= 2) {
+        navigate(`/search?q=${encodeURIComponent(magnet.trim())}`);
+        return;
+      }
+      setError('Colle un lien magnet valide (magnet:?xt=…).');
+      return;
+    }
     const parsed = parseMagnet(magnet);
     if (!parsed.magnet || !/^(magnet:|https?:)/i.test(parsed.magnet)) {
       setError('Colle un lien magnet valide (magnet:?xt=…).');
@@ -150,41 +161,49 @@ export default function Torrent() {
           téléchargement, en dossier privé de l'application.
         </p>
 
-        {/* P1-3 : Téléchargements PREMIER, Ma liste en deuxième. */}
+        {/* P1-3 : Téléchargements PREMIER, Mes Torrents en deuxième (P0-2
+            Phase 5.4 : le mot « Torrent » ne vit que dans l'onglet secondaire). */}
         <div className="mt-4 flex gap-2">
           <button type="button" className={`glass-button ${tab === 'downloads' ? 'glass-gold' : ''}`} onClick={() => setTab('downloads')} data-testid="tab-downloads">
             <DownloadIcon className="h-4 w-4" strokeWidth={1.75} /> Téléchargements
           </button>
           <button type="button" className={`glass-button ${tab === 'list' ? 'glass-gold' : ''}`} onClick={() => setTab('list')} data-testid="tab-list">
-            <Magnet className="h-4 w-4" strokeWidth={1.75} /> My Torrent
+            <Magnet className="h-4 w-4" strokeWidth={1.75} /> Mes Torrents
           </button>
         </div>
 
+        {/* P0-2 (Phase 5.4) : « Coller un magnet » est disponible DÈS l'onglet
+            Téléchargements (pas seulement dans Mes Torrents). Un titre tapé
+            part en recherche ; un magnet est ajouté à Mes Torrents. */}
+        <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+          <input
+            className="glass h-[52px] w-full rounded-full px-5 text-[var(--fs-body)] outline-none placeholder:text-white/35 focus:border-[rgba(210,174,109,.45)]"
+            placeholder="Coller un magnet ou rechercher un titre à télécharger"
+            value={magnet}
+            onChange={(e) => setMagnet(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void add();
+            }}
+            data-testid="downloads-input"
+            aria-label="Coller un magnet ou rechercher un titre"
+          />
+          <button type="button" className="glass-button glass-gold h-[52px] shrink-0 px-6" onClick={() => void add()} disabled={busy} data-testid="downloads-paste-magnet">
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ClipboardPaste className="h-4 w-4" strokeWidth={1.75} />}
+            Coller un magnet
+          </button>
+        </div>
+        {error && <p className="mt-2 text-sm text-[var(--kids-coral,#ff8f7a)]" role="alert">{error}</p>}
+
         {tab === 'list' && (
           <>
-            <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-              <input
-                className="glass h-[52px] w-full rounded-full px-5 text-[var(--fs-body)] outline-none placeholder:text-white/35 focus:border-[rgba(210,174,109,.45)]"
-                placeholder="magnet:?xt=urn:btih:…"
-                value={magnet}
-                onChange={(e) => setMagnet(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void add();
-                }}
-                data-testid="torrent-input"
-                aria-label="Lien magnet"
-              />
-              <button type="button" className="glass-button glass-gold h-[52px] shrink-0 px-6" onClick={() => void add()} disabled={busy} data-testid="torrent-add">
-                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" strokeWidth={1.75} />}
-                Ajouter
-              </button>
-            </div>
-            {error && <p className="mt-2 text-sm text-[var(--kids-coral,#ff8f7a)]" role="alert">{error}</p>}
+            {/* La saisie magnet est partagée au-dessus des onglets (P0-2). */}
 
+            {/* P2 (Phase 5.4) : plus de message technique « moteur intégré » —
+                une phrase courte et pro. */}
             {!native && (
               <p className="mt-3 rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white/70">
-                La lecture et le téléchargement de torrents demandent l'application native (moteur intégré).
-                <a className="ml-2 underline decoration-dotted" href={APK_URL}>Obtenir l'app Android</a>
+                Disponible dans l'app Netfly.
+                <a className="ml-2 underline decoration-dotted" href={APK_URL}>Obtenir l'app</a>
               </p>
             )}
 
@@ -209,10 +228,10 @@ export default function Torrent() {
                     {t.synopsis && <p className="mt-1 line-clamp-2 text-xs text-white/60">{t.synopsis}</p>}
                   </div>
                   <div className="flex shrink-0 flex-wrap gap-2">
-                    <button type="button" className="glass-button glass-gold" onClick={() => void watch(t)} disabled={!native} title={native ? 'Regarder en streaming' : 'Nécessite l\'app native'} data-testid="torrent-watch">
-                      <Play className="h-4 w-4" strokeWidth={1.75} /> {native ? 'Regarder en streaming' : 'Regarder · app native'}
+                    <button type="button" className="glass-button glass-gold" onClick={() => void watch(t)} disabled={!native} title="Regarder en streaming" data-testid="torrent-watch">
+                      <Play className="h-4 w-4" strokeWidth={1.75} /> Regarder en streaming
                     </button>
-                    <button type="button" className="glass-button" onClick={() => void download(t)} disabled={!native || dlBusy === t.magnet} title={native ? 'Télécharger (app-only)' : 'Nécessite l\'app native'} data-testid="torrent-download">
+                    <button type="button" className="glass-button" onClick={() => void download(t)} disabled={!native || dlBusy === t.magnet} title="Télécharger" data-testid="torrent-download">
                       {dlBusy === t.magnet ? <Loader2 className="h-4 w-4 animate-spin" /> : <DownloadIcon className="h-4 w-4" strokeWidth={1.75} />} Télécharger
                     </button>
                     <button type="button" className="glass-button glass-round !h-10 !w-10 !p-0" aria-label="Retirer de la liste" onClick={() => setItems(removeMyTorrent(t.magnet))}>
@@ -227,25 +246,26 @@ export default function Torrent() {
 
         {tab === 'downloads' && (
           <div className="mt-5 grid gap-3" data-testid="downloads-list">
+            {/* P2 (Phase 5.4) : plus de paragraphe technique « app-only,
+                invisible de la galerie » — une phrase courte. */}
             {downloads === null && (
               <p className="rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white/70" data-testid="downloads-native-required">
-                Les téléchargements vivent dans le dossier privé de l'application (app-only, invisible de la galerie) :
-                ouvrez cette section depuis l'app Netfly Android ou Windows.
+                Téléchargements disponibles hors-ligne dans l'app Netfly.
                 <a className="ml-2 underline decoration-dotted" href={APK_URL}>Obtenir l'app</a>
               </p>
             )}
             {downloads && downloads.length === 0 && (
-              <p className="text-sm text-white/50" data-testid="downloads-empty">Aucun téléchargement — ajoute un torrent dans « Ma liste » puis « Télécharger ».</p>
+              <p className="text-sm text-white/50" data-testid="downloads-empty">Aucun téléchargement — colle un magnet ci-dessus ou ajoute-en un dans « Mes Torrents ».</p>
             )}
             {downloads?.map((d) => (
               <div key={d.path} className="glass flex items-center gap-3 rounded-2xl p-4" data-testid="download-row">
                 <DownloadIcon className="h-5 w-5 shrink-0 text-white/60" />
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-semibold">{d.name}</p>
-                  <p className="text-xs text-white/50">{fmtSize(d.size_bytes)} · app-only (aucun export)</p>
+                  <p className="text-xs text-white/50">{fmtSize(d.size_bytes)}</p>
                   {/* P1-4 : un fichier téléchargé par le moteur reste LISIBLE
                      pendant le téléchargement (Range 206 sur le fichier partiel). */}
-                  <p className="text-[11px] text-white/40">Lisible pendant le téléchargement — la lecture démarre sur les octets déjà là.</p>
+                  <p className="text-[11px] text-white/40">Lisible pendant le téléchargement.</p>
                 </div>
                 <button type="button" className="glass-button glass-gold" onClick={() => void playOffline(d.path)} data-testid="download-play">
                   <Play className="h-4 w-4" strokeWidth={1.75} /> Lire

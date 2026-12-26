@@ -8,7 +8,7 @@ import PlayerBridge from '@/components/player/PlayerBridge';
 import { isTorrentUrl } from '@/lib/native-torrent';
 import { lookupTorrentMeta, parseMagnet, type TorrentMeta } from '@/lib/my-torrents';
 import { clearSearchHistory } from '@/lib/api';
-import { searchTitles, type TitleCard as Card } from '@/lib/catalog';
+import { searchTitles, getTitle, type TitleCard as Card } from '@/lib/catalog';
 import { getSuggestions } from '@/lib/catalog-extra';
 import { addRecentTitle, clearRecentTitles, getRecentTitles } from '@/lib/recent-titles';
 
@@ -67,6 +67,13 @@ export default function Search() {
     setIsLoading(true);
     setHasSearched(true);
     try {
+      // P0-2 (Phase 5.4) — recherche par ID IMDb : « tt1375666 » résout la
+      // fiche directement (l'API accepte l'ID brut) au lieu de 0 résultats.
+      if (/^tt\d{5,12}$/i.test(term)) {
+        const d = await getTitle(term.toLowerCase()).catch(() => null);
+        setResults(d ? [d as unknown as Card] : []);
+        return;
+      }
       const data = await searchTitles(term);
       setResults(data.items || []);
     } catch {

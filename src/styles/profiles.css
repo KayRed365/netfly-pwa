@@ -291,6 +291,10 @@
   /* Repli = le dégradé d'origine : une cover manquante n'est jamais un carré vide. */
   background: radial-gradient(120% 80% at 50% 0%, #15110a 0%, #090909 60%, #050505 100%);
 }
+/* P1-1 corrigé (Phase 5.4) — le flou « ice glass » demandé vit sur le
+   BACKGROUND lui-même (backdrop 16:9 flouté derrière les profils) : blur 14 px
+   + scale pour éviter le liseré des bords, assombri pour rester discret et
+   laisser les profils lisibles (opacité globale 0.7 max via .pf-bg). */
 .pf-bg img {
   position: absolute;
   inset: 0;
@@ -299,8 +303,8 @@
   object-fit: cover;
   opacity: 0;
   transition: opacity 1.8s ease;
-  filter: brightness(0.6) saturate(0.92) blur(2px);
-  transform: scale(1.05);
+  filter: brightness(0.52) saturate(0.95) blur(14px);
+  transform: scale(1.12);
 }
 .pf-bg img.on { opacity: 1; }
 .pf-bg img.bad { display: none; }
@@ -324,18 +328,19 @@
   filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.8));
 }
 
-/* P1-1 (Phase 5.3) — effet « ice » demandé par l'utilisateur : carte GLASS
-   froide posée sur le fond (backdrop-filter blur 20px + saturate 180 %,
-   teinte bleu clair, reflet haut subtil, bord translucide). Reste discret
-   (opacité 0.78) et JAMAIS au-dessus des profils. */
+/* P1-1 corrigé (Phase 5.4) — retour au texte simple de la version Aimée par
+   l'utilisateur : PAS de carte, PAS de glassmorphism sur le titre. Les infos
+   (note, année, genres, diffuseur) restent en chips DISCRÈTES aux couleurs
+   Netfly (doré/beige). Le flou « ice » vit UNIQUEMENT sur le BACKGROUND
+   (.pf-bg img) — jamais derrière le texte, jamais au-dessus des profils. */
 .pf-bg-meta-ice {
-  padding: 12px 16px 13px;
-  border-radius: 18px;
-  background: linear-gradient(160deg, rgba(120, 190, 255, 0.14), rgba(150, 215, 255, 0.07) 55%, rgba(10, 16, 24, 0.36));
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
-  backdrop-filter: blur(20px) saturate(180%);
-  border: 1px solid rgba(190, 228, 255, 0.28);
-  box-shadow: 0 14px 44px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(220, 240, 255, 0.25);
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 0;
+  box-shadow: none;
 }
 .pf-bg-meta-ice .pf-bg-title { text-shadow: 0 1px 10px rgba(4, 12, 20, 0.65); }
 .pf-bg-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
@@ -343,12 +348,12 @@
   display: inline-flex; align-items: center;
   padding: 2.5px 10px; border-radius: 999px;
   font-size: 11px; font-weight: 600; letter-spacing: 0.02em;
-  color: rgba(235, 247, 255, 0.92);
-  background: rgba(190, 228, 255, 0.13);
-  border: 1px solid rgba(190, 228, 255, 0.26);
+  color: rgba(240, 210, 143, 0.92);
+  background: rgba(240, 210, 143, 0.12);
+  border: 1px solid rgba(240, 210, 143, 0.30);
 }
-.pf-bg-chip-rate { color: #ffe9b0; background: rgba(240, 210, 143, 0.14); border-color: rgba(240, 210, 143, 0.34); }
-.pf-bg-chip-st { color: rgba(205, 235, 255, 0.9); background: rgba(120, 190, 255, 0.12); }
+.pf-bg-chip-rate { color: #ffe9b0; background: rgba(240, 210, 143, 0.16); border-color: rgba(240, 210, 143, 0.40); }
+.pf-bg-chip-st { color: rgba(240, 214, 165, 0.9); background: rgba(210, 174, 109, 0.12); }
 .pf-bg-meta .pf-bg-live {
   display: inline-block;
   margin-bottom: 6px;

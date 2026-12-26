@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Search, Home, Clapperboard, Radio, Heart, Users, Download, Magnet } from 'lucide-react';
+import { Search, Home, Clapperboard, Radio, Heart, Users, Download } from 'lucide-react';
 import logoImage from '@/assets/logo.png';
 import PWAInstallButton from '@/components/pwa/PWAInstallButton';
 import AccountMenu from '@/components/account/account-menu';
@@ -36,8 +36,10 @@ export default function Navbar() {
     { to: '/live', label: 'Live TV', icon: Radio, live: true },
     { to: '/watch-party', label: 'Watch Party', short: 'Party', icon: Users, badge: true },
     { to: '/favorites', label: 'Ma Liste', icon: Heart },
-    // Features A/B (mission Phase 2) : section My Torrent + Téléchargements.
-    { to: '/torrent', label: 'Torrent', icon: Magnet },
+    // Features A/B (mission Phase 2) + P0-2 (Phase 5.4) : la section représente
+    // TOUS les téléchargements — icône flèche, label « Téléchargements » ; le
+    // mot « Torrent » disparaît de la nav (il reste dans l'onglet secondaire).
+    { to: '/torrent', label: 'Téléchargements', short: 'Downloads', icon: Download },
   ];
 
   const isActive = (path: string) =>
