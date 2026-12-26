@@ -40,6 +40,15 @@ const MIN_HEALTHY_CATALOG = 20;
 export function pfpUrl(uuid: string): string { return `${pfpBase()}/icons/${uuid}.png`; }
 export const NEUTRAL_PFP = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1a1306"/><circle cx="32" cy="25" r="11" fill="#C9993F"/><path d="M12 56c2-11 10-17 20-17s18 6 20 17z" fill="#C9993F"/></svg>');
 
+/** P57 P1-4 (26/12) — PLACEHOLDER INITIALES : si l'avatar ne charge pas
+ *  (purge de cache, R2 indisponible), l'initiale du profil s'affiche au lieu
+ *  d'une vignette générique — l'utilisateur reconnaît son profil immédiatement. */
+export function initialsAvatar(name?: string | null): string {
+  const letter = (String(name || '?').trim().charAt(0) || '?').toUpperCase();
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1a1306"/><text x="32" y="40" font-family="Arial, sans-serif" font-size="28" font-weight="700" fill="#C9993F" text-anchor="middle">${letter}</text></svg>`;
+  return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
+}
+
 const ANIME = ['aggretsuko','alice in borderland','arcane','beastars','castlevania','cowboy bebop','cyberpunk','devilman','dragon prince','kakegurui','one piece','pokémon','pokemon','sakamoto','she-ra','ultraman','yasuke'];
 /** BUG 6 (QA réelle 2026-12) : la liste ne couvrait que les succès « mots-clés »
  *  — dans le VRAI catalogue, « Films » ne contenait qu'un seul show (Rebel
@@ -85,10 +94,45 @@ export function buildCategories(items:Pfp[],opts?:{kidsOnly?:boolean}):PfpCatego
  * - URL hébergée connue : renvoyée telle quelle ;
  * - sinon : icône neutre.
  */
-export function avatarUrlOf(avatar:{kind?:string;id?:string;url?:string}|null|undefined,_seed?:string):string{
-  if(!avatar)return NEUTRAL_PFP;
+export function avatarUrlOf(avatar:{kind?:string;id?:string;url?:string}|null|undefined,seed?:string):string{
+  if(!avatar){
+    // P57 P1-4 : pas d'avatar défini → initiales du profil (jamais vide).
+    return seed ? initialsAvatar(seed) : NEUTRAL_PFP;
+  }
   if(typeof avatar.url==='string'&&avatar.url.startsWith('data:image/'))return avatar.url;
   if(avatar.id&&/^[0-9a-f-]{36}$/i.test(avatar.id))return cachedPfpUrl(avatar.id)||pfpUrl(avatar.id);
   if(typeof avatar.url==='string'&&(avatar.url.startsWith(PFP_BASE)||avatar.url.startsWith('/pfp/')))return avatar.url;
-  return NEUTRAL_PFP;
+  return seed ? initialsAvatar(seed) : NEUTRAL_PFP;
+}
+
+/**
+ * P57 P1-4 (26/12) — PRÉCHARGEMENT DES AVATARS AU BOOT. Après une purge de
+ * cache (cas utilisateur 5.7 : 6 Go vidés dans AppData → IndexedDB avatars
+ * supprimés), les photos de profil ne revenaient QU'après navigation vers la
+ * page de photos. Désormais, dès le boot (idle) :
+ *  1. checkPfpUpdate() re-synchronise le catalogue (no-op si à jour ≤ 1/jour) ;
+ *  2. l'avatar du profil ACTIF est préchargé (Image()) → HTTP cache réamorcé ;
+ *  3. les 12 premières icônes du catalogue aussi — l'écran « Qui regarde »
+ *     est prêt SANS navigation préalable.
+ * Fire-and-forget : jamais bloquant, jamais d'erreur visible.
+ */
+export function preloadAvatarsAtBoot(): void {
+  try {
+    void (async () => {
+      const { checkPfpUpdate } = await import('./pfp-drive');
+      void checkPfpUpdate().catch(() => undefined);
+      const { readActive } = await import('./profiles');
+      const active = readActive();
+      const urls: string[] = [];
+      const a = active?.avatar ? avatarUrlOf(active.avatar, active.name) : null;
+      if (a && /^(https?:|blob:)/.test(a)) urls.push(a);
+      const items = await loadCatalogPfps();
+      for (const p of items.slice(0, 12)) urls.push(p.url);
+      for (const u of urls.slice(0, 14)) {
+        const img = new Image();
+        img.src = u;
+      }
+      console.log(`[pfp] préchargement boot : ${urls.length} avatar(s) (actif + catalogue)`);
+    })().catch(() => undefined);
+  } catch { /* environnement sans DOM : ignoré */ }
 }

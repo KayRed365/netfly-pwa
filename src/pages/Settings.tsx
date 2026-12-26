@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Captions, Check, ChevronRight, FileText, Loader2, Puzzle, ShieldCheck, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { Captions, Check, ChevronRight, FileText, Loader2, Puzzle, ShieldCheck, SlidersHorizontal, Trash2, HardDrive } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import DriveCard from '@/components/account/drive-card';
 import { SettingsCard } from '@/components/settings/settings-ui';
@@ -9,6 +9,8 @@ import { useAccount } from '@/hooks/use-account';
 import { useProfileSettings } from '@/hooks/use-profile-settings';
 import { setParentPin, listTitleLocks, setTitleLock, profileError } from '@/lib/profiles';
 import { avatarUrlOf } from '@/lib/pfp-catalog';
+import { appCacheUsage, purgeAppCache, type CacheUsage } from '@/lib/app-cache';
+import { toast } from 'sonner';
 import '@/styles/profiles.css';
 
 /**
@@ -27,6 +29,11 @@ export default function Settings() {
   const [locks, setLocks] = useState<{ key: string; name: string }[]>([]);
   const [unlockPin, setUnlockPin] = useState('');
   useEffect(() => { listTitleLocks().then((r) => r.ok && setLocks(r.data)); }, []);
+  // P57 P1-3 (26/12) — section Stockage : taille réelle du cache + purge
+  // manuelle. La limite 500 Mo est gardée automatiquement au boot.
+  const [cacheU, setCacheU] = useState<CacheUsage | null>(null);
+  const [purging, setPurging] = useState(false);
+  useEffect(() => { void appCacheUsage().then(setCacheU); }, []);
 
   if (loading) return null;
   if (isGuest) return <><Navbar /><div className="set-page text-center"><p className="pf-title">Paramètres</p><p className="pf-sub">Connecte-toi pour accéder aux paramètres de ton profil.</p></div></>;
@@ -88,6 +95,40 @@ export default function Settings() {
             <Row title="Télécharger uniquement en Wi-Fi">
               <Toggle on={s.wifiOnly} onChange={(v) => set('wifiOnly', v)} label="Wi-Fi uniquement" />
             </Row>
+          </div>
+        </section>
+
+        <section className="set-sec">
+          <h2>Stockage</h2>
+          <div className="set-card">
+            <Row title="Cache de l'application">
+              <span className="text-[13px] text-white/50" data-testid="cache-size">
+                {cacheU ? (cacheU.known ? `${cacheU.usageMB >= 1000 ? (cacheU.usageMB / 1024).toFixed(2).replace('.', ',') + ' Go' : cacheU.usageMB.toFixed(0) + ' Mo'}` : 'Taille indisponible') : '…'}
+              </span>
+            </Row>
+            <Row title="Limite automatique">
+              <span className="text-[13px] text-white/50">Purge au boot au-delà de 500 Mo</span>
+            </Row>
+            <div className="px-4 pb-4">
+              <button
+                type="button"
+                className="pf-btn"
+                disabled={purging}
+                data-testid="cache-purge"
+                onClick={async () => {
+                  setPurging(true);
+                  const n = await purgeAppCache('bouton Paramètres');
+                  const after = await appCacheUsage();
+                  setCacheU(after);
+                  setPurging(false);
+                  toast.success(n > 0 ? `Cache vidé (${n} cache${n > 1 ? 's' : ''})` : 'Cache vidé');
+                }}
+              >
+                {purging ? <Loader2 className="h-4 w-4 animate-spin" /> : <HardDrive className="h-4 w-4" />}
+                Vider le cache
+              </button>
+              <p className="mt-2 text-[12px] text-white/40">Tes profils, favoris et torrents ne sont pas touchés. Sur EXE, les 500 Mo maximum sont aussi gardés au démarrage.</p>
+            </div>
           </div>
         </section>
 
