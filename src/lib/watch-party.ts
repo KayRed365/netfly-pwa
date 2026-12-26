@@ -1,4 +1,5 @@
 import { supabase } from '@/integrations/supabase/client';
+import { readScoped, writeScoped } from '@/lib/profile-storage';
 import {
   getParticipantSecret,
   getParticipantSecretByCode,
@@ -14,7 +15,11 @@ async function rpc<T = unknown>(fn: string, args: Record<string, unknown>): Prom
 }
 
 export function getParticipantId(): string {
-  let id = localStorage.getItem('watch_party_participant_id');
+  // P1-5 (Phase 5.4) : l'identité Watch Party est PORTÉE PAR LE PROFIL —
+  // chaque profil a son propre participant_id et son propre pseudo (la clé
+  // globale partagée faisait apparaître le pseudo du profil B dans les
+  // événements du profil A). readScoped migre la clé historique une fois.
+  let id = readScoped('watch_party_participant_id');
   if (!id) {
     if (typeof crypto !== 'undefined' && crypto.randomUUID) {
       id = crypto.randomUUID();
@@ -25,7 +30,7 @@ export function getParticipantId(): string {
         return v.toString(16);
       });
     }
-    localStorage.setItem('watch_party_participant_id', id);
+    writeScoped('watch_party_participant_id', id);
   }
   return id;
 }
@@ -116,7 +121,7 @@ export async function createRoom(
   coverUrl?: string
 ): Promise<WatchRoom | null> {
   const hostId = getParticipantId();
-  try { localStorage.setItem('watch_party_name', hostName); } catch { /* ignore */ }
+  writeScoped('watch_party_name', hostName);
 
   const { data, error } = await rpc<{ room: WatchRoom; host_secret: string; participant_secret: string }>('wp_create_room', {
     p_host_id: hostId,
@@ -139,7 +144,7 @@ export async function createRoom(
 
 export async function joinRoom(code: string, participantName: string): Promise<WatchRoom | null> {
   const participantId = getParticipantId();
-  try { localStorage.setItem('watch_party_name', participantName); } catch { /* ignore */ }
+  writeScoped('watch_party_name', participantName);
 
   const { data, error } = await rpc<{
     room: WatchRoom | null;
@@ -316,7 +321,7 @@ export async function sendMessage(
   replyToId?: string
 ): Promise<ChatMessage | null> {
   const participantId = getParticipantId();
-  const participantName = localStorage.getItem('watch_party_name') || 'Anonymous';
+  const participantName = readScoped('watch_party_name') || 'Anonymous';
   const { data, error } = await supabase
     .from('watch_room_messages')
     .insert({ room_id: roomId, participant_id: participantId, participant_name: participantName, message_type: messageType, content, sticker_id: messageType === 'sticker' ? stickerId : null, reply_to_id: replyToId || null })
@@ -335,7 +340,7 @@ export async function getRoomMessages(roomId: string, limit = 50): Promise<ChatM
 
 export async function sendReaction(roomId: string, emojiId: string): Promise<void> {
   const participantId = getParticipantId();
-  const participantName = localStorage.getItem('watch_party_name') || 'Anonymous';
+  const participantName = readScoped('watch_party_name') || 'Anonymous';
   await supabase.from('watch_room_reactions').insert({ room_id: roomId, participant_id: participantId, participant_name: participantName, emoji_id: emojiId });
 }
 

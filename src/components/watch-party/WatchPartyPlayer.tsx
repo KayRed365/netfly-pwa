@@ -11,6 +11,7 @@ import {
   updateRoomMedia, subscribeToKickEvents, isHost as isRoomHost, sendSystemMessage,
 } from '@/lib/watch-party';
 import { systemMessage } from '@/lib/watch-party-system';
+import { readScoped } from '@/lib/profile-storage';
 import type { ExpiryMode } from '@/lib/watch-party-expiry';
 import { PLAYER_URL, PLAYER_ORIGIN, isPlayerMessage } from '@/lib/player-bridge';
 import ChatPanel from './ChatPanel';
@@ -304,7 +305,7 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
     const { error } = await supabase.from('watch_rooms').update({ shared_control: next } as never).eq('id', currentRoom.id);
     if (error) { toast.error('Impossible de changer le contrôle'); return; }
     setCurrentRoom((r) => ({ ...r, shared_control: next }));
-    const name = localStorage.getItem('watch_party_name') || "L'hôte";
+    const name = readScoped('watch_party_name') || "L'hôte";
     void sendSystemMessage(currentRoom.id, next ? systemMessage('shared', `${name} a partagé le contrôle de la lecture`) : systemMessage('lock', `${name} a repris le contrôle de la lecture`));
   }
 
@@ -391,7 +392,7 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
       setSourceIndex(0); setTryIndex(0); setDead(false); readyRef.current = false; attemptRef.current = -1; switchedAtRef.current = Date.now();
       await updateRoomMedia(currentRoom.id, content.title, content.mediaUrl, content.mediaType, content.coverUrl);
       setCurrentRoom((r) => ({ ...r, title: content.title, media_url: content.mediaUrl, media_type: content.mediaType, cover_url: content.coverUrl || null, playback_time: 0, is_playing: false }));
-      void sendSystemMessage(currentRoom.id, systemMessage('clap', `${localStorage.getItem('watch_party_name') || 'Quelqu\'un'} a lancé « ${content.title} »`));
+      void sendSystemMessage(currentRoom.id, systemMessage('clap', `${readScoped('watch_party_name') || 'Quelqu\'un'} a lancé « ${content.title} »`));
     }} />
     {permTarget && <PermissionsModal isOpen onClose={() => setPermTarget(null)} participant={permTarget} roomId={currentRoom.id} isCurrentUserHost={amHost} />}
   </div>;

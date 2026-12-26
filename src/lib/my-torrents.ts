@@ -28,7 +28,23 @@ export interface MyTorrent {
   addedAt: number;
 }
 
+import { activeProfileId } from '@/lib/profile-storage';
+
 const KEY = 'netfly_my_torrents_v1';
+
+// P0-5 (Phase 5.4) : la liste « Mes Torrents » appartient AU PROFIL —
+// readScoped porte la clé par profil actif et migre la liste globale
+// historique une seule fois (aucune perte au passage).
+const scoped = () => `${KEY}::${activeProfileId() || 'anon'}`;
+const readKey = (): string => {
+  const k = scoped();
+  try {
+    if (localStorage.getItem(k) === null && localStorage.getItem(KEY) !== null) {
+      localStorage.setItem(k, localStorage.getItem(KEY) as string);
+    }
+  } catch { /* ignore */ }
+  return k;
+};
 
 /** Décode un magnet : infoHash + nom affichable (dn=, sinon torrent <nom>). */
 export function parseMagnet(input: string): { magnet: string; infoHash?: string; rawName?: string } {
@@ -49,7 +65,7 @@ export function parseMagnet(input: string): { magnet: string; infoHash?: string;
 
 export function listMyTorrents(): MyTorrent[] {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(readKey());
     const arr = raw ? (JSON.parse(raw) as MyTorrent[]) : [];
     return Array.isArray(arr) ? arr : [];
   } catch {
@@ -61,7 +77,7 @@ export function saveMyTorrent(t: MyTorrent): MyTorrent[] {
   const list = listMyTorrents().filter((x) => x.magnet !== t.magnet);
   const next = [t, ...list].slice(0, 50);
   try {
-    localStorage.setItem(KEY, JSON.stringify(next));
+    localStorage.setItem(readKey(), JSON.stringify(next));
   } catch { /* quota : la session reste utilisable */ }
   return next;
 }
@@ -69,7 +85,7 @@ export function saveMyTorrent(t: MyTorrent): MyTorrent[] {
 export function removeMyTorrent(magnet: string): MyTorrent[] {
   const next = listMyTorrents().filter((x) => x.magnet !== magnet);
   try {
-    localStorage.setItem(KEY, JSON.stringify(next));
+    localStorage.setItem(readKey(), JSON.stringify(next));
   } catch { /* ignore */ }
   return next;
 }

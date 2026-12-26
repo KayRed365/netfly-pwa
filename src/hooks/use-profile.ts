@@ -78,13 +78,18 @@ function hardReloadForModeChange() {
 export function setActiveProfile(p: Profile | null) {
   const previous = state.active;
   const changed = (previous?.id ?? null) !== (p?.id ?? null);
-  const modeChanged = changed && Boolean(previous?.is_kid) !== Boolean(p?.is_kid);
 
   writeActive(p);
   if (changed) flushCaches();
   emit({ ...state, active: p });
 
-  if (modeChanged) {
+  // P0-5 (Phase 5.4) — SÉPARATION TOTALE : chaque profil est un conteneur
+  // isolé. Avant, seul le passage adulte<->enfant rechargeait ; deux profils
+  // adultes partageaient donc leurs états montés (historique affiché, rooms
+  // Watch Party, téléchargements en cours). Désormais CHAQUE changement de
+  // profil déclenche un rechargement complet : aucun composant monté ne
+  // survit avec des données d'un autre profil, quelle que soit la page.
+  if (changed) {
     hardReloadForModeChange();
     return;
   }

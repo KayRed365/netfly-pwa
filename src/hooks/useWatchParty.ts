@@ -11,6 +11,7 @@ import {
   sendSystemMessage,
 } from '@/lib/watch-party';
 import { systemMessage } from '@/lib/watch-party-system';
+import { readScoped } from '@/lib/profile-storage';
 import { supabase } from '@/integrations/supabase/client';
 
 interface UseWatchPartyOptions {
@@ -72,7 +73,7 @@ export function useWatchParty({ room, onSync, onRoomUpdate }: UseWatchPartyOptio
   const onSyncRef = useRef(onSync);
   const onRoomUpdateRef = useRef(onRoomUpdate);
   const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
-  const myNameRef = useRef(localStorage.getItem('watch_party_name') || 'Quelqu\'un');
+  const myNameRef = useRef(readScoped('watch_party_name') || 'Quelqu\'un');
 
   useEffect(() => { stateRef.current = playbackState; }, [playbackState]);
   useEffect(() => { canControlRef.current = canControl; }, [canControl]);
