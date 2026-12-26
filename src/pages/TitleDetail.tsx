@@ -18,6 +18,8 @@ import {
   TitleMoreFacts,
 } from '@/components/ui/title-parity';
 import { isFavorite, toggleFavorite } from '@/lib/api';
+import DownloadOptionsModal from '@/components/download/download-options-modal';
+import { Download as DownloadIcon } from 'lucide-react';
 import { recordTaste } from '@/lib/taste';
 import { getTitleExtra, type TitleExtra } from '@/lib/catalog-extra';
 import { getEpisodeSources, getSeasonAvailable } from '@/lib/catalog-episodes';
@@ -143,6 +145,9 @@ export default function TitleDetail() {
   const [seasonExtractProbed, setSeasonExtractProbed] = useState(false);
   const [playingEpisode, setPlayingEpisode] = useState<number | null>(null);
   const [sources, setSources] = useState<SourceLink[]>([]);
+  // P0-3 (Phase 5.4) : modal « Télécharger » — mêmes sources que la lecture.
+  const [dlOpen, setDlOpen] = useState(false);
+  const [dlEpisode, setDlEpisode] = useState<number | null>(null);
   const [sourcesState, setSourcesState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
   const [extracted, setExtracted] = useState<ExtractedSource[]>([]);
   const [extractState, setExtractState] = useState<'idle' | 'loading' | 'done'>('idle');
@@ -433,6 +438,20 @@ export default function TitleDetail() {
     }
   }
 
+  /** P0-3 : les options de téléchargement = le MÊME pipeline que la lecture. */
+  const getDownloadOptions = (episode: number | null): (() => Promise<PlayOption[]>) => {
+    if (episode === null) {
+      return () => {
+        const pipeline = moviePipeline.current ?? resolveOptions(playableSources).then((hosted) => buildPlayOptions(extracted, hosted));
+        return pipeline;
+      };
+    }
+    return () => {
+      const p = prepareEpisode(season ?? 1, episode);
+      return p.full.catch(() => p.early).catch(() => []);
+    };
+  };
+
   async function playEpisode(episode: number) {
     if (!details || season === null || playingEpisode !== null) return;
     setPlayError(null);
@@ -697,6 +716,17 @@ export default function TitleDetail() {
                           : 'Indisponible'}
                   </button>
                 )}
+                {isMovie && movieSourceCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => { setDlEpisode(null); setDlOpen(true); }}
+                    className="glass-button disabled:opacity-50"
+                    style={{ padding: '11px 20px' }}
+                    data-testid="download-title-btn"
+                  >
+                    <DownloadIcon className="h-4 w-4" strokeWidth={1.75} /> Télécharger
+                  </button>
+                )}
                 {firstPlayable !== null && season !== null && (
                   <button
                     onClick={() => playEpisode(firstPlayable)}
@@ -710,6 +740,17 @@ export default function TitleDetail() {
                       <Play className="h-4 w-4 fill-current" />
                     )}
                     Regarder S{season} É{firstPlayable}
+                  </button>
+                )}
+                {firstPlayable !== null && season !== null && (
+                  <button
+                    type="button"
+                    onClick={() => { setDlEpisode(firstPlayable); setDlOpen(true); }}
+                    className="glass-button"
+                    style={{ padding: '11px 20px' }}
+                    data-testid="download-episode-btn"
+                  >
+                    <DownloadIcon className="h-4 w-4" strokeWidth={1.75} /> Télécharger É{firstPlayable}
                   </button>
                 )}
                 {hasTrailer && (
@@ -925,6 +966,16 @@ export default function TitleDetail() {
             setPlayer(null);
             navigate('/watch-party');
           }}
+        />
+      )}
+      {view && (
+        <DownloadOptionsModal
+          open={dlOpen}
+          title={view.title}
+          subtitle={dlEpisode !== null ? `Saison ${season} · Épisode ${String(dlEpisode).padStart(2, '0')}` : [view.year, formatRuntime(view.runtime_minutes)].filter(Boolean).join(' · ')}
+          runtimeMinutes={dlEpisode !== null ? 45 : view.runtime_minutes}
+          getOptions={getDownloadOptions(dlEpisode)}
+          onClose={() => setDlOpen(false)}
         />
       )}
     </div>

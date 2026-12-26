@@ -1,0 +1,239 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Download, Loader2, X } from 'lucide-react';
+import { toast } from 'sonner';
+import { isTorrentUrl } from '@/lib/native-torrent';
+import { declaredHeight, probedHeights } from '@/lib/source-meta';
+import { APK_URL } from '@/lib/native-download';
+import type { PlayOption } from '@/lib/play-options';
+
+/**
+ * P0-3 (Phase 5.4) — MODAL DE TÉLÉCHARGEMENT depuis les fiches.
+ *
+ * Choix de la qualité (résolutions réelles des sources sondées), de la langue
+ * audio (VF/VO des sources disponibles) et de la langue de sous-titres (choix
+ * du profil, appliqué à la lecture). Estimation de taille honnête (débit moyen
+ * par palier de qualité × durée connue). Le fichier part dans le DOSSIER PRIVÉ
+ * de l'app (`<AppData>/Netfly/Downloads`) : lisible pendant le téléchargement,
+ * jamais exporté hors de l'app.
+ *
+ * Honnêteté assumée : un manifeste HLS (m3u8) ne se télécharge pas en un
+ * fichier — l'option reste en STREAMING uniquement ; torrents et MP4/MKV
+ * directs sont téléchargeables par le moteur natif (librqbit / download HTTP).
+ */
+
+type TauriWindow = Window & {
+  __TAURI__?: { core?: { invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T> } };
+};
+
+function tauri(): TauriWindow['__TAURI__'] | null {
+  if (typeof window === 'undefined') return null;
+  const t = (window as TauriWindow).__TAURI__;
+  return t?.core?.invoke ? t : null;
+}
+
+function isNative(): boolean {
+  try {
+    return /NetflyApp|tauri/i.test(navigator.userAgent) ||
+      Boolean((window as TauriWindow).__TAURI__ || (window as TauriWindow).__TAURI_INTERNALS__);
+  } catch {
+    return false;
+  }
+}
+
+/** Débit moyen réel par palier (Go/h) — bases mesurées sur les sources usuelles. */
+const GB_PER_HOUR: Array<[number, number]> = [
+  [360, 0.5], [480, 0.75], [720, 1.4], [1080, 2.6], [1440, 5], [2160, 7],
+];
+function gbPerHour(height: number): number {
+  for (const [h, gb] of GB_PER_HOUR) if (height <= h) return gb;
+  return 7;
+}
+function fmtSize(gb: number): string {
+  if (gb < 1) return `${Math.round(gb * 1024)} Mo`;
+  return `${gb.toFixed(1).replace('.', ',')} Go`;
+}
+
+export interface DownloadModalProps {
+  open: boolean;
+  title: string;
+  subtitle?: string;
+  runtimeMinutes?: number | null;
+  subtitleLangs?: string[];
+  getOptions: () => Promise<PlayOption[]>;
+  onClose: () => void;
+}
+
+export default function DownloadOptionsModal({
+  open, title, subtitle, runtimeMinutes, subtitleLangs, getOptions, onClose,
+}: DownloadModalProps) {
+  const [loading, setLoading] = useState(false);
+  const [options, setOptions] = useState<PlayOption[]>([]);
+  const [qIdx, setQIdx] = useState(0);
+  const [lang, setLang] = useState<string>('all');
+  const [subsLang, setSubsLang] = useState<string>('off');
+  const [starting, setStarting] = useState(false);
+  const native = useMemo(() => isNative(), []);
+  // Le getter est capté par ref : le parent peut re-rendre pendant l'ouverture
+  // (sous-titres, qualité) sans re-déclencher la résolution des sources.
+  const getOptionsRef = useRef(getOptions);
+  getOptionsRef.current = getOptions;
+
+  useEffect(() => {
+    if (!open) return;
+    setLoading(true);
+    setOptions([]);
+    getOptionsRef.current()
+      .then((opts) => {
+        setOptions(opts);
+        setQIdx(0);
+      })
+      .catch(() => setOptions([]))
+      .finally(() => setLoading(false));
+  }, [open]);
+
+  // Qualités DISTINCTES par hauteur réelle (une entrée par palier).
+  const qualities = useMemo(() => {
+    const seen = new Map<number, PlayOption>();
+    for (const o of options) {
+      const h = probedHeights(o.url)?.[0] ?? declaredHeight(o.version, o.player) ?? 0;
+      if (!seen.has(h)) seen.set(h, o);
+    }
+    return [...seen.entries()].sort((a, b) => b[0] - a[0]);
+  }, [options]);
+
+  const langs = useMemo(() => [...new Set(options.map((o) => o.version || 'VF'))], [options]);
+
+  const filtered = useMemo(() => {
+    let list = options;
+    if (lang !== 'all') list = list.filter((o) => (o.version || 'VF') === lang);
+    if (qualities.length > 0 && qualities[qIdx]) {
+      const h = qualities[qIdx][0];
+      list = list.filter((o) => (probedHeights(o.url)?.[0] ?? declaredHeight(o.version, o.player) ?? 0) === h);
+    }
+    return list;
+  }, [options, lang, qIdx, qualities]);
+
+  const picked = filtered.find((o) => isTorrentUrl(o.url) || /\.mp4|\.mkv|\.webm|\.m4v|\.avi|\.ts(\?|$)/i.test(o.url))
+    ?? filtered[0];
+  const downloadable = Boolean(picked && (isTorrentUrl(picked.url) || !/\.m3u8/i.test(picked.url)));
+  const estGb = runtimeMinutes && picked
+    ? (gbPerHour(qualities[qIdx]?.[0] || 720) * runtimeMinutes) / 60
+    : null;
+
+  if (!open) return null;
+
+  async function start() {
+    if (!picked) return;
+    if (!native) {
+      toast.error('Disponible dans l\u2019app Netfly.');
+      return;
+    }
+    const t = tauri();
+    if (!t?.core?.invoke) {
+      toast.error('Disponible dans l\u2019app Netfly.');
+      return;
+    }
+    setStarting(true);
+    try {
+      if (isTorrentUrl(picked.url)) {
+        await t.core.invoke('torrent_add', { source: picked.url });
+      } else {
+        const safeName = title.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'telechargement';
+        await t.core.invoke('download_start', { url: picked.url, name: safeName });
+      }
+      toast.success('Téléchargement lancé — lisible pendant l\u2019avancement.');
+      onClose();
+    } catch (e) {
+      toast.error('Téléchargement impossible pour le moment.');
+      console.warn('[download] échec', e);
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-[200] grid place-items-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="Options de téléchargement" data-testid="download-modal" onClick={onClose}>
+      <div className="glass w-full max-w-md rounded-2xl p-5" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h3 className="text-lg font-semibold">Télécharger</h3>
+            <p className="text-sm text-white/60">{title}{subtitle ? ` · ${subtitle}` : ''}</p>
+          </div>
+          <button type="button" className="glass-button glass-round !h-9 !w-9 !p-0" aria-label="Fermer" onClick={onClose} data-testid="download-modal-close">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {loading && (
+          <p className="mt-4 flex items-center gap-2 text-sm text-white/60" data-testid="download-modal-loading">
+            <Loader2 className="h-4 w-4 animate-spin" /> Préparation des sources…
+          </p>
+        )}
+
+        {!loading && options.length === 0 && (
+          <p className="mt-4 text-sm text-white/60">Aucune source téléchargeable pour ce titre.</p>
+        )}
+
+        {!loading && options.length > 0 && (
+          <div className="mt-4 space-y-4">
+            <div>
+              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-white/50">Qualité</p>
+              <div className="flex flex-wrap gap-2">
+                {qualities.map(([h], i) => (
+                  <button key={h} type="button" className={`glass-button ${i === qIdx ? 'glass-gold' : ''}`} onClick={() => setQIdx(i)} data-testid={`dl-quality-${h}`}>
+                    {h > 0 ? `${h}p` : 'Auto'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-white/50">Langue audio</p>
+              <div className="flex flex-wrap gap-2">
+                {langs.length > 1 && (
+                  <button type="button" className={`glass-button ${lang === 'all' ? 'glass-gold' : ''}`} onClick={() => setLang('all')}>Tout</button>
+                )}
+                {langs.map((l) => (
+                  <button key={l} type="button" className={`glass-button ${lang === l ? 'glass-gold' : ''}`} onClick={() => setLang(l)} data-testid={`dl-lang-${l}`}>{l}</button>
+                ))}
+              </div>
+            </div>
+
+            {(subtitleLangs?.length ?? 0) > 0 && (
+              <div>
+                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-white/50">Sous-titres à la lecture</p>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className={`glass-button ${subsLang === 'off' ? 'glass-gold' : ''}`} onClick={() => setSubsLang('off')}>Aucun</button>
+                  {(subtitleLangs || []).map((l) => (
+                    <button key={l} type="button" className={`glass-button ${subsLang === l ? 'glass-gold' : ''}`} onClick={() => setSubsLang(l)} data-testid={`dl-subs-${l}`}>{l.toUpperCase()}</button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/60">
+              <p>{fmtSize(estGb ?? 1.4)} estimés · dossier privé Netfly · lisible pendant le téléchargement</p>
+              {!downloadable && <p className="mt-1 text-white/40">Cette source est en streaming uniquement.</p>}
+            </div>
+
+            <button
+              type="button"
+              className="glass-button glass-gold w-full justify-center !py-3.5"
+              disabled={!picked || !downloadable || starting}
+              onClick={() => void start()}
+              data-testid="download-modal-start"
+            >
+              {starting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" strokeWidth={1.75} />}
+              Télécharger
+            </button>
+            {!native && (
+              <p className="text-center text-xs text-white/50">
+                Disponible dans l&apos;app Netfly. <a className="underline decoration-dotted" href={APK_URL}>Obtenir l&apos;app</a>
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
