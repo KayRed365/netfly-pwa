@@ -181,6 +181,30 @@ export async function joinRoom(code: string, participantName: string): Promise<W
   return data.room;
 }
 
+/**
+ * P0-4 (Phase 5.5) — récupération du secret d'hôte : un navigateur qui a
+ * (re)ouvert une salle SANS la créer dans cette session (cache nettoyé,
+ * changement de profil, onglet restauré) peut être reconnu comme hôte par
+ * `wp_join_room`, qui rend le host_secret au VRAI hôte.
+ */
+export async function recoverHostSecret(code: string): Promise<boolean> {
+  const participantId = getParticipantId();
+  try {
+    const { data, error } = await rpc<{ host_secret: string | null }>('wp_join_room', {
+      p_code: code.toUpperCase(),
+      p_participant_id: participantId,
+      p_participant_name: 'Hôte',
+      p_secret: getParticipantSecretByCode(code),
+    });
+    if (error || !data || !(data as { host_secret?: string }).host_secret) return false;
+    const room = (data as unknown as { room: WatchRoom }).room;
+    setHostSecret(room.id, (data as { host_secret: string }).host_secret, room.code);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function getRoomByCode(code: string): Promise<WatchRoom | null> {
   const { data, error } = await supabase.from('watch_rooms').select('*').eq('code', code.toUpperCase()).maybeSingle();
   if (error || !data) return null;

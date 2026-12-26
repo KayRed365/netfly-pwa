@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { toast } from 'sonner';
+import { recoverHostSecret } from '@/lib/watch-party';
 import { NfTimer, NfInfinity } from '@/components/ui/netfly-icons';
 import {
   EXPIRY_PRESETS,
@@ -13,6 +14,9 @@ import '@/styles/watch-party-timer.css';
 
 interface RoomTimerProps {
   roomId: string;
+  /** P0-4 : le code permet de récupérer le secret d'hôte si ce navigateur
+   *  l'a perdu (cache nettoyé, changement de profil, onglet restauré). */
+  roomCode?: string;
   mode: ExpiryMode | undefined;
   expiresAt: string | undefined;
   /** Seul l'hôte peut changer la durée. */
@@ -37,7 +41,7 @@ const MARGIN = 12;
  * `position: relative`, ce qui le faisait entrer dans le flux (la barre
  * sautait) et le laissait sous l'iframe du lecteur (clics fantômes).
  */
-export default function RoomTimer({ roomId, mode, expiresAt, canConfigure, onChanged }: RoomTimerProps) {
+export default function RoomTimer({ roomId, roomCode, mode, expiresAt, canConfigure, onChanged }: RoomTimerProps) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<MenuPos | null>(null);
   const [busy, setBusy] = useState(false);
@@ -112,10 +116,14 @@ export default function RoomTimer({ roomId, mode, expiresAt, canConfigure, onCha
   const apply = async (minutes: number | null) => {
     if (busy) return;
     setBusy(true);
-    const ok = await setRoomExpiry(roomId, minutes);
+    let ok = await setRoomExpiry(roomId, minutes);
+    if (!ok && roomCode) {
+      const recovered = await recoverHostSecret(roomCode);
+      if (recovered) ok = await setRoomExpiry(roomId, minutes);
+    }
     setBusy(false);
     if (!ok) {
-      toast.error('Durée non modifiée');
+      toast.error('Durée non modifiée — rejoins la salle avec son code pour en régler la durée.');
       return;
     }
     setOpen(false);

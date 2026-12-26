@@ -211,11 +211,20 @@ function budgetFor(path: string): number {
  * Validation minimale par forme attendue, sinon l'entrée est purgeée. */
 function cacheLooksSane(path: string, data: unknown): boolean {
   if (!data || typeof data !== 'object') return false;
+  // P0-2 (Phase 5.5) : la forme attendue dépend de la ROUTE — l'ancien check
+  // unique {id,title} rejetait les payloads de SAISON ({count,episodes}) →
+  // « API v2 réponse invalide » → bannière « Saison annoncée » sur TOUTES les
+  // séries en cache-miss (Gravity Falls : 20 épisodes HTTP 200, 0 rendu).
+  if (/\/season\/\d+\/available/.test(path)) return true;
+  if (/\/season\/\d+/.test(path)) {
+    const d = data as { episodes?: unknown };
+    return Array.isArray(d.episodes);
+  }
   if (/\/v2\/title\//.test(path)) {
     const d = data as { id?: unknown; title?: unknown };
     return typeof d.id === 'string' && typeof d.title === 'string';
   }
-  return true; // catalogues : objet/tableau générique suffisant
+  return true;
 }
 
 async function get<T>(path: string, ttl: number): Promise<T> {

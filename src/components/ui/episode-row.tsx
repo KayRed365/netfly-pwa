@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Clock, CalendarClock, Play, Loader2, AlignLeft, Search } from 'lucide-react';
+import { Clock, CalendarClock, Play, Loader2, AlignLeft, Search , Download} from 'lucide-react';
 import ImdbIcon from '@/components/ui/imdb-icon';
 import EpisodeSheet, { formatAirDate, type EpisodeView } from '@/components/ui/episode-sheet';
 
@@ -20,6 +20,7 @@ export default function EpisodeRow({
   playingEpisode,
   probing,
   onPlayEpisode,
+  onDownloadEpisode,
 }: {
   episodes: EpisodeView[];
   seasonHasLinks: boolean;
@@ -28,6 +29,8 @@ export default function EpisodeRow({
   /** true tant que la recherche de sources tourne. Si absent, repli temporisé. */
   probing?: boolean;
   onPlayEpisode?: (episode: number) => void;
+  /** P1-14 (Phase 5.5) : « Télécharger » par épisode (modal options). */
+  onDownloadEpisode?: (episode: number) => void;
 }) {
   const [open, setOpen] = useState<EpisodeView | null>(null);
   const playable = new Set(playableEpisodes || []);
@@ -118,6 +121,18 @@ export default function EpisodeRow({
                   <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-muted-foreground">{ep.synopsis}</p>
                 )}
                 <div className="ep-actions">
+                  {canPlay && onDownloadEpisode && (
+                    <button
+                      type="button"
+                      className="glass-button !px-3 !py-1.5 !text-[11px]"
+                      aria-label={`Télécharger l'épisode ${ep.episode}`}
+                      title="Télécharger"
+                      onClick={() => onDownloadEpisode(ep.episode)}
+                      data-testid={`episode-download-${ep.episode}`}
+                    >
+                      <Download className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    </button>
+                  )}
                   {canPlay && onPlayEpisode && (
                     <button
                       type="button"

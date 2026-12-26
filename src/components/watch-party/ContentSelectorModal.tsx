@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { X, Search, Film, Tv, Radio, Upload, Loader2, ChevronLeft, ChevronDown, Globe } from 'lucide-react';
+import { X, Search, Film, Tv, Radio, Upload, Loader2, ChevronLeft, ChevronDown, Globe, Play} from 'lucide-react';
 import { toast } from 'sonner';
 import ImdbIcon from '@/components/ui/imdb-icon';
 import ChannelCard, { CountryFlag } from '@/components/ui/channel-card';
@@ -17,6 +17,7 @@ import {
   type TitleDetails,
 } from '@/lib/catalog';
 import { getEpisodeSources, getSeasonAvailable } from '@/lib/catalog-episodes';
+import { getSeason, type Episode } from '@/lib/catalog';
 import { resolveLiveMediaUrl } from '@/lib/api-live';
 import CustomMediaTab from './CustomMediaTab';
 import '@/styles/live.css';
@@ -66,6 +67,8 @@ export default function ContentSelectorModal({ isOpen, onClose, onSelectContent 
   // Séries : sélection saison puis épisode
   const [series, setSeries] = useState<TitleDetails | null>(null);
   const [season, setSeason] = useState(1);
+  const [epDetails, setEpDetails] = useState<Episode[]>([]);
+  const [preview, setPreview] = useState<Episode | null>(null);
   const [available, setAvailable] = useState<number[]>([]);
   const [loadingSeason, setLoadingSeason] = useState(false);
 
@@ -247,6 +250,13 @@ export default function ContentSelectorModal({ isOpen, onClose, onSelectContent 
         year: details.year,
       });
       setAvailable(eps);
+      setEpDetails([]);
+      setPreview(null);
+      // P1-3 (Phase 5.5) : les cartes d'épisodes portent les VRAIES infos de
+      // la fiche (titre, note, durée, synopsis, vignette) — comme la page détail.
+      getSeason(details.id, n)
+        .then((d) => setEpDetails(d.episodes || []))
+        .catch(() => setEpDetails([]));
     } finally {
       setLoadingSeason(false);
     }
@@ -385,13 +395,51 @@ export default function ContentSelectorModal({ isOpen, onClose, onSelectContent 
               ) : available.length === 0 ? (
                 <p className="wp-empty">Aucun épisode disponible pour cette saison.</p>
               ) : (
+                <>
                 <div className="wp-ep-grid">
-                  {available.map((n) => (
-                    <button key={n} className="wp-ep" onClick={() => void pickEpisode(n)} disabled={resolving === `ep-${n}`}>
-                      {resolving === `ep-${n}` ? <Loader2 className="h-4 w-4 animate-spin" /> : `Épisode ${n}`}
-                    </button>
-                  ))}
+                  {available.map((n) => {
+                    const ep = epDetails.find((e) => e.episode === n);
+                    return (
+                      <button
+                        key={n}
+                        className={`wp-ep-card ${preview?.episode === n ? 'sel' : ''}`}
+                        onClick={() => setPreview(ep || ({ episode: n } as Episode))}
+                        disabled={resolving === `ep-${n}`}
+                        data-testid={`wp-ep-card-${n}`}
+                      >
+                        {ep?.still && <img src={ep.still} alt="" loading="lazy" />}
+                        <span className="wp-ep-t">
+                          <strong>Épisode {n}</strong>
+                          {ep?.title ? <em>{ep.title}</em> : null}
+                          {typeof ep?.rating === 'number' ? <small>★ {ep.rating}</small> : null}
+                          {ep?.runtime ? <small>{ep.runtime} min</small> : null}
+                        </span>
+                        {ep?.synopsis ? <span className="wp-ep-s">{ep.synopsis}</span> : null}
+                        {resolving === `ep-${n}` && <Loader2 className="h-4 w-4 animate-spin" />}
+                      </button>
+                    );
+                  })}
                 </div>
+                {preview && (
+                  <div className="wp-ep-preview glass" role="dialog" aria-label={`Épisode ${preview.episode}`}>
+                    <button className="glass-icon" aria-label="Fermer" onClick={() => setPreview(null)}><X className="h-4 w-4" /></button>
+                    {preview.still && <img src={preview.still} alt="" loading="lazy" />}
+                    <div className="min-w-0">
+                      <p className="font-semibold">Épisode {preview.episode}{preview.title ? ` · ${preview.title}` : ''}</p>
+                      <p className="text-[11px] text-white/55">{[preview.rating != null ? `★ ${preview.rating}` : null, preview.runtime ? `${preview.runtime} min` : null, preview.air_date].filter(Boolean).join(' · ')}</p>
+                      <p className="mt-1 text-[var(--fs-meta)] text-white/70">{preview.synopsis || 'Synopsis indisponible.'}</p>
+                      <button
+                        className="glass-button glass-gold mt-3"
+                        disabled={resolving === `ep-${preview.episode}`}
+                        onClick={() => void pickEpisode(preview.episode)}
+                        data-testid="wp-ep-play"
+                      >
+                        {resolving === `ep-${preview.episode}` ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />} Regarder cet épisode
+                      </button>
+                    </div>
+                  </div>
+                )}
+                </>
               )}
             </>
           ) : tab === 'custom' ? (

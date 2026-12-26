@@ -85,6 +85,29 @@ function FadeHint({ children, trigger }: { children: React.ReactNode; trigger: n
   return <p key={trigger} className="wp-fadehint">{children}</p>;
 }
 
+
+/** P1-2 (Phase 5.5) — badge de rôle en SVG maison, DEVANT le pseudo (jamais à
+ *  la place de la photo/PP) : couronne pour l'hôte, écusson pour l'admin. */
+function RoleBadge({ role }: { role: string }) {
+  if (role === 'host') {
+    return (
+      <svg className="wp-role-badge host" viewBox="0 0 16 12" width="14" height="11" aria-label="Hôte" role="img">
+        <path d="M1.5 9.5 1 3.2l3.6 2.4L8 1.2l3.4 4.4L15 3.2l-.5 6.3z" fill="var(--gold-solid, #d2ae6d)" stroke="rgba(0,0,0,.35)" strokeWidth="0.6" strokeLinejoin="round" />
+        <rect x="1.5" y="9.5" width="13" height="1.6" rx="0.8" fill="var(--gold-bright, #f0d28f)" stroke="rgba(0,0,0,.3)" strokeWidth="0.5" />
+      </svg>
+    );
+  }
+  if (role === 'admin') {
+    return (
+      <svg className="wp-role-badge admin" viewBox="0 0 12 14" width="11" height="12" aria-label="Admin" role="img">
+        <path d="M6 1 11 3v4c0 3.2-2.1 5.3-5 6-2.9-.7-5-2.8-5-6V3z" fill="rgba(210,174,109,.28)" stroke="var(--gold-solid, #d2ae6d)" strokeWidth="0.9" strokeLinejoin="round" />
+        <path d="M4 6.6l1.5 1.6L8.3 5" fill="none" stroke="var(--gold-bright, #f0d28f)" strokeWidth="1.1" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  return null;
+}
+
 export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOptions = [] }: WatchPartyPlayerProps) {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const stageRef = useRef<HTMLElement | null>(null);
@@ -322,8 +345,13 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
       <ul>{participants.map((p) => {
         const isMe = p.participant_id === participantId;
         return <li key={p.id}>
-          <span className={`wp-avatar ${p.role === 'host' ? 'host' : ''}`}>{p.role === 'host' ? <Crown className="h-3 w-3" /> : p.role === 'admin' ? <Shield className="h-3 w-3" /> : initials(p.participant_name)}</span>
-          <span className="wp-member-name">{p.participant_name}{isMe ? ' (vous)' : ''}<small>{roleLabel(p)}</small></span>
+          {/* P1-2 (Phase 5.5) : la PP (initiales) reste INTACTE — le badge de
+             rôle (couronne SVG hôte, écusson admin) se place DEVANT le nom. */}
+          <span className="wp-avatar">{initials(p.participant_name)}</span>
+          <span className="wp-member-name">
+            <RoleBadge role={p.role} />
+            {p.participant_name}{isMe ? ' (vous)' : ''}<small>{roleLabel(p)}</small>
+          </span>
           {amHost && !isMe && <button className="glass-button !py-1 !text-[11px]" onClick={() => { setShowMembers(false); setPermTarget(p); }}><Shield className="h-3 w-3" /> Gérer</button>}
         </li>;
       })}</ul>
@@ -337,9 +365,9 @@ export default function WatchPartyPlayer({ room, streamUrl, onClose, streamingOp
       <button onClick={quit} className="glass-icon" aria-label="Quitter la salle" title="Quitter la salle"><X className="h-5 w-5" strokeWidth={1.9} /></button>
       {currentRoom.cover_url && <img src={currentRoom.cover_url} alt="" className={`wp-room-cover ${isLive ? 'logo' : ''}`} />}
       <div className="min-w-0 flex-1"><p className="truncate text-[var(--fs-body)] font-semibold">{currentRoom.title || 'Aucun contenu'}</p><p className="flex items-center gap-2 text-[11px] text-white/55">{isLive ? <Radio className="h-3 w-3" /> : <Film className="h-3 w-3" />}{kindLabel}{!isLive && <span className={`wp-sync ${synced ? 'ok' : 'off'}`}>{synced ? 'Synchronisé' : 'Resynchronisation…'}</span>}{sharedControl && <span className="wp-sync ok">Contrôle partagé</span>}</p></div>
-      <RoomTimer roomId={currentRoom.id} mode={currentRoom.expiry_mode} expiresAt={currentRoom.expires_at} canConfigure={amHost} onChanged={onExpiryChanged} />
+      <RoomTimer roomId={currentRoom.id} roomCode={currentRoom.code} mode={currentRoom.expiry_mode} expiresAt={currentRoom.expires_at} canConfigure={amHost} onChanged={onExpiryChanged} />
       <button onClick={copyCode} className={`glass-button !py-1.5 !text-xs ${copied ? 'glass-gold' : ''}`} title="Copier le code">{copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}{currentRoom.code}</button>
-      <button className="wp-avatars" onClick={() => setShowMembers((v) => !v)} aria-expanded={showMembers} aria-label="Participants">{participants.slice(0, 5).map((p) => <span key={p.id} className={`wp-avatar ${p.role === 'host' ? 'host' : ''}`} title={`${p.participant_name} · ${roleLabel(p)}`}>{p.role === 'host' ? <Crown className="h-3 w-3" /> : p.role === 'admin' ? <Shield className="h-3 w-3" /> : initials(p.participant_name)}</span>)}{participants.length > 5 && <span className="wp-avatar more">+{participants.length - 5}</span>}</button>
+      <button className="wp-avatars" onClick={() => setShowMembers((v) => !v)} aria-expanded={showMembers} aria-label="Participants">{participants.slice(0, 5).map((p) => <span key={p.id} className="wp-avatar" title={`${p.participant_name} · ${roleLabel(p)}`}>{initials(p.participant_name)}</span>)}{participants.length > 5 && <span className="wp-avatar more">+{participants.length - 5}</span>}</button>
       {sources.length > 1 && <button onClick={() => setShowSources((v) => !v)} className="glass-icon" title="Sources"><List className="h-4 w-4" /></button>}
       {canChangeMedia && <button onClick={() => setShowSelector(true)} className="glass-icon" title="Contenu"><Film className="h-4 w-4" /></button>}
       <button onClick={() => setShowChat((v) => !v)} className={`glass-icon ${showChat ? 'glass-gold' : ''}`} title="Discussion"><MessageCircle className="h-4 w-4" /></button>

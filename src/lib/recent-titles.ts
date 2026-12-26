@@ -20,6 +20,13 @@ export function addRecentTitle(card: Card): Card[] {
   return next;
 }
 
+/** P1-13 (Phase 5.5) : supprimer UNE entrée de l'historique (scopé profil). */
+export function removeRecentTitle(id: string): Card[] {
+  const next = getRecentTitles().filter((c) => c.id !== id);
+  writeScopedJson(SCOPED.recentTitles, next);
+  return next;
+}
+
 export function clearRecentTitles(): void {
   removeScoped(SCOPED.recentTitles);
 }

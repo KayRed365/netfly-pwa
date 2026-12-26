@@ -742,17 +742,6 @@ export default function TitleDetail() {
                     Regarder S{season} É{firstPlayable}
                   </button>
                 )}
-                {firstPlayable !== null && season !== null && (
-                  <button
-                    type="button"
-                    onClick={() => { setDlEpisode(firstPlayable); setDlOpen(true); }}
-                    className="glass-button"
-                    style={{ padding: '11px 20px' }}
-                    data-testid="download-episode-btn"
-                  >
-                    <DownloadIcon className="h-4 w-4" strokeWidth={1.75} /> Télécharger É{firstPlayable}
-                  </button>
-                )}
                 {hasTrailer && (
                   <button onClick={() => setShowTrailer(true)} className="glass-button" style={{ padding: '11px 20px' }}>
                     <Film className="h-4 w-4" strokeWidth={1.75} /> Bande-annonce
@@ -861,6 +850,7 @@ export default function TitleDetail() {
                 playableEpisodes={playableEpisodes}
                 playingEpisode={playingEpisode}
                 onPlayEpisode={playEpisode}
+                onDownloadEpisode={(episode) => { setDlEpisode(episode); setDlOpen(true); }}
               />
             ) : seasonAnnounced ? (
               <div className="page-x py-4">

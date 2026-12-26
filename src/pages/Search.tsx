@@ -11,7 +11,7 @@ import { lookupTorrentMeta, parseMagnet, type TorrentMeta } from '@/lib/my-torre
 import { clearSearchHistory } from '@/lib/api';
 import { searchTitles, getTitle, type TitleCard as Card } from '@/lib/catalog';
 import { getSuggestions } from '@/lib/catalog-extra';
-import { addRecentTitle, clearRecentTitles, getRecentTitles } from '@/lib/recent-titles';
+import { addRecentTitle, clearRecentTitles, getRecentTitles, removeRecentTitle } from '@/lib/recent-titles';
 
 type TabType = 'all' | 'movie' | 'series';
 
@@ -219,7 +219,21 @@ export default function Search() {
                 </div>
                 <div className="grid-fluid">
                   {recent.map((item) => (
-                    <TitleCard key={item.id} item={item} onSelect={remember} />
+                    /* P1-13 (Phase 5.5) : un X par carte — suppression
+                       INDIVIDUELLE, le bouton « Effacer » reste pour le tout. */
+                    <div key={item.id} className="relative">
+                      <TitleCard item={item} onSelect={remember} />
+                      <button
+                        type="button"
+                        aria-label={`Retirer ${item.title} de l'historique`}
+                        title="Retirer de l'historique"
+                        className="glass-icon !absolute right-1.5 top-1.5 z-10 !h-7 !w-7 rounded-full"
+                        onClick={() => setRecent(removeRecentTitle(item.id))}
+                        data-testid={`recent-remove-${item.id.slice(0, 10)}`}
+                      >
+                        <X className="h-3.5 w-3.5" strokeWidth={2} />
+                      </button>
+                    </div>
                   ))}
                 </div>
               </section>
