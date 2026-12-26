@@ -2,7 +2,6 @@
 // Remplace `npx -y serve -s dist`, qui téléchargeait un paquet npm à CHAQUE démarrage de conteneur.
 // Aucune dépendance : uniquement des modules Node intégrés, donc rien à installer et rien à auditer.
 import http from 'node:http';
-import fs from 'node:fs';
 import path from 'node:path';
 import dns from 'node:dns/promises';
 import net from 'node:net';
@@ -131,9 +130,35 @@ function cacheControl(rel) {
   return 'public, max-age=3600';
 }
 
+// P57 P2-2 (26/12) — COMPRESSION GZIP des grosses réponses. Mesuré prod 26/12 :
+// /api/v2/live/channels = 2,64 Mo NON compressés (2 387 chaînes) — sur 4G réelle
+// c'est 5-10 s de téléchargement à CHAQUE boot de Live TV. Désormais toute
+// réponse > 8 Ko dont le client accepte gzip est servie compressée
+// (~400-600 Ko mesuré local sur ce payload), cache CPU 20 entrées.
+const gzipCache = new Map(); // clé -> Buffer compressé
 function send(res, status, body, headers = {}) {
+  try {
+    const ae = String(req2ae(res) || '');
+    if (status === 200 && body && Buffer.byteLength(body) > 8192 && /\bgzip\b/.test(ae)) {
+      const ck = res.req?.url || String(headers['Content-Type'] || '');
+      const hit = gzipCache.get(ck);
+      if (hit && hit.src === body) {
+        res.writeHead(status, { ...SECURITY_HEADERS, ...headers, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' });
+        return res.end(hit.buf);
+      }
+      const buf = zlib.gzipSync(body, { level: 6 });
+      if (gzipCache.size > 20) gzipCache.delete(gzipCache.keys().next().value);
+      gzipCache.set(ck, { src: body, buf });
+      res.writeHead(status, { ...SECURITY_HEADERS, ...headers, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' });
+      return res.end(buf);
+    }
+  } catch { /* compression indisponible : réponse brute */ }
   res.writeHead(status, { ...SECURITY_HEADERS, ...headers });
   res.end(body);
+}
+/** lit l'en-tête Accept-Encoding depuis l'objet res (pas toujours req dispo). */
+function req2ae(res) {
+  try { return res.req?.headers?.['accept-encoding']; } catch { return ''; }
 }
 
 function serveFile(req, res, file, status = 200) {
@@ -888,6 +913,95 @@ const PLUGIN_CACHE_TTL = 60 * 60e3;
 const repoPluginsCache = new Map();     // repoUrl -> { t, plugins: [{name,url}] }
 const pluginRate = new Map();           // ip -> { n, window }
 
+// P57 P0-1 (26/12) — CACHE DE RÉSOLUTION PLUGINS 24 H + PERSISTANCE DISQUE.
+// Cause racine des « 7 min pour des sources » : AUCUN cache sur
+// /plugin-search, /plugin-load, /plugin-links — chaque ouverture de lecteur
+// rejouait toute la cascade (search 18 s GramFlix avec 0 résultat + load 90 s
+// + links 120 s de plafond serveur par plugin). CloudStream, lui, garde les
+// résultats en mémoire. Désormais :
+//   • search  → 24 h (résultat positif) / 1 h (résultat vide ou échec amont,
+//     pour retenter tôt sans marteler le résolveur) ;
+//   • load    → 24 h (fiche + épisodes, contenu stable) ;
+//   • links   → 6 h (les jetons hébergeurs expirent : &e=14400 = 4 h mesuré
+//     sur Uqload/Movix — au-delà, l'URL replayée serait morte au clic).
+// Persistance disque best-effort (data/plugin-cache.json, flush debounce 10 s)
+// : un restart Railway ne vide plus le cache — la réouverture d'un épisode
+// déjà résolu reste instantanée.
+const RESOLVE_CACHE_TTL = {
+  search: 24 * 60 * 60e3,
+  searchEmpty: 1 * 60 * 60e3,
+  load: 24 * 60 * 60e3,
+  links: 6 * 60 * 60e3,
+  stremio: 6 * 60 * 60e3,
+};
+const resolveCache = new Map();         // clé -> { t, v, kind }
+const RESOLVE_CACHE_MAX = 800;
+// P57 P0-1 : data/ du projet (process.cwd() = racine Railway) — survit aux
+// restarts du process ; un rebuild dist ne le touche pas. Fallback dist/data.
+const RESOLVE_CACHE_FILE = fs.existsSync(path.join(process.cwd(), 'data'))
+  ? path.join(process.cwd(), 'data', 'plugin-cache.json')
+  : path.join(ROOT, 'data', 'plugin-cache.json');
+let resolveCacheFlushTimer = null;
+let resolveCacheLoaded = false;
+
+function resolveCacheLoad() {
+  if (resolveCacheLoaded) return;
+  resolveCacheLoaded = true;
+  try {
+    if (fs.existsSync(RESOLVE_CACHE_FILE)) {
+      const raw = JSON.parse(fs.readFileSync(RESOLVE_CACHE_FILE, 'utf8'));
+      const now = Date.now();
+      let n = 0;
+      for (const [k, e] of Object.entries(raw || {})) {
+        if (e && typeof e.t === 'number' && e.v !== undefined && now - e.t < 24 * 60 * 60e3) {
+          resolveCache.set(k, { t: e.t, v: e.v, kind: e.kind || 'search' });
+          if (++n >= RESOLVE_CACHE_MAX) break;
+        }
+      }
+      console.log(`[plugin-cache] rechargé : ${resolveCache.size} entrée(s) valide(s) depuis data/plugin-cache.json`);
+    }
+  } catch (e) {
+    console.log(`[plugin-cache] rechargement ignoré : ${String(e && e.message).slice(0, 80)}`);
+  }
+}
+
+function resolveCacheFlush() {
+  if (resolveCacheFlushTimer) return;
+  resolveCacheFlushTimer = setTimeout(() => {
+    resolveCacheFlushTimer = null;
+    try {
+      fs.mkdirSync(path.dirname(RESOLVE_CACHE_FILE), { recursive: true });
+      const now = Date.now();
+      const out = {};
+      for (const [k, e] of resolveCache) {
+        if (now - e.t < 24 * 60 * 60e3) out[k] = { t: e.t, v: e.v, kind: e.kind || 'search' };
+      }
+      fs.writeFileSync(RESOLVE_CACHE_FILE, JSON.stringify(out));
+    } catch { /* disque indisponible (FS éphémère) : cache mémoire seul */ }
+  }, 10_000);
+  if (typeof resolveCacheFlushTimer.unref === 'function') resolveCacheFlushTimer.unref();
+}
+
+function resolveCacheGet(key) {
+  resolveCacheLoad();
+  const hit = resolveCache.get(key);
+  if (!hit) return null;
+  const age = Date.now() - hit.t;
+  const ttl = hit.kind && RESOLVE_CACHE_TTL[hit.kind] ? RESOLVE_CACHE_TTL[hit.kind] : RESOLVE_CACHE_TTL.search;
+  if (age > ttl) {
+    resolveCache.delete(key);
+    return null;
+  }
+  return hit.v;
+}
+
+function resolveCachePut(key, value, kind) {
+  resolveCacheLoad();
+  resolveCache.set(key, { t: Date.now(), v: value, kind: kind || 'search' });
+  if (resolveCache.size > RESOLVE_CACHE_MAX) resolveCache.delete(resolveCache.keys().next().value);
+  resolveCacheFlush();
+}
+
 function pluginNameOf(url) {
   try { return String((url || '').split('/').pop() || '').replace(/\.cs3.*$/i, '') || 'plugin'; }
   catch { return 'plugin'; }
@@ -974,14 +1088,25 @@ async function handlePluginSearch(req, res) {
       targets = orderPlugins(all, needle, kind).slice(0, maxPlugins);
     }
     if (!targets.length) return send(res, 200, JSON.stringify({ ok: true, plugins: [], sources: [] }), cors);
+    // P57 P0-1 : cache 24 h (résultat positif) / 1 h (vide) — la réouverture
+    // d'un titre déjà résolu ne re-sollicite PLUS le résolveur JVM (fini les
+    // 18 s de GramFlix « 0 résultat » rejoués à chaque clic).
+    const cacheKey = `s|${repoUrl || singlePlugin}|${title.toLowerCase()}|${maxPlugins}`;
+    const cached = resolveCacheGet(cacheKey);
+    if (cached) {
+      console.log(`[plugin-search] cache hit : ${cached.plugins?.length || 0} plugin(s), ${cached.sources?.length || 0} source(s) (${title.slice(0, 60)})`);
+      return send(res, 200, JSON.stringify(cached), cors);
+    }
+    const SEARCH_TIMEOUT = 25_000; // P57 P0-1 : 90 s → 25 s par plugin (timeout loggé ci-dessous)
     const jobs = targets.map(async (p) => {
       try {
-        const r = await resolverPost('/plugin/search', { plugin: p.url, query: title });
+        const r = await resolverPost('/plugin/search', { plugin: p.url, query: title }, SEARCH_TIMEOUT);
         const results = Array.isArray(r.results) ? r.results : [];
         console.log(`[plugin-attempt] plugin=${p.name} action=search status=${r.ok ? 'success' : 'fail'} results=${results.length}${r.error ? ` (${String(r.error).slice(0, 90)})` : ''}`);
         return { plugin: p.name, pluginUrl: p.url, ok: !!r.ok, error: r.error || undefined,
                  results: results.map((x) => ({ name: x.name, url: x.url, type: x.type || null })) };
       } catch (e) {
+        if (String(e && e.name) === 'TimeoutError') console.log(`[plugin] timeout après ${Math.round(SEARCH_TIMEOUT / 1000)}s — plugin ignoré : ${p.name}`);
         console.log(`[plugin-attempt] plugin=${p.name} action=search status=fail (${String(e && e.message).slice(0, 90)})`);
         return { plugin: p.name, pluginUrl: p.url, ok: false, error: String(e && e.message) };
       }
@@ -1002,7 +1127,9 @@ async function handlePluginSearch(req, res) {
         if (direct) sources.push({ url: direct, hoster: r.name || p.plugin, provider: p.plugin, lang: 'VO', quality: null, type: /\.m3u8/i.test(direct) ? 'hls' : 'mp4', direct: true, via: 'plugin' });
       }
     }
-    return send(res, 200, JSON.stringify({ ok: true, title, plugins, sources }), cors);
+    const payload = { ok: true, title, plugins, sources };
+    if (plugins.some((p) => p.ok)) resolveCachePut(cacheKey, payload, sources.length ? 'search' : 'search-empty');
+    return send(res, 200, JSON.stringify(payload), cors);
   } catch (e) {
     return send(res, 502, JSON.stringify({ ok: false, error: String(e && e.message).slice(0, 200) }), cors);
   }
@@ -1017,10 +1144,26 @@ async function handlePluginCall(req, res, action) {
   if (!plugin || !data) return send(res, 400, JSON.stringify({ ok: false, error: 'plugin + data requis' }), cors);
   if (!RESOLVER_JVM_URL) return send(res, 503, JSON.stringify({ ok: false, error: 'résolveur non configuré' }), cors);
   try {
-    const r = await resolverPost(`/plugin/${action}`, { plugin, data }, action === 'links' ? 120_000 : 90_000);
+    // P57 P0-1 : cache load 24 h / links 6 h (jetons hébergeurs à &e=14400
+    // mesurés = 4 h de vie — au-delà l'URL replayée serait morte au clic) +
+    // plafonds raccourcis 90/120 s → 35/40 s : un plugin qui pend n'occupe
+    // plus la cascade plusieurs minutes.
+    const ckLoad = `l|${plugin}|${data}`;
+    const ckLinks = `k|${plugin}|${data}|${title.toLowerCase()}`;
+    if (action === 'load') {
+      const hit = resolveCacheGet(ckLoad);
+      if (hit) { console.log(`[plugin-attempt] plugin=${pluginNameOf(plugin)} action=load status=cache title=${title || '?'}`); return send(res, 200, JSON.stringify(hit), cors); }
+    } else {
+      const hit = resolveCacheGet(ckLinks);
+      if (hit) { console.log(`[plugin-attempt] plugin=${pluginNameOf(plugin)} action=links status=cache sources=${hit.sources?.length ?? 0} title=${title || '?'}`); return send(res, 200, JSON.stringify(hit), cors); }
+    }
+    const timeoutMs = action === 'links' ? 40_000 : 35_000;
+    const r = await resolverPost(`/plugin/${action}`, { plugin, data }, timeoutMs);
     console.log(`[plugin-attempt] plugin=${pluginNameOf(plugin)} action=${action} status=${r.ok ? 'success' : 'fail'} sources=${r.sourceCount ?? '-'}${r.error ? ` (${String(r.error).slice(0, 90)})` : ''} title=${title || '?'}`);
+    if (r.ok) resolveCachePut(action === 'load' ? ckLoad : ckLinks, r, action === 'load' ? 'load' : 'links');
     return send(res, 200, JSON.stringify(r), cors);
   } catch (e) {
+    if (String(e && e.name) === 'TimeoutError') console.log(`[plugin] timeout après ${action === 'links' ? 40 : 35}s — plugin ignoré : ${pluginNameOf(plugin)} (${action})`);
     console.log(`[plugin-attempt] plugin=${pluginNameOf(plugin)} action=${action} status=fail (${String(e && e.message).slice(0, 90)})`);
     return send(res, 502, JSON.stringify({ ok: false, error: String(e && e.message).slice(0, 200) }), cors);
   }
@@ -1499,7 +1642,7 @@ async function handleCrashReport(req, res) {
 }
 
 async function handleStremioStreams(req, res) {
-  const cors = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'private, max-age=120' };
+  const cors = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'private, max-age=21600' };
   if (req.method === 'OPTIONS') return send(res, 204, '', { ...cors, 'Access-Control-Allow-Methods': 'GET, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' });
   const q = new URL(req.url, 'http://x').searchParams;
   let type = q.get('type') === 'movie' ? 'movie' : 'series';
@@ -1507,6 +1650,16 @@ async function handleStremioStreams(req, res) {
   const season = Math.max(1, Number(q.get('season')) || 1);
   const episode = Math.max(1, Number(q.get('episode')) || 1);
   const token = (q.get('token') || '').slice(0, 80);
+  // P57 P0-1 : cache serveur 6 h par (imdb:type:s:e) — les listes torrent sont
+  // quasi stables (seeders varient, pas le contenu) et les addons publics
+  // (Torrentio/MediaFusion/Comet) sont rate-limités ; mesuré prod 26/12 :
+  // 0,7 s chaud vs ~5-12 s froid × 3 addons.
+  const cacheKey = `st|${imdb}:${type}:${season}:${episode}`;
+  const cachedStreams = resolveCacheGet(cacheKey);
+  if (cachedStreams) {
+    console.log(`[stremio] cache hit ${imdb} S${season}E${episode} → ${cachedStreams.count} torrent(s)`);
+    return send(res, 200, JSON.stringify({ ...cachedStreams, cached: true }), cors);
+  }
   // token nf_ → imdb via l'API upstream (résolution server-side, la clé ne
   // quitte jamais le serveur). Un échec amont est non bloquant si imdb= fourni.
   if (!imdb && token && API_UPSTREAM && API_KEY) {
@@ -1545,7 +1698,9 @@ async function handleStremioStreams(req, res) {
     return (b.seeders || 0) - (a.seeders || 0);
   });
   console.log(`[stremio] ${imdb} S${season}E${episode} → ${streams.length} torrent(s) depuis ${addons.length} addons`);
-  return send(res, 200, JSON.stringify({ ok: true, imdb, type, count: streams.length, streams }), cors);
+  const stremioPayload = { ok: true, imdb, type, count: streams.length, streams };
+  if (streams.length) resolveCachePut(cacheKey, stremioPayload, 'stremio');
+  return send(res, 200, JSON.stringify(stremioPayload), cors);
 }
 
 async function handleVStream(req, res) {
