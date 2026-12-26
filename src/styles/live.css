@@ -417,9 +417,13 @@ html.flip-enabled .live-flip:focus-within .live-card-preview-shade { opacity: 1;
 }
 .live-play:hover { color: #f0d28f; transform: scale(1.08); border-color: rgba(210,174,109,.5); }
 
-/* Étoile favori (1.6) */
+/* Étoile favori (1.6) — P57 P1-2 (26/12) : l'étoile et le numéro de chaîne
+   étaient TOUS DEUX à top:8px/left:8px (capture : « 1. TF1 · ★ 12 » où l'étoile
+   chevauche le numéro). Séparation des positions : numéro en haut à GAUCHE
+   (inchangé), étoile en haut à DROITE SOUS le badge « Direct » (badge 20 px +
+   top 8 → fin à 28 px ; l'étoile démarre à 34 px, jamais de chevauchement). */
 .live-fav {
-  position: absolute; top: 8px; left: 8px; z-index: 2;
+  position: absolute; top: 34px; right: 8px; left: auto; z-index: 2;
   display: inline-flex; align-items: center; justify-content: center;
   width: 28px; height: 28px; border-radius: 999px;
   background: rgba(10,10,10,.6); color: rgba(255,255,255,.55);
