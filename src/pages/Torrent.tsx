@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Magnet, Download as DownloadIcon, Play, Trash2, Loader2, ClipboardPaste } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
+import PlayerBridge from '@/components/player/PlayerBridge';
+import { toast } from 'sonner';
 import { APK_URL } from '@/lib/native-download';
 import { isNativeShell } from '@/lib/native-shell';
 import { resolveTorrentStream } from '@/lib/native-torrent';
@@ -58,6 +60,11 @@ export default function Torrent() {
   const [error, setError] = useState('');
   const [items, setItems] = useState<MyTorrent[]>([]);
   const [lookingUp, setLookingUp] = useState<string | null>(null);
+  // P0-4 (Phase 5.4) : le flux résolu s'ouvre DANS un lecteur monté ici —
+  // l'événement `netfly:torrent-ready` n'avait AUCUN auditeur : le clic
+  // « Regarder » ne faisait rien de visible (constat EXE réel).
+  const [playing, setPlaying] = useState<{ url: string; title: string } | null>(null);
+  const [watchBusy, setWatchBusy] = useState('');
   const native = useMemo(() => isNativeShell(), []);
 
   // Feature B : liste réelle du shell natif (null en PWA navigateur).
@@ -122,26 +129,42 @@ export default function Torrent() {
     }
   }
 
-  /** « Regarder en streaming » : moteur natif → flux loopback → player PWA. */
+  /** « Regarder en streaming » : moteur natif → flux loopback → lecteur. */
   async function watch(t: MyTorrent) {
     if (!native) return;
+    setError('');
+    setWatchBusy(t.magnet);
     const got = await resolveTorrentStream(t.magnet, t.title || t.rawName);
+    setWatchBusy('');
     if (got) {
       try {
         sessionStorage.setItem('netfly_native_stream', got.streamUrl);
         sessionStorage.setItem('netfly_native_stream_title', t.title || t.rawName || 'Torrent');
         window.dispatchEvent(new CustomEvent('netfly:torrent-ready', { detail: { streamUrl: got.streamUrl, title: t.title || t.rawName } }));
       } catch { /* ignore */ }
+      setPlaying({ url: got.streamUrl, title: t.title || t.rawName || 'Torrent' });
+      return;
     }
+    // P0-4 : PLUS JAMAIS d'échec silencieux (pare-feu, lien mort, moteur busy).
+    setError('Torrent indisponible pour le moment. Vérifie ta connexion puis réessaie.');
+    toast.error('Torrent indisponible pour le moment. Réessaie dans un instant.');
   }
 
   /** « Télécharger » : le moteur natif écrit dans AppData/Netfly/Downloads. */
   async function download(t: MyTorrent) {
     if (!native) return;
+    setError('');
     setDlBusy(t.magnet);
     try {
-      await resolveTorrentStream(t.magnet, t.title || t.rawName);
+      const got = await resolveTorrentStream(t.magnet, t.title || t.rawName);
+      if (!got) {
+        setError('Téléchargement impossible pour le moment. Réessaie dans un instant.');
+        toast.error('Téléchargement impossible pour le moment.');
+        return;
+      }
       await refreshDownloads();
+      setTab('downloads');
+      toast.success('Téléchargement lancé — lisible pendant l\u2019avancement.');
     } finally {
       setDlBusy('');
     }
@@ -157,8 +180,7 @@ export default function Torrent() {
         </Link>
         <h1 className="mt-4 text-2xl font-semibold">Téléchargements</h1>
         <p className="mt-1 text-sm text-white/60">
-          Tous vos contenus téléchargés sur Netfly — lisibles pendant le
-          téléchargement, en dossier privé de l'application.
+          Tous vos contenus téléchargés sur Netfly, lisibles hors-ligne.
         </p>
 
         {/* P1-3 : Téléchargements PREMIER, Mes Torrents en deuxième (P0-2
@@ -228,8 +250,8 @@ export default function Torrent() {
                     {t.synopsis && <p className="mt-1 line-clamp-2 text-xs text-white/60">{t.synopsis}</p>}
                   </div>
                   <div className="flex shrink-0 flex-wrap gap-2">
-                    <button type="button" className="glass-button glass-gold" onClick={() => void watch(t)} disabled={!native} title="Regarder en streaming" data-testid="torrent-watch">
-                      <Play className="h-4 w-4" strokeWidth={1.75} /> Regarder en streaming
+                    <button type="button" className="glass-button glass-gold" onClick={() => void watch(t)} disabled={!native || watchBusy === t.magnet} title="Regarder en streaming" data-testid="torrent-watch">
+                      {watchBusy === t.magnet ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" strokeWidth={1.75} />} Regarder en streaming
                     </button>
                     <button type="button" className="glass-button" onClick={() => void download(t)} disabled={!native || dlBusy === t.magnet} title="Télécharger" data-testid="torrent-download">
                       {dlBusy === t.magnet ? <Loader2 className="h-4 w-4 animate-spin" /> : <DownloadIcon className="h-4 w-4" strokeWidth={1.75} />} Télécharger
@@ -284,6 +306,14 @@ export default function Torrent() {
           </div>
         )}
       </div>
+      {playing && (
+        <PlayerBridge
+          sources={[{ url: playing.url, label: 'Torrent' }]}
+          title={playing.title}
+          kind="movie"
+          onClose={() => setPlaying(null)}
+        />
+      )}
     </div>
   );
 }

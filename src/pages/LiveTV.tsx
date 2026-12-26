@@ -973,7 +973,7 @@ export default function LiveTV() {
               data-testid="recap-video-iframe"
             />
             <p className="recap-video-src">
-              Résumé hébergé par {recapVideo.video_source === 'dailymotion' ? 'Dailymotion' : 'YouTube'} · vidéo externe — Netfly ne stocke aucune vidéo.
+              Résumé vidéo
             </p>
           </div>
         </div>

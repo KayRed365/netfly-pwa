@@ -106,7 +106,7 @@ export default function LiveEventsHero({ events, onWatch }: Props) {
             <span className="live-hero-channel" data-testid="live-hot-channel">{chan.name}</span>
           ) : (
             <span className="live-hero-channel live-hero-channel-muted">
-              {ev.broadcast === 'unverified' ? 'Diffusion non vérifiée' : 'Chaîne non diffusée sur Netfly'}
+              {ev.broadcast === 'unverified' ? 'Diffusion non vérifiée' : 'Bientôt disponible'}
             </span>
           )}
         </div>
