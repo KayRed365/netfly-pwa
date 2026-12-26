@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Download, Loader2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { isTorrentUrl } from '@/lib/native-torrent';
@@ -88,6 +89,7 @@ export default function DownloadOptionsModal({
   const [subsLang, setSubsLang] = useState<string>('off');
   const [starting, setStarting] = useState(false);
   const native = useMemo(() => isNative(), []);
+  const navigate = useNavigate();
   // Le getter est capté par ref : le parent peut re-rendre pendant l'ouverture
   // (sous-titres, qualité) sans re-déclencher la résolution des sources.
   const getOptionsRef = useRef(getOptions);
@@ -97,19 +99,30 @@ export default function DownloadOptionsModal({
     if (!open) return;
     setLoading(true);
     setOptions([]);
-    // P1-9 : sources HLS/lecteurs + sources torrent Stremio EN PARALLÈLE.
-    const hostSources = getOptionsRef.current().catch(() => [] as PlayOption[]);
+    // P57 P0-3 (26/12) — FINI LE « PRÉPARATION DES SOURCES… » BLOQUÉ (capture 6).
+    // Chaque bras est borné à 12 s : ce qui est arrivé dans le délai s'affiche,
+    // ce qui pend est abandonné (l'utilisateur choisit parmi le réel au lieu
+    // d'attendre une extraction qui peut durer des minutes).
+    const withTimeout = <T,>(p: Promise<T>, ms: number, fallback: T): Promise<T> =>
+      Promise.race([p, new Promise<T>((res) => setTimeout(() => res(fallback), ms))]);
+    const hostSources = withTimeout(
+      getOptionsRef.current().catch(() => [] as PlayOption[]),
+      12_000, [] as PlayOption[],
+    );
     const torrentSources: Promise<PlayOption[]> = token
-      ? fetch(`/stremio-streams?token=${encodeURIComponent(token)}${season ? `&season=${season}` : ''}${episode ? `&episode=${episode}` : ''}`)
-          .then((r) => r.json())
-          .then((j: { streams?: StremioStream[] }) =>
-            (j?.streams || []).slice(0, 8).map<PlayOption>((t) => ({
-              url: t.url,
-              player: `${t.addon}${typeof t.seeders === 'number' ? ` · ${t.seeders} seeders` : ''}`,
-              version: t.quality || t.lang || 'Torrent',
-            })),
-          )
-          .catch(() => [] as PlayOption[])
+      ? withTimeout(
+          fetch(`/stremio-streams?token=${encodeURIComponent(token)}${season ? `&season=${season}` : ''}${episode ? `&episode=${episode}` : ''}`, { signal: AbortSignal.timeout(12_000) })
+            .then((r) => r.json())
+            .then((j: { streams?: StremioStream[] }) =>
+              (j?.streams || []).slice(0, 8).map<PlayOption>((t) => ({
+                url: t.url,
+                player: `${t.addon}${typeof t.seeders === 'number' ? ` · ${t.seeders} seeders` : ''}`,
+                version: t.quality || t.lang || 'Torrent',
+              })),
+            )
+            .catch(() => [] as PlayOption[]),
+          14_000, [] as PlayOption[],
+        )
       : Promise.resolve([] as PlayOption[]);
     Promise.all([hostSources, torrentSources])
       .then(([host, torrents]) => {
@@ -178,6 +191,9 @@ export default function DownloadOptionsModal({
       return;
     }
     setStarting(true);
+    // P57 P0-3 : journal complet du clic (exigé mission) — visible dans la
+    // console Tauri de l'EXE pour diagnostiquer un « lancé mais rien ».
+    console.log('[download] start', { kind: isTorrentUrl(picked.url) ? 'torrent' : 'http', url: picked.url.slice(0, 120), title });
     try {
       if (isTorrentUrl(picked.url)) {
         await t.core.invoke('torrent_add', { source: picked.url });
@@ -185,10 +201,17 @@ export default function DownloadOptionsModal({
         const safeName = title.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'telechargement';
         await t.core.invoke('download_start', { url: picked.url, name: safeName });
       }
-      toast.success('Téléchargement lancé — lisible pendant l\u2019avancement.');
+      // P57 P0-3 : toast HONNÊTE avec le nom réel, fermeture du modal, puis
+      // bascule automatique sur l'onglet Téléchargements (500 ms) où l'entrée
+      // apparaît avec sa barre de progression (poll 3 s de la page /torrent).
+      const size = exactBytes ? ` (${fmtSize(exactBytes / (1024 * 1024 * 1024))})` : '';
+      toast.success(`Téléchargement lancé : ${title}${size}`);
       onClose();
+      setTimeout(() => { try { navigate('/torrent?tab=downloads'); } catch { /* routeur absent */ } }, 500);
     } catch (e) {
-      toast.error('Téléchargement impossible pour le moment.');
+      // P57 P0-3 : PLUS AUCUN SILENCE — la raison réelle est affichée.
+      const reason = String((e as Error)?.message || e).slice(0, 140);
+      toast.error(`Échec du téléchargement : ${reason || 'raison inconnue'}`);
       console.warn('[download] échec', e);
     } finally {
       setStarting(false);
