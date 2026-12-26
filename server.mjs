@@ -3015,6 +3015,16 @@ async function fetchHotEventsInner() {
   await loadLiveEpg();
   const byEpg = new Map();
   for (const c of cat.channels) if (c.epgId && !byEpg.has(c.epgId)) byEpg.set(c.epgId, c);
+  // P0-3 (Phase 5.3) : index canonique UNE fois — plus de nlCanonName par
+  // chaîne × par événement (le rescanning CPU saturait l'event loop).
+  const canonIndex = new Map();
+  for (const c of cat.channels) {
+    const kn = nlCanonName(c.name || '');
+    if (!kn) continue;
+    let arr = canonIndex.get(kn);
+    if (!arr) { arr = []; canonIndex.set(kn, arr); }
+    arr.push(c);
+  }
   const windowEnd = nowSec + 5 * 86_400;
   // \b obligatoire : sans lui « montgolfière » matche « golf », « navigate »
   // matche « aviron »… FILTRE PROMO : les bandes-annonces de chaînes (« Chaîne
@@ -3128,7 +3138,14 @@ async function fetchHotEventsInner() {
   //    Aucun candidat crédible → affiché « à venir » SANS chaîne (jamais de
   //    chaîne au hasard).
   const out = [];
+  let _evSinceYield = Date.now();
   for (const ev of evs) {
+    // P0-3 : yield au moins toutes les ~8 ms — l'event loop sert les requêtes
+    // pendant la reconstruction (les endpoints ne répondent plus 0 octet).
+    if (Date.now() - _evSinceYield >= 8) {
+      await new Promise((r) => setImmediate(r));
+      _evSinceYield = Date.now();
+    }
     if (ev.direct) {
       // Événement né de NOTRE grille EPG : la fenêtre start/stop est le
       // programme de diffusion réel du diffuseur → statut source-backé.
@@ -3159,12 +3176,18 @@ async function fetchHotEventsInner() {
     if (station) {
       const kst = nlCanonName(station);
       if (kst) {
+        // P0-3 : hit EXACT via l'index (cas dominant), sinon substring scan
+        // sur les CLÉS UNIQUES (~1 500) au lieu des 2 885 chaînes × canonisation.
+        const exact = canonIndex.get(kst) || [];
         const byName = [];
         const seenNames = new Set();
-        for (const c of cat.channels) {
-          const kn = nlCanonName(c.name || '');
-          if (!kn || seenNames.has(kn)) continue;
-          if (kn === kst || kn.includes(kst) || kst.includes(kn)) { seenNames.add(kn); byName.push(c); }
+        if (exact.length) {
+          for (const c of exact) { byName.push(c); seenNames.add(kst); }
+        } else {
+          for (const [kn, arr] of canonIndex) {
+            if (seenNames.has(kn)) continue;
+            if (kn.includes(kst) || kst.includes(kn)) { seenNames.add(kn); byName.push(...arr); }
+          }
         }
         if (byName.length) {
           const seenCh2 = new Set();
@@ -3244,7 +3267,10 @@ async function fetchHotEventsInner() {
   let probedCount = 0;
   for (const ev of hero) {
     if (!ev.channels.length) { ev.broadcast = 'unavailable'; continue; }
-    if (probedCount >= PROBE_MAX || Date.now() > probeDeadline) {
+    // P0-3 (Phase 5.3) : plus de lot « démarré juste avant l'échéance » qui
+    // dépassait le budget de 30 s de ~20 s (mesuré 50,3 s le 26/12) — sous
+    // 5 s restantes on arrête les sondes proprement.
+    if (probedCount >= PROBE_MAX || Date.now() > probeDeadline - 5_000) {
       // Plafond dépassé : diffusion NON VÉRIFIÉE (on n'affirme ni l'un ni
       // l'autre) — le CTA lecture reste retiré (fail-closed inchangé).
       ev.channels = []; ev.broadcasterUnavailable = true; ev.broadcast = 'unverified'; continue;
