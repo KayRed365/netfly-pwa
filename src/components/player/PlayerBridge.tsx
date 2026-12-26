@@ -717,8 +717,25 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     if(torrentCandidate&&isTorrentUrl(torrentCandidate.url)){
       const got=await resolveTorrentStream(torrentCandidate.url,title);
       if(got){
+        // P57 P0-2 (26/12) — LE TORRENT JOUE IMMÉDIATEMENT. L'ancien code se
+        // contentait de setExtracted puis retombait dans la boucle while qui
+        // relisait listRef.current[i] AVANT le flush React (l'URL y était
+        // encore le magnet) : playable(magnet)=false → startDirect posait un
+        // frameSrc vide → écran noir, et le repli « extIdx » pouvait finir en
+        // iframe magnet = POPUP uTorrent (captures utilisateur 5.7). Désormais
+        // le flux loopback est lancé DIRECTEMENT ici, sans dépendre du flush.
         setExtracted(prev=>({...prev,[torrentCandidate.url]:{...torrentCandidate,url:got.streamUrl,label:got.name?`${got.name} · Torrent`:torrentCandidate.label}}));
-        console.log(`[torrent] source « ${torrentCandidate.label||'Torrent'} » streamée par le moteur natif`);
+        markAlive(got.streamUrl);
+        skipped.add(startI);
+        idxRef.current=startI;setIdx(startI);setFailed(false);setMenu(false);
+        clearWatchdog();
+        playerAlive.current=false;setPlayerIdx(startI);
+        setFrameSrc(buildPlayerUrl({src:got.streamUrl,title,sub:sub||(got.name?`${got.name} · Torrent`:title),kind:playerKind,t:lastT.current,titleToken:skipToken,season:skipToken?season:undefined,episode:skipToken?episode:undefined,hasNext:!!(skipToken&&hasNext&&onNextEpisode)}));
+        setNonce(n=>n+1);
+        setViewBoth('player');
+        armWatchdog();
+        console.log(`[torrent] source « ${torrentCandidate.label||'Torrent'} » streamée par le moteur natif → ${got.streamUrl}`);
+        return;
       } else if (!isNativeShell()&&!isAndroidShell()) {
         // Feature C : la PWA navigateur n'a PAS de moteur torrent — modal
         // « Utilisez l'app native » (jamais de saut silencieux vers la suivante).
@@ -728,7 +745,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       } else {
         console.warn(`[torrent] résolution impossible pour « ${torrentCandidate.label||'Torrent'} » — bascule vers la source suivante`);
         let j=startI+1;
-        while(j<listRef.current.length&&!playable(listRef.current[j].url))j++;
+        while(j<listRef.current.length&&(!playable(listRef.current[j].url)||isTorrentUrl(listRef.current[j].url)))j++;
         if(j<listRef.current.length){i=j;}else{setFailed(true);setViewBoth('player');return;}
       }
     }
@@ -749,7 +766,8 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         let j=i+1;
         while(j<listRef.current.length&&(skipped.has(j)||!playable(listRef.current[j].url)))j++;
         if(j<listRef.current.length&&!skipped.has(j)&&j!==i){i=j;continue;}
-        const extIdx=listRef.current.findIndex((x,xi)=>!skipped.has(xi)&&!playable(x.url));
+        // P57 P0-2 : le repli « dernier lecteur externe » exclut les magnets.
+        const extIdx=listRef.current.findIndex((x,xi)=>!skipped.has(xi)&&!playable(x.url)&&!isTorrentUrl(x.url));
         if(extIdx>=0){idxRef.current=extIdx;setIdx(extIdx);setViewBoth('embed');return;}
         markAlive(s.url); // tout est mort : dernier recours, on tente quand même
       }
@@ -797,8 +815,9 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       if(j>=0&&j<listRef.current.length&&!skipped.has(j)&&j!==i){i=j;continue;}
       // Toutes les sources directes sont muettes : repli sur le premier lecteur
       // externe restant (dernier recours documenté), puis retour au dernier
-      // bon refuge, sinon échec affiché.
-      const extIdx=listRef.current.findIndex((x,xi)=>!skipped.has(xi)&&!playable(x.url));
+      // bon refuge, sinon échec affiché. P57 P0-2 : un magnet n'est JAMAIS un
+      // « lecteur externe » — l'iframe magnet était le popup uTorrent réel.
+      const extIdx=listRef.current.findIndex((x,xi)=>!skipped.has(xi)&&!playable(x.url)&&!isTorrentUrl(x.url));
       if(extIdx>=0){idxRef.current=extIdx;setIdx(extIdx);setViewBoth('embed');return;}
       const lg=lastGoodIdx.current;
       if(lg!==null&&lg>=0&&lg<listRef.current.length&&lg!==i&&playable(listRef.current[lg].url)){
@@ -819,8 +838,28 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       setFailed(true);setViewBoth('player');
       return;
     }
-  },[base,playable,startDirect]);
-  const go=useCallback((i:number)=>{const s=list[i];if(!s)return;setFailed(false);setMenu(false);if(!playable(s.url)){idxRef.current=i;setIdx(i);clearWatchdog();setViewBoth(extractPendingRef.current.has(s.url)?'extract':'embed');return;}void launchDirect(i);},[list,playable,launchDirect]);
+  },[base,playable,startDirect,sub,playerKind,skipToken,season,episode,hasNext,onNextEpisode,armWatchdog]);
+  // P57 P0-2 — VITALITÉ D'UN LECTEUR EMBED AVANT AFFICHAGE. La capture 8 de
+  // la mission (page entière « 503 Service Unavailable ») venait de l'iframe
+  // brut pointée vers une source externe morte. Désormais tout embed est
+  // sondé (/probe serveur, même-origin) AVANT d'être montré ; une page morte
+  // déclenche la source suivante — plus jamais une page d'erreur brute.
+  const embedUsable=useCallback(async(url:string)=>{if(isTorrentUrl(url))return false;try{const r=await fetch(`/probe?u=${encodeURIComponent(url)}`,{signal:AbortSignal.timeout(10_000)});if(!r.ok)return false;const j=await r.json().catch(()=>null) as {ok?:boolean}|null;return !!j?.ok;}catch{return false;}},[]);
+  const go=useCallback((i:number)=>{const s=list[i];if(!s)return;setFailed(false);setMenu(false);
+    // P57 P0-2 : UN CLIC TORRENT = MOTEUR NATIF (jamais une iframe magnet —
+    // c'est elle qui faisait ouvrir uTorrent par Windows, capture « popup »).
+    if(isTorrentUrl(s.url)){void launchDirect(i);return;}
+    if(!playable(s.url)){
+      idxRef.current=i;setIdx(i);clearWatchdog();
+      if(extractPendingRef.current.has(s.url)){setViewBoth('extract');return;}
+      setViewBoth('probe');
+      void embedUsable(s.url).then((ok)=>{
+        if(ok){setViewBoth('embed');}
+        else{markDeadVerified(s.url);console.warn(`[play-fail] source=${s.label||`Source ${i+1}`} url=${s.url} status=503 reason=embed-dead-probe → source suivante`);nextRef.current();}
+      });
+      return;
+    }
+    void launchDirect(i);},[list,playable,launchDirect,embedUsable]);
   // P0-REG — DERNIER BON REFUGE : la source qui a réellement joué (message
   // ready/playing). Si l'utilisateur clique une source morte et que TOUTES
   // les suivantes sont mortes aussi, on revient à la dernière qui jouait au
@@ -873,11 +912,22 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     }
     lastBaseSig.current=baseSig;
     clearWatchdog();setFailed(false);playerAlive.current=false;
-    const firstPlayable=list.findIndex(s=>playable(s.url));
-    const i0=firstPlayable>=0?firstPlayable:0;
+    // P57 P0-2 : jamais une liste qui DÉMARRE par un magnet en iframe. Si la
+    // 1re source est un torrent → moteur natif (loopback) via launchDirect ;
+    // si c'est un embed → extraction d'abord, puis sonde /probe avant iframe.
+    const firstNonTorrent=list.findIndex(s=>!isTorrentUrl(s.url));
+    const firstPlayable=list.findIndex(s=>playable(s.url)&&!isTorrentUrl(s.url));
+    const i0=firstPlayable>=0?firstPlayable:(firstNonTorrent>=0?firstNonTorrent:0);
     idxRef.current=i0;setIdx(i0);
     const first=list[i0];
-    if(first&&!playable(first.url))setViewBoth(extractTried.current.has(String(i0))&&!extractPendingRef.current.has(String(i0))?'embed':'extract');
+    if(first&&isTorrentUrl(first.url)){void launchDirect(i0);}
+    else if(first&&!playable(first.url)){
+      setViewBoth(extractTried.current.has(String(i0))&&!extractPendingRef.current.has(String(i0))?'probe':'extract');
+      void embedUsable(first.url).then((ok)=>{
+        if(ok){setViewBoth('embed');}
+        else{markDeadVerified(first.url);console.warn(`[play-fail] source=${first.label||`Source ${i0+1}`} url=${first.url} reason=embed-dead-probe(init) → suivante`);nextRef.current();}
+      });
+    }
     else if(first)void launchDirect(i0);
     return clearWatchdog;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -921,9 +971,24 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // disponible » : c'est le mensonge n°1 (modal à t+4,8 s, sources à t+40 s).
   const cascadeNow=(kind==='live'||kind==='trailer')?null:liveCascadeState(title,kind==='episode'?season:undefined,kind==='episode'?episode:undefined);
   const cascadeRunning=Boolean(cascadeNow&&cascadeNow.running&&cascadeNow.total>0);
-  const cur=list[idx],windowed=!inline&&!cinema,hosterMode=view==='embed'&&!!cur&&!failed;
+  const cur=list[idx],windowed=!inline&&!cinema,
+    // P57 P0-2 : une source torrent n'est JAMAIS un « lecteur externe » iframe —
+    // c'était le chemin qui faisait ouvrir uTorrent par l'OS.
+    hosterMode=view==='embed'&&!!cur&&!failed&&!isTorrentUrl(cur.url);
   useEffect(()=>{if(failed||!cur)setMenu(false);},[failed,cur]);
-  const retry=()=>{clearWatchdog();setFailed(false);playerAlive.current=false;extractTried.current.clear();extractPendingRef.current.clear();setExtractPending(new Set());setNativeLaunched(false);const firstPlayable=list.findIndex(s=>playable(s.url));const i0=firstPlayable>=0?firstPlayable:0;idxRef.current=i0;setIdx(i0);const first=list[i0];if(first&&playable(first.url))void launchDirect(i0);else if(first)setViewBoth('embed');else setFailed(true);};
+  const retry=()=>{clearWatchdog();setFailed(false);playerAlive.current=false;extractTried.current.clear();extractPendingRef.current.clear();setExtractPending(new Set());setNativeLaunched(false);
+    // P57 P0-2 : retry = mêmes gardes que l'init (torrent → natif, embed → sonde).
+    const firstNonTorrent=list.findIndex(s=>!isTorrentUrl(s.url));
+    const firstPlayable=list.findIndex(s=>playable(s.url)&&!isTorrentUrl(s.url));
+    const i0=firstPlayable>=0?firstPlayable:(firstNonTorrent>=0?firstNonTorrent:0);idxRef.current=i0;setIdx(i0);
+    const first=list[i0];
+    if(first&&isTorrentUrl(first.url))void launchDirect(i0);
+    else if(first&&playable(first.url))void launchDirect(i0);
+    else if(first){
+      setViewBoth('probe');
+      void embedUsable(first.url).then((ok)=>{if(ok)setViewBoth('embed');else{markDeadVerified(first.url);nextRef.current();}});
+    }
+    else setFailed(true);};
   // QA 2026-12 (crashs APK) : en mode natif Android, l'iframe web est masquée
   // tant qu'ExoPlayer est tenté/actif ; elle ne revient qu'en repli (échec).
   // P0-3 (mission régression 19/12) : la WebView est TOUJOURS visible — le
@@ -996,7 +1061,7 @@ pendant que la reprise automatique tournait) n'existe plus. */}{(failed||(kind!=
   // Libellé nettoyé : le statut est porté par le badge, pas par le texte.
   const menuLabel=(s:BridgeSource,fallback:string)=>{const parts=(s.label||fallback).split('·').map(p=>p.trim()).filter(p=>p&&!/^(flux direct|flux extrait|lecteur externe|lecteur)$/i.test(p)&&!/^(\d{3,4})p$/i.test(p));return parts.join(' · ')||fallback;};
   const resLabel=(s:BridgeSource)=>{const h=heightOf(s);return h?`${h}p · `:'';};
-  const sourceMenu=menuOpen&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setMenu(false);}}/><div className="pb-srcmenu glass" role="menu" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Sources</h4>{counterText&&<div className="pb-srccount" data-testid="sources-counter">{counterText}</div>}{pluginsPending>0&&<div className="pb-srcprog" data-testid="sources-progress" role="progressbar" aria-label="Chargement des sources" aria-valuemin={0} aria-valuemax={pluginProg.total} aria-valuenow={pluginProg.done}><div className="pb-srcprog-bar" style={{width:`${Math.round(100*pluginProg.done/Math.max(1,pluginProg.total))}%`}}/></div>}{menuItemsShown.map(({s,i})=>{const direct=playable(s.url);const mkvOnly=mkvBlocked(s.url);const isMkv=isMkvSource(s.url);const isTorrent=typeof isTorrentUrl==='function'&&isTorrentUrl(s.url);return <button key={i} type="button" role="menuitem" data-testid="source-item" data-source-kind={mkvOnly||isMkv?'mkv':isTorrent?'torrent':direct?'direct':'external'} aria-disabled={mkvOnly||undefined} className={i===idx?'on':''} onMouseDown={e=>e.preventDefault()} onClick={()=>{if(mkvOnly){setMkvModal(true);}else if(isMkv&&isApk){setMenu(false);nativeAskOpen(s);}else{go(i);}}}><span>{menuLabel(s,`Source ${i+1}`)}<small>{resLabel(s)}<span className={isTorrent?'pb-badge pb-badge-torrent':direct?'pb-badge pb-badge-direct':'pb-badge pb-badge-external'} data-testid="source-badge">{mkvOnly?'MKV — utilisez l\'app native':isMkv?'MKV · lecteur natif (facultatif)':isTorrent?'Torrent':direct?'Flux direct':'Lecteur externe'}</span></small></span>{i===idx&&<Check className="h-4 w-4" strokeWidth={2.2}/>}</button>;})}</div></>;
+  const sourceMenu=menuOpen&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setMenu(false);}}/><div className="pb-srcmenu glass" role="menu" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Sources</h4>{counterText&&<div className="pb-srccount" data-testid="sources-counter">{counterText}</div>}{pluginsPending>0&&<div className="pb-srcprog" data-testid="sources-progress" role="progressbar" aria-label="Chargement des sources" aria-valuemin={0} aria-valuemax={pluginProg.total} aria-valuenow={pluginProg.done}><div className="pb-srcprog-bar" style={{width:`${Math.round(100*pluginProg.done/Math.max(1,pluginProg.total))}%`}}/></div>}{menuItemsShown.map(({s,i})=>{const direct=playable(s.url);const mkvOnly=mkvBlocked(s.url);const isMkv=isMkvSource(s.url);const isTorrent=typeof isTorrentUrl==='function'&&isTorrentUrl(s.url);return <button key={i} type="button" role="menuitem" data-testid="source-item" data-source-kind={mkvOnly||isMkv?'mkv':isTorrent?'torrent':direct?'direct':'external'} aria-disabled={mkvOnly||undefined} className={i===idx?'on':''} onMouseDown={e=>e.preventDefault()} onClick={()=>{if(mkvOnly){setMkvModal(true);}else if(isMkv&&isApk){setMenu(false);nativeAskOpen(s);}else{go(i);}}}><span>{menuLabel(s,`Source ${i+1}`)}<small>{resLabel(s)}<span className={isTorrent?'pb-badge pb-badge-torrent':direct?'pb-badge pb-badge-direct':'pb-badge pb-badge-external'} data-testid="source-badge">{mkvOnly?'MKV — utilisez l\'app native':isMkv?'MKV · lecteur natif (facultatif)':isTorrent?(isApk||isNativeShell()?'Torrent':'Torrent · app native requise'):direct?'Flux direct':'Lecteur externe'}</span></small></span>{i===idx&&<Check className="h-4 w-4" strokeWidth={2.2}/>}</button>;})}</div></>;
   // CHANTIER 14 : modal MKV — format non lisible par le navigateur (H.265/AV1,
   // AC3/EAC3/DTS…), lisible par mpv (EXE) et ExoPlayer (APK).
   const mkvModalEl=mkvModal&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setMkvModal(false);}}/><div className="pb-srcmenu glass" role="dialog" aria-modal="true" aria-label="Application native requise" data-testid="mkv-modal" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Ce format nécessite l'application native</h4><p className="pb-audio-hint">Cette source est au format MKV/WebM (codecs H.265, AV1, AC3/DTS…) que le navigateur ne décode pas. L'application Netfly (Windows / Android) la lit en HD via mpv ou ExoPlayer.</p><div style={{display:'flex',gap:12,alignItems:'center',marginTop:8}}><a href={APK_URL} download data-testid="mkv-modal-apk" style={{textDecoration:'underline',color:'var(--gold-bright,#e8b64c)'}}>Obtenir l'application (APK)</a><button type="button" data-testid="mkv-modal-close" onClick={()=>setMkvModal(false)}>Fermer</button></div></div></>;
