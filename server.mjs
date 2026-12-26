@@ -2658,11 +2658,19 @@ const LIVE_HOT_NAMES = ['tf1', 'france2', 'm6', 'bfmtv', 'cnews', 'lci', 'beinsp
 // <5 ms avec le dernier instantané — même périmé — tandis qu'une
 // reconstruction est lancée si besoin (stale-while-revalidate).
 const liveTrendingSnap = { t: 0, v: null, building: null };
-function buildTrendingPayload(cat) {
+// P56 (P1-5) — le scoring est CHUNKÉ avec yields : le parcours des ~2 900
+// chaînes × programmes EPG + regex de catégorie restait UN BLOC SYNCHRONE
+// (l'event loop muette 47 s au 26/12 13:02 collait au log « instantané
+// trending reconstruit »). Boucle découpée par lots de 400 chaînes avec
+// setImmediate entre chaque lot — les requêtes HTTP restent servies.
+async function buildTrendingPayload(cat) {
   const nowSec = Math.floor(Date.now() / 1000);
   const parisHour = Number(new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', hour12: false, timeZone: 'Europe/Paris' }).format(nowSec * 1000));
   const scored = [];
-  for (const c of cat.channels) {
+  const chans = cat.channels;
+  for (let i = 0; i < chans.length; i++) {
+    if (i % 400 === 399) await new Promise((r) => setImmediate(r));
+    const c = chans[i];
     if (!c.epgId) continue;
     const nn = liveEpgNowNext(c.epgId, nowSec);
     if (!nn.now) continue;
@@ -2686,7 +2694,7 @@ function refreshTrendingInBackground() {
     const cat = await loadLiveCatalog();
     if (!cat) return;
     await loadLiveEpg();
-    liveTrendingSnap.v = buildTrendingPayload(cat);
+    liveTrendingSnap.v = await buildTrendingPayload(cat);
     liveTrendingSnap.t = Date.now();
     console.log(`[live] instantané trending reconstruit : ${liveTrendingSnap.v.total} chaînes (${new Date().toISOString().slice(11, 19)})`);
   })().catch((e) => console.warn(`[live] trending background échec : ${String(e && e.message).slice(0, 100)}`))
@@ -2705,7 +2713,7 @@ async function handleLiveTrending(req, res) {
   // honnête `pending:true` : le client peut re-tenter dans quelques secondes.
   const cat = await loadLiveCatalog({ maxWaitMs: 1500 });
   if (!cat) return send(res, 200, JSON.stringify({ total: 0, items: [], pending: true }), { ...liveCors(), 'Cache-Control': 'no-store' });
-  const v = buildTrendingPayload(cat);
+  const v = await buildTrendingPayload(cat);
   liveTrendingSnap.v = v;
   liveTrendingSnap.t = Date.now();
   return send(res, 200, JSON.stringify(v), { ...liveCors(), 'Cache-Control': 'public, max-age=30' });
@@ -4140,7 +4148,7 @@ http.createServer((req, res) => {
     try {
       const cat = await loadLiveCatalog();
       await loadLiveEpg();
-      if (cat) { liveTrendingSnap.v = buildTrendingPayload(cat); liveTrendingSnap.t = Date.now(); }
+      if (cat) { liveTrendingSnap.v = await buildTrendingPayload(cat); liveTrendingSnap.t = Date.now(); }
       console.log(`[live] préchauffe terminée en ${((Date.now() - t0) / 1000).toFixed(1)} s (catalogue ${cat?.channels.length ?? 0} · trending ${liveTrendingSnap.v?.total ?? 0})`);
     } catch (e) {
       console.warn(`[live] préchauffe échec (non bloquant) : ${String(e && e.message).slice(0, 120)}`);
@@ -4157,10 +4165,13 @@ http.createServer((req, res) => {
   // Rafraîchissement en tâche de fond : le catalogue TTL 15 min, l'instantané
   // trending 2 min et les événements chauds (cache interne 10 min) sont
   // recalculés HORS requête — plus jamais une rangée qui attend.
+  // P56 (P1-5) : le couple trending + hot-events passe de 4 à 8 min — les deux
+  // caches internes (10 min) rendaient les ticks intermédiaires inutiles et
+  // multipliaient les tempêtes de sondes/sidecar pour rien.
   setInterval(() => {
     void refreshTrendingInBackground();
     void fetchHotEvents().catch(() => undefined);
-  }, 4 * 60_000);
+  }, 8 * 60_000);
   // EPG XMLTVFr : le fichier amont est régénéré chaque jour (workflow) — on
   // le re-télécharge toutes les 6 h pour rester à jour sans reboot.
   setInterval(() => {
