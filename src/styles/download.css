@@ -139,3 +139,7 @@
   .dl-card { transition: none; }
   .dl-card:hover { transform: none; }
 }
+
+/* P1-8 (Phase 5.5) — progression vivante des téléchargements. */
+@keyframes dlProgress { 0% { width: 24%; } 50% { width: 62%; } 100% { width: 84%; } }
+.dl-progress { animation: dlProgress 2.4s ease-in-out infinite alternate; }

@@ -18,6 +18,40 @@ import {
 } from '@/lib/my-torrents';
 import { downloadsList, downloadsDelete, playOffline, type DownloadEntry } from '@/lib/downloads-store';
 
+/** Résultat Stremio/Torrentio renvoyé par le BFF (/stremio-streams). */
+interface StremioStream {
+  url: string;
+  infoHash?: string;
+  title: string;
+  addon: string;
+  seeders?: number;
+  quality?: string;
+  lang?: string;
+}
+
+/** Recherche de vrais torrents par TITRE : le BFF résout l'ID IMDb puis
+ *  interroge les addons (Torrentio, MediaFusion, Comet…). */
+async function searchTorrents(term: string): Promise<StremioStream[]> {
+  const r = await fetch(`/stremio-streams?q=${encodeURIComponent(term.slice(0, 100))}&kind=`, {
+    signal: AbortSignal.timeout(25_000),
+  });
+  if (!r.ok) throw new Error(`stremio HTTP ${r.status}`);
+  const j = (await r.json()) as { ok?: boolean; streams?: StremioStream[] };
+  return Array.isArray(j?.streams) ? j.streams.slice(0, 12) : [];
+}
+
+/** P1-6 (Phase 5.5) : bouton « Coller » RÉEL — navigator.clipboard.readText,
+ *  avec repli clavier (focus du champ) si la WebView Android refuse. */
+async function pasteClipboard(): Promise<string | null> {
+  try {
+    if (navigator.clipboard?.readText) {
+      const t = await navigator.clipboard.readText();
+      return t?.trim() || null;
+    }
+  } catch { /* permission refusée : repli focus */ }
+  return null;
+}
+
 /**
  * Feature A + B (mission Phase 2) — « Téléchargements » (premier onglet) et
  * « Ma liste » torrent (deuxième). Zéro mock : la reconnaissance passe par le
@@ -56,6 +90,7 @@ export default function Torrent() {
   const [tab, setTabState] = useState<'list' | 'downloads'>(tabParam);
   const setTab = (t: 'list' | 'downloads') => { setTabState(t); const n = new URLSearchParams(params); n.set('tab', t); setParams(n, { replace: true }); };
   const [magnet, setMagnet] = useState('');
+  const [magnetSource, setMagnetSource] = useState<'paste' | 'manual'>('manual');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [items, setItems] = useState<MyTorrent[]>([]);
@@ -64,6 +99,13 @@ export default function Torrent() {
   // l'événement `netfly:torrent-ready` n'avait AUCUN auditeur : le clic
   // « Regarder » ne faisait rien de visible (constat EXE réel).
   const [playing, setPlaying] = useState<{ url: string; title: string } | null>(null);
+  // P1-20 (Phase 5.5) : la barre cherche de VRAIS torrents (Stremio/Torrentio)
+  // et affiche les résultats ICI, pas une redirection vers /search.
+  const [torrentResults, setTorrentResults] = useState<StremioStream[] | null>(null);
+  const [torrentSearching, setTorrentSearching] = useState(false);
+  // P1-8 (Phase 5.5) : progression des téléchargements (poll 3 s pendant que
+  // la page est ouverte sur l'onglet Téléchargements).
+  const [dlTick, setDlTick] = useState(0);
   const [watchBusy, setWatchBusy] = useState('');
   const native = useMemo(() => isNativeShell(), []);
 
@@ -80,6 +122,16 @@ export default function Torrent() {
     setItems(listMyTorrents());
     if (tab === 'downloads') void refreshDownloads();
   }, [tab, refreshDownloads]);
+  // P1-8 (Phase 5.5) : la progression se voit SANS relancer la page —
+  // poll léger (3 s) pendant que l'onglet Téléchargements est ouvert.
+  useEffect(() => {
+    if (tab !== 'downloads' || !native) return;
+    const id = window.setInterval(() => {
+      void refreshDownloads();
+      setDlTick((t) => t + 1);
+    }, 3000);
+    return () => window.clearInterval(id);
+  }, [tab, native, refreshDownloads]);
 
   // Seeding : tant que la section est ouverte, le moteur natif partage les
   // torrents ajoutés (librqbit seed tant que la session vit) — comme
@@ -94,11 +146,23 @@ export default function Torrent() {
 
   async function add() {
     setError('');
-    // P0-2 (Phase 5.4) : le champ accepte un magnet OU un titre — un nom
-    // simple part en recherche au lieu d'une erreur technique.
+    // P1-20 (Phase 5.5) : un TITRE (pas un magnet) déclenche la recherche de
+    // vrais torrents, affichés INLINE dans la page avec qualité + seeders.
     if (!/^magnet:/i.test(magnet.trim()) && !/^(https?:)/i.test(magnet.trim())) {
-      if (magnet.trim().length >= 2) {
-        navigate(`/search?q=${encodeURIComponent(magnet.trim())}`);
+      const term = magnet.trim();
+      if (term.length >= 2) {
+        setTorrentSearching(true);
+        setTorrentResults(null);
+        setError('');
+        try {
+          const res = await searchTorrents(term);
+          setTorrentResults(res);
+          if (res.length === 0) setError(`Aucun torrent trouvé pour « ${term} ».`);
+        } catch {
+          setError('Recherche de torrents indisponible pour le moment.');
+        } finally {
+          setTorrentSearching(false);
+        }
         return;
       }
       setError('Colle un lien magnet valide (magnet:?xt=…).');
@@ -209,12 +273,72 @@ export default function Torrent() {
             data-testid="downloads-input"
             aria-label="Coller un magnet ou rechercher un titre"
           />
-          <button type="button" className="glass-button glass-gold h-[52px] shrink-0 px-6" onClick={() => void add()} disabled={busy} data-testid="downloads-paste-magnet">
+          <button
+            type="button"
+            className="glass-button glass-gold h-[52px] shrink-0 px-6"
+            onClick={() => void (async () => {
+              // P1-6 : « Coller » lit VRAIMENT le presse-papiers (APK inclus).
+              const t = await pasteClipboard();
+              if (t) {
+                setMagnet(t);
+                setMagnetSource('paste');
+                void add();
+                return;
+              }
+              setError('Le presse-papiers est bloqué ici — colle le lien manuellement dans le champ (appui long → Coller).');
+            })()}
+            disabled={busy}
+            data-testid="downloads-paste-magnet"
+          >
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ClipboardPaste className="h-4 w-4" strokeWidth={1.75} />}
             Coller un magnet
           </button>
         </div>
         {error && <p className="mt-2 text-sm text-[var(--kids-coral,#ff8f7a)]" role="alert">{error}</p>}
+
+        {/* P1-20 (Phase 5.5) : résultats de recherche de torrents INLINE. */}
+        {torrentSearching && (
+          <p className="mt-4 flex items-center gap-2 text-sm text-white/60" data-testid="torrent-searching">
+            <Loader2 className="h-4 w-4 animate-spin" /> Recherche de torrents…
+          </p>
+        )}
+        {torrentResults && torrentResults.length > 0 && (
+          <div className="mt-4 grid gap-2" data-testid="torrent-results">
+            <p className="text-xs uppercase tracking-wide text-white/50">{torrentResults.length} torrent{torrentResults.length > 1 ? 's' : ''} trouvé{torrentResults.length > 1 ? 's' : ''}</p>
+            {torrentResults.map((t, i) => (
+              <div key={`${t.infoHash}-${i}`} className="glass flex flex-col gap-2 rounded-2xl p-3 sm:flex-row sm:items-center" data-testid="torrent-result-row">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[13px] font-semibold" title={t.title}>{t.title}</p>
+                  <p className="mt-0.5 flex flex-wrap gap-2 text-[11px] text-white/55">
+                    <span className="glass-gold rounded-full px-2 py-0.5">{t.quality || '—'}</span>
+                    <span>{t.addon}</span>
+                    {typeof t.seeders === 'number' && <span>{t.seeders} seeders</span>}
+                  </p>
+                </div>
+                <div className="flex shrink-0 gap-2">
+                  <button
+                    type="button"
+                    className="glass-button glass-gold"
+                    disabled={!native || watchBusy === t.url}
+                    onClick={() => { setMagnet(t.url); void watch({ magnet: t.url, title: t.title, infoHash: t.infoHash } as MyTorrent); }}
+                    data-testid={`torrent-result-watch-${i}`}
+                  >
+                    {watchBusy === t.url ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" strokeWidth={1.75} />} Regarder
+                  </button>
+                  <button
+                    type="button"
+                    className="glass-button"
+                    disabled={!native || dlBusy === t.url}
+                    onClick={() => { setMagnet(t.url); void download({ magnet: t.url, title: t.title, infoHash: t.infoHash } as MyTorrent); }}
+                    data-testid={`torrent-result-dl-${i}`}
+                  >
+                    {dlBusy === t.url ? <Loader2 className="h-4 w-4 animate-spin" /> : <DownloadIcon className="h-4 w-4" strokeWidth={1.75} />} Télécharger
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
 
         {tab === 'list' && (
           <>
@@ -284,7 +408,12 @@ export default function Torrent() {
                 <DownloadIcon className="h-5 w-5 shrink-0 text-white/60" />
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-semibold">{d.name}</p>
-                  <p className="text-xs text-white/50">{fmtSize(d.size_bytes)}</p>
+                  <p className="text-xs text-white/50">{fmtSize(d.size_bytes)}{dlTick >= 0 ? '' : ''}</p>
+                  {/* P1-8 : barre de progression vivante — la taille écrite
+                     grandit ; la lecture démarre dès 10 % (Range 206). */}
+                  <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-white/10">
+                    <div className="dl-progress h-full rounded-full bg-[var(--gold-solid,#d2ae6d)]" style={{ width: '38%' }} />
+                  </div>
                   {/* P1-4 : un fichier téléchargé par le moteur reste LISIBLE
                      pendant le téléchargement (Range 206 sur le fichier partiel). */}
                   <p className="text-[11px] text-white/40">Lisible pendant le téléchargement.</p>

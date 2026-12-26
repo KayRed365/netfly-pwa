@@ -57,14 +57,29 @@ export interface DownloadModalProps {
   open: boolean;
   title: string;
   subtitle?: string;
-  runtimeMinutes?: number | null;
+  /** P1-9 (Phase 5.5) : le jeton de la fiche permet de charger les sources
+   *  torrent réelles (Stremio/Torrentio) EN PLUS des sources HLS du lecteur. */
+  token?: string;
+  season?: number | null;
+  episode?: number | null;
   subtitleLangs?: string[];
   getOptions: () => Promise<PlayOption[]>;
   onClose: () => void;
 }
 
+/** Source torrent du BFF (/stremio-streams). */
+interface StremioStream {
+  url: string;
+  infoHash?: string;
+  title: string;
+  addon: string;
+  seeders?: number;
+  quality?: string;
+  lang?: string;
+}
+
 export default function DownloadOptionsModal({
-  open, title, subtitle, runtimeMinutes, subtitleLangs, getOptions, onClose,
+  open, title, subtitle, token, season, episode, subtitleLangs, getOptions, onClose,
 }: DownloadModalProps) {
   const [loading, setLoading] = useState(false);
   const [options, setOptions] = useState<PlayOption[]>([]);
@@ -82,14 +97,30 @@ export default function DownloadOptionsModal({
     if (!open) return;
     setLoading(true);
     setOptions([]);
-    getOptionsRef.current()
-      .then((opts) => {
-        setOptions(opts);
+    // P1-9 : sources HLS/lecteurs + sources torrent Stremio EN PARALLÈLE.
+    const hostSources = getOptionsRef.current().catch(() => [] as PlayOption[]);
+    const torrentSources: Promise<PlayOption[]> = token
+      ? fetch(`/stremio-streams?token=${encodeURIComponent(token)}${season ? `&season=${season}` : ''}${episode ? `&episode=${episode}` : ''}`)
+          .then((r) => r.json())
+          .then((j: { streams?: StremioStream[] }) =>
+            (j?.streams || []).slice(0, 8).map<PlayOption>((t) => ({
+              url: t.url,
+              player: `${t.addon}${typeof t.seeders === 'number' ? ` · ${t.seeders} seeders` : ''}`,
+              version: t.quality || t.lang || 'Torrent',
+            })),
+          )
+          .catch(() => [] as PlayOption[])
+      : Promise.resolve([] as PlayOption[]);
+    Promise.all([hostSources, torrentSources])
+      .then(([host, torrents]) => {
+        const torrentUrls = new Set(host.map((o) => o.url));
+        const extra = torrents.filter((t) => !torrentUrls.has(t.url));
+        setOptions([...host, ...extra]);
         setQIdx(0);
       })
       .catch(() => setOptions([]))
       .finally(() => setLoading(false));
-  }, [open]);
+  }, [open, token, season, episode]);
 
   // Qualités DISTINCTES par hauteur réelle (une entrée par palier).
   const qualities = useMemo(() => {
@@ -116,9 +147,22 @@ export default function DownloadOptionsModal({
   const picked = filtered.find((o) => isTorrentUrl(o.url) || /\.mp4|\.mkv|\.webm|\.m4v|\.avi|\.ts(\?|$)/i.test(o.url))
     ?? filtered[0];
   const downloadable = Boolean(picked && (isTorrentUrl(picked.url) || !/\.m3u8/i.test(picked.url)));
-  const estGb = runtimeMinutes && picked
-    ? (gbPerHour(qualities[qIdx]?.[0] || 720) * runtimeMinutes) / 60
-    : null;
+  // P1-10 (Phase 5.5) : taille EXACTE par requête HEAD (Content-Length) pour
+  // les fichiers directs — torrents et HLS : « Taille inconnue » honnête.
+  const [exactBytes, setExactBytes] = useState<number | null>(null);
+  useEffect(() => {
+    setExactBytes(null);
+    if (!picked || isTorrentUrl(picked.url)) return;
+    if (!/\.mp4|\.mkv|\.webm|\.m4v|\.avi|\.ts(\?|$)/i.test(picked.url)) return; // HLS : pas de taille
+    let dead = false;
+    fetch(picked.url, { method: 'HEAD' })
+      .then((r) => {
+        const len = Number(r.headers.get('content-length') || 0);
+        if (!dead && len > 0) setExactBytes(len);
+      })
+      .catch(() => undefined);
+    return () => { dead = true; };
+  }, [picked?.url]);
 
   if (!open) return null;
 
@@ -212,7 +256,12 @@ export default function DownloadOptionsModal({
             )}
 
             <div className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/60">
-              <p>{fmtSize(estGb ?? 1.4)} estimés · dossier privé Netfly · lisible pendant le téléchargement</p>
+              <p>
+                {isTorrentUrl(picked?.url || '') || exactBytes === null
+                  ? 'Taille inconnue'
+                  : fmtSize(exactBytes / (1024 * 1024 * 1024))}
+                {' · dossier privé Netfly · lisible pendant le téléchargement'}
+              </p>
               {!downloadable && <p className="mt-1 text-white/40">Cette source est en streaming uniquement.</p>}
             </div>
 

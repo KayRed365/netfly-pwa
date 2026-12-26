@@ -381,3 +381,17 @@
 @media (prefers-reduced-motion: reduce) {
   .pf-bg img { transition: none; }
 }
+
+
+/* P1-18 (Phase 5.5) — VÉRRE GLACÉ sur le background : une couche intermédiaire
+   applique backdrop-filter (blur 20px + saturate 180 %) au-dessus du backdrop
+   flouté, teinte bleue très légère — jamais sur le texte ni les profils. */
+.pf-bg-glass {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
+  background: linear-gradient(180deg, rgba(120, 190, 255, 0.10), rgba(10, 16, 24, 0.22) 60%, rgba(5, 10, 16, 0.30));
+  pointer-events: none;
+}

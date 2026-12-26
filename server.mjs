@@ -2752,6 +2752,9 @@ async function buildHeroPayload() {
           meta: [Number.isFinite(card.rating) ? `★ ${card.rating}` : '', (card.genres || []).slice(0, 2).join(', ')].filter(Boolean).join(' · '),
           rating: Number(card.rating) || null,
           genres: (card.genres || []).slice(0, 3),
+          // P1-18 (Phase 5.5) : durée demandée explicitement (chips plus
+          // riches — note, année, genres, type, durée).
+          runtime: Number(card.runtime_minutes) || null,
           // P1-1 (Phase 5.3) : année demandée explicitement (« trop peu
           // d'informations ») — release_date année du titre.
           year: /^\d{4}/.test(String(card.release_date || '')) ? Number(String(card.release_date).slice(0, 4)) : (Number(card.year) || null),

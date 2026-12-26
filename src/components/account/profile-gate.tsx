@@ -86,7 +86,19 @@ export default function ProfileGate() {
   // Rotation en fondu 9 s conservée · prefers-reduced-motion respecté ·
   // repli dégradé DA si aucune donnée (dégradé statique d'origine).
   // NB : TOUS les hooks restent AVANT le retour anticipé plus bas.
-  interface HeroItem { kind: 'live' | 'vod'; title: string; backdrop: string; meta: string; live?: boolean; rating?: number | null; year?: number | null; genres?: string[]; station?: string; sport?: string; start?: string | null }
+  interface HeroItem {
+  kind: string;
+  title: string;
+  backdrop: string;
+  meta: string;
+  rating: number | null;
+  genres: string[];
+  year: number | null;
+  runtime?: number | null;
+  channel?: string;
+  startsAt?: string;
+  channelLogo?: string;
+}
   const [covers, setCovers] = useState<HeroItem[]>([]);
   const [bgIndex, setBgIndex] = useState(0);
   const [bgShown, setBgShown] = useState<number[]>([]);
@@ -233,6 +245,9 @@ export default function ProfileGate() {
         {bgShown.map((i) => (
           <img key={`${i}-${covers[i]?.backdrop}`} src={covers[i]?.backdrop} alt="" className={i === bgIndex ? 'on' : ''} loading={i <= 1 ? 'eager' : 'lazy'} onError={(e) => { (e.currentTarget as HTMLImageElement).classList.add('bad'); setBgFailed((f) => (f.includes(i) ? f : [...f, i])); }} />
         ))}
+        {/* P1-18 (Phase 5.5) : le verre glacé vit sur le BACKGROUND — entre le
+            backdrop et l'assombrissement, jamais sur le texte ni les profils. */}
+        <div className="pf-bg-glass" aria-hidden="true" />
         <div className="pf-bg-shade" />
         {covers[bgIndex] && !bgFailed.includes(bgIndex) && (
           /* Phase 5.4 (P0-1) : TEXTE SIMPLE dans la DA (pas de carte, pas de
@@ -245,6 +260,9 @@ export default function ProfileGate() {
                 <span className="pf-bg-chip pf-bg-chip-rate">★ {covers[bgIndex].rating}</span>
               ) : null}
               {covers[bgIndex].year ? <span className="pf-bg-chip">{covers[bgIndex].year}</span> : null}
+              {/* P1-18 (Phase 5.5) : type + durée — infos plus riches demandées. */}
+              <span className="pf-bg-chip">{covers[bgIndex].kind === 'live' ? 'Direct' : covers[bgIndex].kind === 'series' ? 'Série' : 'Film'}</span>
+              {covers[bgIndex].runtime ? <span className="pf-bg-chip">{covers[bgIndex].runtime} min</span> : null}
               {(covers[bgIndex].genres || []).slice(0, 2).map((g) => (
                 <span key={g} className="pf-bg-chip">{g}</span>
               ))}

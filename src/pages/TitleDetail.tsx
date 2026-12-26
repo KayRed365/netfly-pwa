@@ -1,973 +1,288 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import Hls from 'hls.js';
-import { ArrowLeft, Play, Film, Loader2, Plus, Check, X, CalendarClock, SearchX } from 'lucide-react';
-import Navbar from '@/components/layout/Navbar';
-import ImdbIcon from '@/components/ui/imdb-icon';
-import PlayerModal from '@/components/ui/player-modal';
-import PlayerWarmup from '@/components/player/PlayerWarmup';
-import Lightbox, { type LightboxSource } from '@/components/ui/lightbox';
-import EpisodeRow from '@/components/ui/episode-row';
-import type { EpisodeView } from '@/components/ui/episode-sheet';
-import { TitleHonors, TitleTagline, TitleExtrasSections, SeriesPanel } from '@/components/ui/title-extras';
-import {
-  TitleCertificates,
-  TitleNumbers,
-  TitleCritics,
-  MovieGlancePanel,
-  TitleMoreFacts,
-} from '@/components/ui/title-parity';
-import { isFavorite, toggleFavorite } from '@/lib/api';
-import DownloadOptionsModal from '@/components/download/download-options-modal';
-import { Download as DownloadIcon } from 'lucide-react';
-import { recordTaste } from '@/lib/taste';
-import { getTitleExtra, type TitleExtra } from '@/lib/catalog-extra';
-import { getEpisodeSources, getSeasonAvailable } from '@/lib/catalog-episodes';
-import { extractedSources, type ExtractedSource } from '@/lib/extractors';
-import {
-  buildPlayOptions,
-  type PlayOption,
-} from '@/lib/play-options';
-import {
-  getSeason,
-  getSources,
-  getTitle,
-  posterFor,
-  resolvePlayUrl,
-  type Episode,
-  type SourceLink,
-  type TitleCard,
-  type TitleDetails,
-} from '@/lib/catalog';
-import '@/styles/player-bridge.css';
+import { Download, Loader2, X } from 'lucide-react';
+import { toast } from 'sonner';
+import { isTorrentUrl } from '@/lib/native-torrent';
+import { declaredHeight, probedHeights } from '@/lib/source-meta';
+import { APK_URL } from '@/lib/native-download';
+import type { PlayOption } from '@/lib/play-options';
 
-/** Bande-annonce IMDb lue directement (HLS ou MP4), sans passer par nos serveurs. */
-function TrailerPlayer({ hls, mp4, onClose }: { hls?: string | null; mp4?: string | null; onClose: () => void }) {
-  const ref = useRef<HTMLVideoElement | null>(null);
-
-  useEffect(() => {
-    const video = ref.current;
-    if (!video) return;
-    let instance: Hls | null = null;
-    if (mp4) {
-      video.src = mp4;
-    } else if (hls && Hls.isSupported()) {
-      instance = new Hls();
-      instance.loadSource(hls);
-      instance.attachMedia(video);
-    } else if (hls && video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = hls;
-    }
-    video.play().catch(() => undefined);
-    return () => {
-      instance?.destroy();
-      video.removeAttribute('src');
-      video.load();
-    };
-  }, [hls, mp4]);
-
-  return (
-    <div className="lightbox p-3" onClick={onClose}>
-      <button onClick={onClose} className="glass-icon absolute right-4 top-4 z-10" aria-label="Fermer">
-        <X className="h-5 w-5" strokeWidth={1.75} />
-      </button>
-      <div
-        className="w-full max-w-5xl overflow-hidden rounded-[var(--radius-sheet)] border border-white/10 animate-scale-in"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <video ref={ref} className="aspect-video w-full bg-black" controls playsInline />
-      </div>
-    </div>
-  );
-}
-
-function formatRuntime(minutes?: number) {
-  if (!minutes) return null;
-  const h = Math.floor(minutes / 60);
-  const m = minutes % 60;
-  return h ? `${h}h${String(m).padStart(2, '0')}` : `${m} min`;
-}
-
-/** Résout une liste de jetons de source en options de lecture (Premium exclu du web). */
-async function resolveOptions(
-  list: Array<{ id?: string; hoster?: string; lang?: string }>
-): Promise<PlayOption[]> {
-  const usable = list.filter((s) => !!s.id);
-  const resolved = await Promise.allSettled(usable.map((s) => resolvePlayUrl(s.id as string)));
-  return resolved
-    .map((result, index) =>
-      result.status === 'fulfilled'
-        ? { url: result.value.url, player: usable[index].hoster || 'Lecteur', version: usable[index].lang || 'VF' }
-        : null
-    )
-    .filter((option): option is PlayOption => !!option)
-    .filter((option) => !option.player.toLowerCase().includes('premium'));
-}
-
-/*
- * BUG 5 (QA réelle 2026-12) : extractedToOptions / mergeOptions / dedupePanels
- * / withExtractedDirect vivent désormais dans lib/play-options.ts, partagés
- * avec le chemin « Continuer à regarder » (Index) — un seul pipeline, un
- * compteur de sources identique sur les deux chemins.
+/**
+ * P0-3 (Phase 5.4) — MODAL DE TÉLÉCHARGEMENT depuis les fiches.
+ *
+ * Choix de la qualité (résolutions réelles des sources sondées), de la langue
+ * audio (VF/VO des sources disponibles) et de la langue de sous-titres (choix
+ * du profil, appliqué à la lecture). Estimation de taille honnête (débit moyen
+ * par palier de qualité × durée connue). Le fichier part dans le DOSSIER PRIVÉ
+ * de l'app (`<AppData>/Netfly/Downloads`) : lisible pendant le téléchargement,
+ * jamais exporté hors de l'app.
+ *
+ * Honnêteté assumée : un manifeste HLS (m3u8) ne se télécharge pas en un
+ * fichier — l'option reste en STREAMING uniquement ; torrents et MP4/MKV
+ * directs sont téléchargeables par le moteur natif (librqbit / download HTTP).
  */
 
-interface LightboxState {
-  items: LightboxSource[];
-  index: number;
-  origin: DOMRect | null;
+type TauriWindow = Window & {
+  __TAURI__?: { core?: { invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T> } };
+};
+
+function tauri(): TauriWindow['__TAURI__'] | null {
+  if (typeof window === 'undefined') return null;
+  const t = (window as TauriWindow).__TAURI__;
+  return t?.core?.invoke ? t : null;
 }
 
-interface PlayerState {
+function isNative(): boolean {
+  try {
+    return /NetflyApp|tauri/i.test(navigator.userAgent) ||
+      Boolean((window as TauriWindow).__TAURI__ || (window as TauriWindow).__TAURI_INTERNALS__);
+  } catch {
+    return false;
+  }
+}
+
+/** Débit moyen réel par palier (Go/h) — bases mesurées sur les sources usuelles. */
+const GB_PER_HOUR: Array<[number, number]> = [
+  [360, 0.5], [480, 0.75], [720, 1.4], [1080, 2.6], [1440, 5], [2160, 7],
+];
+function gbPerHour(height: number): number {
+  for (const [h, gb] of GB_PER_HOUR) if (height <= h) return gb;
+  return 7;
+}
+function fmtSize(gb: number): string {
+  if (gb < 1) return `${Math.round(gb * 1024)} Mo`;
+  return `${gb.toFixed(1).replace('.', ',')} Go`;
+}
+
+export interface DownloadModalProps {
+  open: boolean;
   title: string;
-  options: PlayOption[];
-  sub?: string;
-  description?: string;
-  /** Image paysage gardée pour « Continuer à regarder ». */
-  backdrop?: string;
+  subtitle?: string;
+  /** P1-9 (Phase 5.5) : le jeton de la fiche permet de charger les sources
+   *  torrent réelles (Stremio/Torrentio) EN PLUS des sources HLS du lecteur. */
+  token?: string;
+  season?: number | null;
+  episode?: number | null;
+  subtitleLangs?: string[];
+  getOptions: () => Promise<PlayOption[]>;
+  onClose: () => void;
 }
 
-export default function TitleDetail() {
-  const { token = '' } = useParams();
-  const navigate = useNavigate();
-  const location = useLocation();
-  const state = (location.state || {}) as { preview?: TitleCard; autoplay?: boolean };
+/** Source torrent du BFF (/stremio-streams). */
+interface StremioStream {
+  url: string;
+  infoHash?: string;
+  title: string;
+  addon: string;
+  seeders?: number;
+  quality?: string;
+  lang?: string;
+}
 
-  const [details, setDetails] = useState<TitleDetails | null>(null);
-  const [extra, setExtra] = useState<TitleExtra | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [season, setSeason] = useState<number | null>(null);
-  const [episodes, setEpisodes] = useState<Episode[]>([]);
-  const [episodesLoading, setEpisodesLoading] = useState(false);
-  const [seasonAnnounced, setSeasonAnnounced] = useState(false);
-  const [playableEpisodes, setPlayableEpisodes] = useState<number[]>([]);
-  const [episodesProbed, setEpisodesProbed] = useState(false);
-  const [seasonExtractOk, setSeasonExtractOk] = useState(false);
-  const [seasonExtractProbed, setSeasonExtractProbed] = useState(false);
-  const [playingEpisode, setPlayingEpisode] = useState<number | null>(null);
-  const [sources, setSources] = useState<SourceLink[]>([]);
-  // P0-3 (Phase 5.4) : modal « Télécharger » — mêmes sources que la lecture.
-  const [dlOpen, setDlOpen] = useState(false);
-  const [dlEpisode, setDlEpisode] = useState<number | null>(null);
-  const [sourcesState, setSourcesState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
-  const [extracted, setExtracted] = useState<ExtractedSource[]>([]);
-  const [extractState, setExtractState] = useState<'idle' | 'loading' | 'done'>('idle');
-  const [player, setPlayer] = useState<PlayerState | null>(null);
-  const [playError, setPlayError] = useState<string | null>(null);
-  const [moviePending, setMoviePending] = useState(false);
-  const [showTrailer, setShowTrailer] = useState(false);
-  const [synopsisOpen, setSynopsisOpen] = useState(false);
-  const [isFav, setIsFav] = useState(() => isFavorite(`/t/${token}`));
-  const [lightbox, setLightbox] = useState<LightboxState | null>(null);
+export default function DownloadOptionsModal({
+  open, title, subtitle, token, season, episode, subtitleLangs, getOptions, onClose,
+}: DownloadModalProps) {
+  const [loading, setLoading] = useState(false);
+  const [options, setOptions] = useState<PlayOption[]>([]);
+  const [qIdx, setQIdx] = useState(0);
+  const [lang, setLang] = useState<string>('all');
+  const [subsLang, setSubsLang] = useState<string>('off');
+  const [starting, setStarting] = useState(false);
+  const native = useMemo(() => isNative(), []);
+  // Le getter est capté par ref : le parent peut re-rendre pendant l'ouverture
+  // (sous-titres, qualité) sans re-déclencher la résolution des sources.
+  const getOptionsRef = useRef(getOptions);
+  getOptionsRef.current = getOptions;
 
-  const view: TitleDetails | null = details || (state.preview as TitleDetails) || null;
+  useEffect(() => {
+    if (!open) return;
+    setLoading(true);
+    setOptions([]);
+    // P1-9 : sources HLS/lecteurs + sources torrent Stremio EN PARALLÈLE.
+    const hostSources = getOptionsRef.current().catch(() => [] as PlayOption[]);
+    const torrentSources: Promise<PlayOption[]> = token
+      ? fetch(`/stremio-streams?token=${encodeURIComponent(token)}${season ? `&season=${season}` : ''}${episode ? `&episode=${episode}` : ''}`)
+          .then((r) => r.json())
+          .then((j: { streams?: StremioStream[] }) =>
+            (j?.streams || []).slice(0, 8).map<PlayOption>((t) => ({
+              url: t.url,
+              player: `${t.addon}${typeof t.seeders === 'number' ? ` · ${t.seeders} seeders` : ''}`,
+              version: t.quality || t.lang || 'Torrent',
+            })),
+          )
+          .catch(() => [] as PlayOption[])
+      : Promise.resolve([] as PlayOption[]);
+    Promise.all([hostSources, torrentSources])
+      .then(([host, torrents]) => {
+        const torrentUrls = new Set(host.map((o) => o.url));
+        const extra = torrents.filter((t) => !torrentUrls.has(t.url));
+        setOptions([...host, ...extra]);
+        setQIdx(0);
+      })
+      .catch(() => setOptions([]))
+      .finally(() => setLoading(false));
+  }, [open, token, season, episode]);
 
-  /* PHASE A FINALE (recadrage 17/12 — « Vikings S1E1 met 20 s à démarrer »).
-   * Mesure réelle (screenshot + frames décodées, 17/12) : la fenêtre s'ouvre en
-   * 0,1 s mais la première image n'arrive qu'à 8-20 s : le clic enchaînait en
-   * SÉRIE getEpisodeSources (catalogue, 3,4-6,9 s, souvent 0 source sur
-   * Vikings) PUIS l'extraction /extract (0,3-14 s de variance amont).
-   * Correctif : le pipeline complet d'un épisode est PRÉCHARGÉ dès
-   * l'ouverture de la saison (épisode 1) sous forme de promesse PARTAGÉE —
-   * le clic « Regarder » ne fait que consommer le résultat : zéro travail
-   * redoublé, zéro attente sérielle au clic. Le lecteur s'ouvre sur des flux
-   * directs déjà résolus. */
-  const epPipeline = useRef(new Map<string, { early: Promise<PlayOption[]>; full: Promise<PlayOption[]> }>());
-  const moviePipeline = useRef<Promise<PlayOption[]> | null>(null);
-  function prepareEpisode(sn: number, epNum: number): { early: Promise<PlayOption[]>; full: Promise<PlayOption[]> } {
-    const key = `${sn}-${epNum}`;
-    const cached = epPipeline.current.get(key);
-    if (cached) return cached;
-    const meta = {
-      title: details?.title || '',
-      original_title: details?.original_title,
-      year: details?.year,
-    };
-    // Bras RAPIDE (extracteurs du Player : Frembed, AnimeSama, Uqload…) —
-    // c'est lui qui fournit les flux directs de la plupart des titres, dont
-    // Vikings. Il produit des options jouables sans attendre le catalogue.
-    const directP = extractedSources({
-      title: meta.title,
-      originalTitle: meta.original_title,
-      year: meta.year,
-      kind: 'series',
-      season: sn,
-      episode: epNum,
-    }).catch(() => []);
-    // Bras COMPLET : sources catalogue (lent côté serveur, 3,4-6,9 s mesuré,
-    // souvent 0 source) + fusion + extraction des hébergeurs + dédup.
-    const fsP = getEpisodeSources(token, sn, epNum, meta).catch(() => []);
-    const early = directP.then((list) => buildPlayOptions(list, []));
-    const full = Promise.all([directP, fsP]).then(async ([direct, fsList]) =>
-      buildPlayOptions(direct, await resolveOptions(fsList))
-    );
-    const prep = { early, full };
-    epPipeline.current.set(key, prep);
-    // PHASE A FINALE : signal observable « flux de l'épisode prêt » — utilisé
-    // par les tests E2E réels pour cliquer « Regarder » exactement quand
-    // l'utilisateur voit un bouton lançable (et par la QA pour chronométrer).
-    early
-      .then((options) => {
-        try {
-          window.dispatchEvent(new CustomEvent('netfly:episode-early', {
-            detail: { season: sn, episode: epNum, count: options.length },
-          }));
-        } catch { /* environnement sans événements (tests SSR) */ }
-        // PHASE A v2 : préchauffage VIDÉO via le proxy /vstream (cache
-        // serveur). Le meilleur flux direct HLS est placé en cache serveur
-        // (master + playlist + 2 premiers segments) pendant que l'utilisateur
-        // lit la fiche — au clic, la première image arrive en ~4-6 s sur Fast
-        // 3G au lieu de ~14 s. Fire-and-forget : aucun impact si le serveur
-        // ou l'hébergeur est lent.
-        const best = options.find((o) => /^https?:\/\/[^\s]+\.m3u8(\?|#|$)/i.test(o.url || ''));
-        if (best?.url && typeof window !== 'undefined') {
-          try {
-            void fetch(`${window.location.origin}/vstream?warm=1&url=${encodeURIComponent(best.url)}`, {
-              signal: AbortSignal.timeout(25_000),
-            }).catch(() => undefined);
-          } catch { /* ignore */ }
-        }
+  // Qualités DISTINCTES par hauteur réelle (une entrée par palier).
+  const qualities = useMemo(() => {
+    const seen = new Map<number, PlayOption>();
+    for (const o of options) {
+      const h = probedHeights(o.url)?.[0] ?? declaredHeight(o.version, o.player) ?? 0;
+      if (!seen.has(h)) seen.set(h, o);
+    }
+    return [...seen.entries()].sort((a, b) => b[0] - a[0]);
+  }, [options]);
+
+  const langs = useMemo(() => [...new Set(options.map((o) => o.version || 'VF'))], [options]);
+
+  const filtered = useMemo(() => {
+    let list = options;
+    if (lang !== 'all') list = list.filter((o) => (o.version || 'VF') === lang);
+    if (qualities.length > 0 && qualities[qIdx]) {
+      const h = qualities[qIdx][0];
+      list = list.filter((o) => (probedHeights(o.url)?.[0] ?? declaredHeight(o.version, o.player) ?? 0) === h);
+    }
+    return list;
+  }, [options, lang, qIdx, qualities]);
+
+  const picked = filtered.find((o) => isTorrentUrl(o.url) || /\.mp4|\.mkv|\.webm|\.m4v|\.avi|\.ts(\?|$)/i.test(o.url))
+    ?? filtered[0];
+  const downloadable = Boolean(picked && (isTorrentUrl(picked.url) || !/\.m3u8/i.test(picked.url)));
+  // P1-10 (Phase 5.5) : taille EXACTE par requête HEAD (Content-Length) pour
+  // les fichiers directs — torrents et HLS : « Taille inconnue » honnête.
+  const [exactBytes, setExactBytes] = useState<number | null>(null);
+  useEffect(() => {
+    setExactBytes(null);
+    if (!picked || isTorrentUrl(picked.url)) return;
+    if (!/\.mp4|\.mkv|\.webm|\.m4v|\.avi|\.ts(\?|$)/i.test(picked.url)) return; // HLS : pas de taille
+    let dead = false;
+    fetch(picked.url, { method: 'HEAD' })
+      .then((r) => {
+        const len = Number(r.headers.get('content-length') || 0);
+        if (!dead && len > 0) setExactBytes(len);
       })
       .catch(() => undefined);
-    // Un échec (réseau momentané) doit pouvoir être retenté : on efface.
-    full.catch(() => epPipeline.current.delete(key));
-    return prep;
-  }
+    return () => { dead = true; };
+  }, [picked?.url]);
 
-  useEffect(() => {
-    let cancelled = false;
-    setDetails(null);
-    setExtra(null);
-    setError(null);
-    setSeason(null);
-    setEpisodes([]);
-    setPlayableEpisodes([]);
-    setEpisodesProbed(false);
-    setSeasonExtractOk(false);
-    setSeasonExtractProbed(false);
-    setSources([]);
-    setSourcesState('idle');
-    setExtracted([]);
-    setExtractState('idle');
-    setSynopsisOpen(false);
-    setPlayError(null);
-    setIsFav(isFavorite(`/t/${token}`));
-    // Nouvelle fiche : les préchargements de l'ancienne ne sont plus valides.
-    epPipeline.current.clear();
-    moviePipeline.current = null;
-    window.scrollTo({ top: 0 });
-    getTitle(token)
-      .then((data) => {
-        if (cancelled) return;
-        setDetails(data);
-        recordTaste(data, false);
-        if (data.kind === 'series' && data.seasons?.length) setSeason(data.seasons[0]);
-        // Phase 8.2 : les extras (awards, critiques, chiffres…) chargent APRÈS le
-        // premier rendu du hero — ils sont sous le pli et ne doivent pas voler
-        // de bande passante à getTitle (Black Clover first block < 1.5 s).
-        const idle = (cb: () => void) =>
-          typeof requestIdleCallback === 'function' ? requestIdleCallback(cb, { timeout: 2000 }) : setTimeout(cb, 300);
-        idle(() => {
-          if (cancelled) return;
-          getTitleExtra(token)
-            .then((data) => !cancelled && setExtra(data))
-            .catch(() => undefined);
-        });
-      })
-      .catch(() => !cancelled && setError('Cette fiche est introuvable ou momentanément indisponible.'));
-    return () => {
-      cancelled = true;
-    };
-  }, [token]);
+  if (!open) return null;
 
-  // Sources French-Stream (API Python) — Phase 8.2 : différées au premier idle
-  // après le rendu du hero (elles alimentent le menu Sources, pas le premier bloc).
-  useEffect(() => {
-    if (!details) return;
-    let cancelled = false;
-    const idle = (cb: () => void) =>
-      typeof requestIdleCallback === 'function' ? requestIdleCallback(cb, { timeout: 1500 }) : setTimeout(cb, 200);
-    const t = idle(() => {
-      if (cancelled) return;
-      setSourcesState('loading');
-      getSources(token)
-        .then((data) => {
-          if (cancelled) return;
-          setSources(data.sources || []);
-          setSourcesState('done');
-        })
-        .catch(() => !cancelled && setSourcesState('error'));
-    });
-    return () => {
-      cancelled = true;
-      if (typeof cancelIdleCallback === 'function' && typeof t === 'number') cancelIdleCallback(t);
-    };
-  }, [details, token]);
-
-  // Flux extraits par le Player (Frembed, AnimeSama, Uqload, Ansembed…) — films.
-  // Phase 8.2 : différées au premier idle après le rendu du hero.
-  useEffect(() => {
-    if (!details || details.kind !== 'movie') return;
-    let cancelled = false;
-    const idle = (cb: () => void) =>
-      typeof requestIdleCallback === 'function' ? requestIdleCallback(cb, { timeout: 1500 }) : setTimeout(cb, 200);
-    const t = idle(() => {
-      if (cancelled) return;
-      setExtractState('loading');
-      extractedSources({
-        title: details.title,
-        originalTitle: details.original_title,
-        year: details.year,
-        kind: 'movie',
-      })
-        .then((list) => !cancelled && setExtracted(list))
-        .finally(() => !cancelled && setExtractState('done'));
-    });
-    return () => {
-      cancelled = true;
-      if (typeof cancelIdleCallback === 'function' && typeof t === 'number') cancelIdleCallback(t);
-    };
-  }, [details]);
-
-  useEffect(() => {
-    if (season === null) return;
-    let cancelled = false;
-    setEpisodesLoading(true);
-    setSeasonAnnounced(false);
-    setPlayableEpisodes([]);
-    setEpisodesProbed(false);
-    setSeasonExtractOk(false);
-    setSeasonExtractProbed(false);
-    getSeason(token, season)
-      .then((data: any) => {
-        if (cancelled) return;
-        setEpisodes(data.episodes || []);
-        setSeasonAnnounced(!!data.announced || (data.episodes || []).length === 0);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setEpisodes([]);
-        setSeasonAnnounced(true);
-      })
-      .finally(() => !cancelled && setEpisodesLoading(false));
-
-    if (details) {
-      getSeasonAvailable(token, season, {
-        title: details.title,
-        original_title: details.original_title,
-        year: details.year,
-      })
-        .then((list) => !cancelled && setPlayableEpisodes((cur) => Array.from(new Set([...cur, ...list]))))
-        .catch(() => undefined)
-        .finally(() => !cancelled && setEpisodesProbed(true));
-
-      // PHASE A FINALE : le bouton devient lançable dès que le bras RAPIDE
-      // (extracteurs) a produit des options — le clic « Regarder » n'attend
-      // plus le bras catalogue, plus lent et souvent vide sur Vikings. La
-      // liste complète continue de se préparer en arrière-plan.
-      prepareEpisode(season, 1).early
-        .then((options) => {
-          if (cancelled) return;
-          setSeasonExtractOk(options.length > 0);
-          setSeasonExtractProbed(true);
-        })
-        .catch(() => {
-          if (cancelled) return;
-          setSeasonExtractOk(false);
-          setSeasonExtractProbed(true);
-        });
+  async function start() {
+    if (!picked) return;
+    if (!native) {
+      toast.error('Disponible dans l\u2019app Netfly.');
+      return;
     }
-    return () => {
-      cancelled = true;
-    };
-  }, [season, token, details]);
-
-  // Épisodes diffusés rendus lançables quand l'extracteur connaît la saison.
-  useEffect(() => {
-    if (!seasonExtractOk || !episodes.length) return;
-    const aired = (episodes as EpisodeView[])
-      .filter((e) => e.status !== 'upcoming' && e.status !== 'announced')
-      .map((e) => e.episode);
-    setPlayableEpisodes((cur) => Array.from(new Set([...cur, ...aired])));
-  }, [seasonExtractOk, episodes]);
-
-  const playableSources = useMemo(() => sources.filter((s) => !!s.id), [sources]);
-  const directExtractedCount = useMemo(() => extracted.filter((s) => s.type !== 'embed').length, [extracted]);
-  const seasonsWithLinks = useMemo(
-    () => new Set(sources.filter((s) => typeof s.season === 'number').map((s) => s.season as number)),
-    [sources]
-  );
-  const movieSourceCount = playableSources.length + extracted.length;
-  const movieSearching = sourcesState === 'loading' || extractState === 'loading';
-
-  async function playMovie() {
-    if (!view || movieSourceCount === 0 || moviePending) return;
-    setPlayError(null);
-    setMoviePending(true);
-    // PHASE A (fiche film) : le player s'ouvre IMMÉDIATEMENT — la résolution
-    // des sources continue en arrière-plan (miroir de SeriesDetail pour les
-    // épisodes). Un clic « Regarder » donne TOUJOURS une réaction visible :
-    // « Recherche des sources… » pendant la résolution, puis lecture ou carte
-    // d'échec honnête de PlayerBridge — jamais de clic sans effet.
-    setPlayer({
-      title: view.title,
-      options: [],
-      sub: [view.year, formatRuntime(view.runtime_minutes)].filter(Boolean).join(' · '),
-      description: view.synopsis,
-      backdrop: view.backdrops?.[0],
-    });
+    const t = tauri();
+    if (!t?.core?.invoke) {
+      toast.error('Disponible dans l\u2019app Netfly.');
+      return;
+    }
+    setStarting(true);
     try {
-      // PHASE A FINALE : consomme la promesse préchargée dès que sources et
-      // extracteurs ont répondu (effet ci-dessous) ; un clic très rapide la
-      // construit à la volée — le travail ne se fait jamais deux fois.
-      let pipeline = moviePipeline.current;
-      if (!pipeline) {
-        pipeline = resolveOptions(playableSources).then((hosted) =>
-          // BUG 5 : pipeline partagé avec « Continuer à regarder » (lib/play-options).
-          buildPlayOptions(extracted, hosted)
-        );
-        pipeline.catch(() => { if (moviePipeline.current === pipeline) moviePipeline.current = null; });
-        moviePipeline.current = pipeline;
+      if (isTorrentUrl(picked.url)) {
+        await t.core.invoke('torrent_add', { source: picked.url });
+      } else {
+        const safeName = title.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'telechargement';
+        await t.core.invoke('download_start', { url: picked.url, name: safeName });
       }
-      const options = await pipeline;
-      if (options.length > 0) recordTaste({ id: token, genres: view.genres }, true);
-      setPlayer((prev) => (prev ? { ...prev, options } : prev));
-    } catch {
-      // Le player reste ouvert : sa carte d'échec est le message honnête.
+      toast.success('Téléchargement lancé — lisible pendant l\u2019avancement.');
+      onClose();
+    } catch (e) {
+      toast.error('Téléchargement impossible pour le moment.');
+      console.warn('[download] échec', e);
     } finally {
-      setMoviePending(false);
+      setStarting(false);
     }
   }
-
-  /** P0-3 : les options de téléchargement = le MÊME pipeline que la lecture. */
-  const getDownloadOptions = (episode: number | null): (() => Promise<PlayOption[]>) => {
-    if (episode === null) {
-      return () => {
-        const pipeline = moviePipeline.current ?? resolveOptions(playableSources).then((hosted) => buildPlayOptions(extracted, hosted));
-        return pipeline;
-      };
-    }
-    return () => {
-      const p = prepareEpisode(season ?? 1, episode);
-      return p.full.catch(() => p.early).catch(() => []);
-    };
-  };
-
-  async function playEpisode(episode: number) {
-    if (!details || season === null || playingEpisode !== null) return;
-    setPlayError(null);
-    setPlayingEpisode(episode);
-    const label = String(episode).padStart(2, '0');
-    const ep = episodes.find((e) => e.episode === episode) as EpisodeView | undefined;
-    // PHASE A (fiche série) : ouverture IMMÉDIATE du player, l'extraction
-    // continue en arrière-plan (miroir de SeriesDetail.handlePlayEpisode).
-    // Black Clover 16/12 : quand l'amont ne résout RIEN, l'ancien code ne
-    // rendait jamais le player (options vides → setPlayError seul) — le clic
-    // « Regarder » semblait mort. Corrigé : le player s'ouvre et affiche
-    // l'état réel (recherche, puis lecture ou échec honnête).
-    setPlayer({
-      title: details.title,
-      options: [],
-      sub: `Saison ${season} · Épisode ${label}${ep?.title ? ` · ${ep.title}` : ''}`,
-      description: ep?.synopsis || details.synopsis,
-      backdrop: ep?.still || details.backdrops?.[0],
-    });
-    try {
-      // PHASE A FINALE : le player reçoit les options AU PLUS VITÉ. Le bras
-      // extracteurs (rapide, préchargé pendant la lecture de la fiche) démarre
-      // la lecture dès qu'il a un flux direct ; la liste complète (bras
-      // catalogue, plus lent) la remplace ensuite SANS interrompre la lecture
-      // (PlayerBridge rafraîchit son menu sans re-init).
-      const prep = prepareEpisode(season, episode);
-      const earlyOrNever = prep.early.then((o) => (o.length ? o : new Promise<PlayOption[]>(() => {})));
-      const options = await Promise.race([earlyOrNever, prep.full]);
-      if (options.length > 0) recordTaste({ id: token, genres: details.genres }, true);
-      setPlayer((prev) => (prev ? { ...prev, options } : prev));
-      // Liste complète : rafraîchit le menu Sources quand elle arrive (jamais
-      // au-dessous de ce qui joue déjà) ; un épisode réellement sans source
-      // redevient « Bientôt disponible ».
-      void prep.full.then((fullOpts) => {
-        if (fullOpts.length > 0) setPlayer((prev) => (prev ? { ...prev, options: fullOpts } : prev));
-        if (options.length === 0 && fullOpts.length === 0) {
-          setPlayableEpisodes((current) => current.filter((n) => n !== episode));
-        }
-      });
-    } catch {
-      // Le player reste ouvert : sa carte d'échec est le message honnête.
-    } finally {
-      setPlayingEpisode(null);
-    }
-  }
-
-  // PHASE A FINALE (fiche film) : le pipeline complet (résolution des jetons
-  // de sources + extraction des hébergeurs) est préchargé dès que sources et
-  // extracteurs ont répondu ; le clic « Regarder » consomme la promesse.
-  useEffect(() => {
-    if (!details || details.kind !== 'movie' || sourcesState !== 'done' || extractState !== 'done') return;
-    if (moviePipeline.current) return;
-    const p = resolveOptions(sources.filter((s) => !!s.id)).then((hosted) =>
-      // BUG 5 : pipeline partagé avec « Continuer à regarder » (lib/play-options).
-      buildPlayOptions(extracted, hosted)
-    );
-    p.catch(() => { moviePipeline.current = null; });
-    moviePipeline.current = p;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [details?.kind, sourcesState, extractState]);
-
-  const autoplayDone = useRef(false);
-  useEffect(() => {
-    if (!state.autoplay || autoplayDone.current) return;
-    if (view?.kind === 'movie' && !movieSearching && extractState === 'done' && movieSourceCount > 0) {
-      autoplayDone.current = true;
-      void playMovie();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [movieSearching, extractState, movieSourceCount, view?.kind]);
-
-  function onToggleFavorite() {
-    if (!view) return;
-    const added = toggleFavorite({
-      type: view.kind,
-      url: `/t/${token}`,
-      title: view.title,
-      cover: posterFor(view.poster, 'card'),
-    });
-    setIsFav(added);
-  }
-
-  function openLightbox(items: LightboxSource[], index: number, event: React.MouseEvent<HTMLElement>) {
-    setLightbox({ items, index, origin: event.currentTarget.getBoundingClientRect() });
-  }
-
-  function goBack() {
-    if (window.history.length > 1) navigate(-1);
-    else navigate('/');
-  }
-
-  const backButton = (
-    <button onClick={goBack} className="back-fab glass-icon" aria-label="Retour">
-      <ArrowLeft className="h-5 w-5" strokeWidth={1.9} />
-    </button>
-  );
-
-  if (error && !view) {
-    return (
-      <div className="min-h-screen bg-background">
-        <Navbar />
-        {backButton}
-        <div className="page-x pt-40 text-center">
-          <p className="text-muted-foreground">{error}</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (!view) {
-    return (
-      <div className="min-h-screen bg-background">
-        <Navbar />
-        {backButton}
-        <div className="flex min-h-screen items-center justify-center">
-          <Loader2 className="h-8 w-8 animate-spin text-primary" />
-        </div>
-      </div>
-    );
-  }
-
-  const backdrop = view.backdrops?.[0] || posterFor(view.poster, 'full');
-  const runtime = formatRuntime(view.runtime_minutes);
-  const hasTrailer = !!(view.trailer?.hls || view.trailer?.mp4);
-  const isMovie = view.kind === 'movie';
-  const kind: 'movie' | 'series' = isMovie ? 'movie' : 'series';
-  const gallery: LightboxSource[] = (view.backdrops || []).map((src) => ({ src, caption: view.title }));
-  const castGallery: LightboxSource[] = (view.cast || [])
-    .filter((p) => !!p.photo)
-    .map((p) => ({ src: p.photo as string, caption: p.role ? `${p.name} · ${p.role}` : p.name }));
-  const posterGallery: LightboxSource[] = [{ src: posterFor(view.poster, 'full'), caption: view.title }];
-  const seasonHasLinks =
-    season !== null && (seasonsWithLinks.has(season) || playableEpisodes.length > 0 || seasonExtractOk);
-  const upcomingCount = (episodes as EpisodeView[]).filter((e) => e.status === 'upcoming' || e.status === 'announced').length;
-  const firstPlayable = !isMovie && playableEpisodes.length > 0 ? Math.min(...playableEpisodes) : null;
-
-  // Recherche terminée (French-Stream ET extracteurs) et vraiment aucune source.
-  const fsDone = sourcesState === 'done' || sourcesState === 'error';
-  const searchDone = isMovie
-    ? fsDone && extractState === 'done'
-    : fsDone && episodesProbed && seasonExtractProbed && !episodesLoading;
-  const allUpcoming = !isMovie && episodes.length > 0 && upcomingCount === episodes.length;
-  const unavailable =
-    searchDone &&
-    (isMovie
-      ? movieSourceCount === 0
-      : playableSources.length === 0 &&
-        seasonsWithLinks.size === 0 &&
-        playableEpisodes.length === 0 &&
-        !seasonExtractOk &&
-        !seasonAnnounced &&
-        !allUpcoming);
-  const fsErrorOnly = sourcesState === 'error' && (isMovie ? extracted.length === 0 : !seasonExtractOk);
 
   return (
-    <div className="min-h-screen bg-background">
-      <Navbar />
-      {/* PHASE A FINALE : les fichiers du lecteur se chargent pendant la lecture
-          de la fiche — le clic « Regarder » ne les télécharge plus. */}
-      <PlayerWarmup />
-      {backButton}
-
-      <section className="hero" style={{ height: 'auto', minHeight: 'min(78vh, 760px)' }}>
-        <div className="hero-media">
-          <img src={backdrop} alt="" decoding="async" fetchPriority="high" style={{ objectPosition: 'center 28%' }} />
+    <div className="fixed inset-0 z-[200] grid place-items-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="Options de téléchargement" data-testid="download-modal" onClick={onClose}>
+      <div className="glass w-full max-w-md rounded-2xl p-5" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h3 className="text-lg font-semibold">Télécharger</h3>
+            <p className="text-sm text-white/60">{title}{subtitle ? ` · ${subtitle}` : ''}</p>
+          </div>
+          <button type="button" className="glass-button glass-round !h-9 !w-9 !p-0" aria-label="Fermer" onClick={onClose} data-testid="download-modal-close">
+            <X className="h-4 w-4" />
+          </button>
         </div>
-        <div className="hero-scrim" />
 
-        <div
-          className="relative z-10 flex min-h-[min(78vh,760px)] flex-col justify-end page-x"
-          style={{ paddingTop: 'calc(var(--safe-top) + var(--nav-h) + 72px)', paddingBottom: 'clamp(28px, 4vh, 56px)' }}
-        >
-          <div className="flex flex-col gap-5 md:flex-row md:items-end">
+        {loading && (
+          <p className="mt-4 flex items-center gap-2 text-sm text-white/60" data-testid="download-modal-loading">
+            <Loader2 className="h-4 w-4 animate-spin" /> Préparation des sources…
+          </p>
+        )}
+
+        {!loading && options.length === 0 && (
+          <p className="mt-4 text-sm text-white/60">Aucune source téléchargeable pour ce titre.</p>
+        )}
+
+        {!loading && options.length > 0 && (
+          <div className="mt-4 space-y-4">
+            <div>
+              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-white/50">Qualité</p>
+              <div className="flex flex-wrap gap-2">
+                {qualities.map(([h], i) => (
+                  <button key={h} type="button" className={`glass-button ${i === qIdx ? 'glass-gold' : ''}`} onClick={() => setQIdx(i)} data-testid={`dl-quality-${h}`}>
+                    {h > 0 ? `${h}p` : 'Auto'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-white/50">Langue audio</p>
+              <div className="flex flex-wrap gap-2">
+                {langs.length > 1 && (
+                  <button type="button" className={`glass-button ${lang === 'all' ? 'glass-gold' : ''}`} onClick={() => setLang('all')}>Tout</button>
+                )}
+                {langs.map((l) => (
+                  <button key={l} type="button" className={`glass-button ${lang === l ? 'glass-gold' : ''}`} onClick={() => setLang(l)} data-testid={`dl-lang-${l}`}>{l}</button>
+                ))}
+              </div>
+            </div>
+
+            {(subtitleLangs?.length ?? 0) > 0 && (
+              <div>
+                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-white/50">Sous-titres à la lecture</p>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className={`glass-button ${subsLang === 'off' ? 'glass-gold' : ''}`} onClick={() => setSubsLang('off')}>Aucun</button>
+                  {(subtitleLangs || []).map((l) => (
+                    <button key={l} type="button" className={`glass-button ${subsLang === l ? 'glass-gold' : ''}`} onClick={() => setSubsLang(l)} data-testid={`dl-subs-${l}`}>{l.toUpperCase()}</button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/60">
+              <p>
+                {isTorrentUrl(picked?.url || '') || exactBytes === null
+                  ? 'Taille inconnue'
+                  : fmtSize(exactBytes / (1024 * 1024 * 1024))}
+                {' · dossier privé Netfly · lisible pendant le téléchargement'}
+              </p>
+              {!downloadable && <p className="mt-1 text-white/40">Cette source est en streaming uniquement.</p>}
+            </div>
+
             <button
               type="button"
-              onClick={(e) => openLightbox(posterGallery, 0, e)}
-              className="hidden w-[clamp(130px,12vw,200px)] shrink-0 overflow-hidden rounded-[var(--radius-poster)] shadow-2xl transition-transform duration-300 hover:scale-[1.03] md:block"
-              aria-label="Agrandir l'affiche"
+              className="glass-button glass-gold w-full justify-center !py-3.5"
+              disabled={!picked || !downloadable || starting}
+              onClick={() => void start()}
+              data-testid="download-modal-start"
             >
-              <img src={posterFor(view.poster, 'card')} alt={view.title} className="w-full" />
+              {starting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" strokeWidth={1.75} />}
+              Télécharger
             </button>
-
-            <div className="min-w-0 max-w-3xl">
-              <h1 className="hero-title animate-fade-in-up">{view.title}</h1>
-              {view.original_title && view.original_title !== view.title && (
-                <p className="mt-1 text-[var(--fs-meta)] text-muted-foreground">{view.original_title}</p>
-              )}
-              <TitleTagline extra={extra} />
-
-              <div className="mt-3 flex flex-wrap items-center gap-1.5 animate-fade-in-up stagger-1">
-                {typeof view.rating === 'number' && view.rating > 0 && (
-                  <span className="glass-badge !text-[var(--gold-bright)]">
-                    <ImdbIcon className="h-3 w-3" />
-                    {view.rating.toFixed(1)}
-                    {view.vote_count ? (
-                      <span className="font-normal text-white/50">· {view.vote_count.toLocaleString('fr-FR')}</span>
-                    ) : null}
-                  </span>
-                )}
-                {view.year && (
-                  <span className="glass-badge">
-                    {view.year}
-                    {view.end_year && view.end_year !== view.year ? `–${view.end_year}` : ''}
-                  </span>
-                )}
-                {runtime && <span className="glass-badge">{runtime}</span>}
-                {view.kind === 'series' && details?.seasons?.length ? (
-                  <span className="glass-badge">
-                    {details.seasons.length} saison{details.seasons.length > 1 ? 's' : ''}
-                  </span>
-                ) : null}
-                {view.genres?.slice(0, 4).map((genre) => (
-                  <span key={genre} className="glass-badge !text-white/70">{genre}</span>
-                ))}
-              </div>
-
-              <TitleHonors extra={extra} />
-              <TitleCertificates extra={extra} />
-
-              {view.synopsis && (
-                <button
-                  type="button"
-                  onClick={() => setSynopsisOpen((v) => !v)}
-                  className="mt-3 block max-w-[62ch] text-left animate-fade-in-up stagger-2"
-                  aria-expanded={synopsisOpen}
-                >
-                  <span
-                    className="synopsis-collapse block text-[var(--fs-body)] leading-relaxed text-white/70"
-                    data-open={synopsisOpen}
-                  >
-                    {view.synopsis}
-                  </span>
-                  {view.synopsis.length > 220 && (
-                    <span className="mt-1 inline-block text-[12px] font-semibold text-[var(--gold-solid)]">
-                      {synopsisOpen ? 'Réduire' : 'Lire la suite'}
-                    </span>
-                  )}
-                </button>
-              )}
-
-              <div className="mt-5 flex flex-wrap gap-2.5 animate-fade-in-up stagger-3">
-                {isMovie && (
-                  <button
-                    onClick={playMovie}
-                    disabled={movieSourceCount === 0 || moviePending}
-                    className="glass-button-primary disabled:opacity-50"
-                    style={{ padding: '11px 24px' }}
-                  >
-                    {(movieSearching && movieSourceCount === 0) || moviePending ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : movieSourceCount > 0 ? (
-                      <Play className="h-4 w-4 fill-current" />
-                    ) : (
-                      <SearchX className="h-4 w-4" strokeWidth={1.75} />
-                    )}
-                    {moviePending
-                      ? 'Préparation…'
-                      : movieSourceCount > 0
-                        ? 'Regarder'
-                        : movieSearching
-                          ? 'Recherche des sources…'
-                          : 'Indisponible'}
-                  </button>
-                )}
-                {isMovie && movieSourceCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => { setDlEpisode(null); setDlOpen(true); }}
-                    className="glass-button disabled:opacity-50"
-                    style={{ padding: '11px 20px' }}
-                    data-testid="download-title-btn"
-                  >
-                    <DownloadIcon className="h-4 w-4" strokeWidth={1.75} /> Télécharger
-                  </button>
-                )}
-                {firstPlayable !== null && season !== null && (
-                  <button
-                    onClick={() => playEpisode(firstPlayable)}
-                    disabled={playingEpisode !== null}
-                    className="glass-button-primary disabled:opacity-50"
-                    style={{ padding: '11px 24px' }}
-                  >
-                    {playingEpisode === firstPlayable ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Play className="h-4 w-4 fill-current" />
-                    )}
-                    Regarder S{season} É{firstPlayable}
-                  </button>
-                )}
-                {hasTrailer && (
-                  <button onClick={() => setShowTrailer(true)} className="glass-button" style={{ padding: '11px 20px' }}>
-                    <Film className="h-4 w-4" strokeWidth={1.75} /> Bande-annonce
-                  </button>
-                )}
-                <button
-                  onClick={onToggleFavorite}
-                  className={`glass-button ${isFav ? 'glass-gold' : ''}`}
-                  style={{ padding: '11px 20px' }}
-                >
-                  {isFav ? <Check className="h-4 w-4" /> : <Plus className="h-4 w-4" strokeWidth={1.75} />}
-                  {isFav ? 'Dans ma liste' : 'Ma liste'}
-                </button>
-              </div>
-
-              {playError && (
-                <div className="play-notice glass" role="status">
-                  <CalendarClock className="h-4 w-4" strokeWidth={1.75} />
-                  <span>{playError}</span>
-                  <button type="button" onClick={() => setPlayError(null)} aria-label="Masquer">
-                    <X className="h-3.5 w-3.5" strokeWidth={2} />
-                  </button>
-                </div>
-              )}
-
-              {unavailable && !playError && (
-                <div className="unavailable-notice glass animate-fade-in" role="status">
-                  <SearchX className="h-5 w-5 shrink-0 text-[var(--gold-bright)]" strokeWidth={1.6} />
-                  <div className="min-w-0">
-                    <p className="text-[var(--fs-body)] font-semibold">Aucune source pour ce titre</p>
-                    <p className="mt-0.5 text-[12px] leading-relaxed text-white/60">
-                      {isMovie
-                        ? 'Nos sources ne proposent pas encore ce film. Ajoute-le à ta liste : il apparaîtra ici dès qu’une source sera disponible.'
-                        : 'Nos sources ne proposent pas encore cette saison. Essaie une autre saison, ou ajoute la série à ta liste.'}
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {!unavailable && fsErrorOnly && searchDone && (
-                <div className="unavailable-notice glass animate-fade-in" role="status">
-                  <SearchX className="h-5 w-5 shrink-0 text-[var(--gold-bright)]" strokeWidth={1.6} />
-                  <div className="min-w-0">
-                    <p className="text-[var(--fs-body)] font-semibold">Recherche de sources impossible</p>
-                    <p className="mt-0.5 text-[12px] leading-relaxed text-white/60">
-                      Le service de sources ne répond pas pour l’instant. Réessaie dans quelques minutes.
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {isMovie && movieSourceCount > 0 && (
-                <p className="mt-2.5 text-[11px] text-muted-foreground">
-                  {movieSourceCount} source{movieSourceCount > 1 ? 's' : ''} disponible{movieSourceCount > 1 ? 's' : ''}
-                  {directExtractedCount > 0 ? ` · ${directExtractedCount} en flux direct` : ''}
-                  {movieSearching ? ' · recherche en cours…' : ''}
-                </p>
-              )}
-            </div>
+            {!native && (
+              <p className="text-center text-xs text-white/50">
+                Disponible dans l&apos;app Netfly. <a className="underline decoration-dotted" href={APK_URL}>Obtenir l&apos;app</a>
+              </p>
+            )}
           </div>
-        </div>
-      </section>
-
-      <div className="relative z-10 pb-16 pt-6">
-        {view.kind === 'series' && details?.seasons && details.seasons.length > 0 && (
-          <section className="section">
-            <div className="row-head !items-center">
-              <h2 className="row-title">
-                Épisodes
-                {!episodesLoading && episodes.length > 0 && (
-                  <span className="ml-2 text-[var(--fs-meta)] font-normal text-muted-foreground">
-                    {episodes.length} épisode{episodes.length > 1 ? 's' : ''}
-                    {playableEpisodes.length > 0 ? ` · ${playableEpisodes.length} disponible${playableEpisodes.length > 1 ? 's' : ''}` : ''}
-                    {upcomingCount > 0 ? ` · ${upcomingCount} à venir` : ''}
-                  </span>
-                )}
-              </h2>
-            </div>
-
-            <div className="row !pb-3" style={{ ['--n' as string]: 'auto' }}>
-              {details.seasons.map((n) => (
-                <button
-                  key={n}
-                  onClick={() => setSeason(n)}
-                  className={`filter-button !flex-none ${season === n ? 'active' : ''}`}
-                >
-                  Saison {n}
-                  {seasonsWithLinks.has(n) && <span className="channel-live-dot" />}
-                </button>
-              ))}
-            </div>
-
-            {episodesLoading ? (
-              <div className="row row-wide py-2">
-                {Array.from({ length: 6 }).map((_, i) => (
-                  <div key={i}>
-                    <div className="skeleton aspect-video" />
-                    <div className="mt-2 h-3 w-2/3 rounded-full bg-white/5" />
-                  </div>
-                ))}
-              </div>
-            ) : episodes.length > 0 ? (
-              <EpisodeRow
-                episodes={episodes as EpisodeView[]}
-                seasonHasLinks={seasonHasLinks}
-                playableEpisodes={playableEpisodes}
-                playingEpisode={playingEpisode}
-                onPlayEpisode={playEpisode}
-                onDownloadEpisode={(episode) => { setDlEpisode(episode); setDlOpen(true); }}
-              />
-            ) : seasonAnnounced ? (
-              <div className="page-x py-4">
-                <div className="glass inline-flex items-center gap-3 rounded-[16px] px-4 py-3 animate-fade-in">
-                  <CalendarClock className="h-5 w-5 text-[var(--gold-bright)]" strokeWidth={1.6} />
-                  <span className="text-[var(--fs-body)] text-white/75">
-                    Saison {season} annoncée. Les épisodes apparaîtront ici dès que leurs titres seront publiés.
-                  </span>
-                </div>
-              </div>
-            ) : null}
-          </section>
         )}
-
-        {isMovie ? <MovieGlancePanel extra={extra} /> : <SeriesPanel series={extra?.series} />}
-
-        <TitleNumbers extra={extra} kind={kind} />
-
-        <TitleCritics extra={extra} kind={kind} />
-
-        {gallery.length > 1 && (
-          <section className="section">
-            <div className="row-head">
-              <h2 className="row-title">Images</h2>
-            </div>
-            <div className="row row-wide py-2">
-              {gallery.map((item, index) => (
-                <button
-                  key={item.src}
-                  type="button"
-                  onClick={(e) => openLightbox(gallery, index, e)}
-                  className="media-card"
-                  aria-label={`Agrandir l'image ${index + 1}`}
-                >
-                  <div className="media-card-image-wrapper wide">
-                    <img src={item.src} alt="" loading="lazy" decoding="async" className="media-card-image" />
-                  </div>
-                </button>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {view.cast && view.cast.length > 0 && (
-          <section className="section">
-            <div className="row-head">
-              <h2 className="row-title">Distribution</h2>
-            </div>
-            <div className="row py-2" style={{ ['--n' as string]: 'auto' }}>
-              {view.cast.map((person, index) => {
-                const photoIndex = castGallery.findIndex((p) => p.src === person.photo);
-                return (
-                  <div key={`${person.name}-${index}`} className="!flex-[0_0_clamp(76px,7vw,108px)] text-center">
-                    <button
-                      type="button"
-                      disabled={!person.photo}
-                      onClick={(e) => person.photo && openLightbox(castGallery, photoIndex, e)}
-                      className="mx-auto mb-2 block aspect-square w-full overflow-hidden rounded-full border border-white/10 bg-white/5 transition-transform duration-300 hover:scale-105 hover:border-[rgba(210,174,109,.5)]"
-                      aria-label={person.name}
-                    >
-                      {person.photo && <img src={person.photo} alt="" loading="lazy" className="h-full w-full object-cover" />}
-                    </button>
-                    <p className="line-clamp-1 text-[11px] font-semibold">{person.name}</p>
-                    {person.role && <p className="line-clamp-1 text-[10px] text-muted-foreground">{person.role}</p>}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        )}
-
-        <TitleExtrasSections extra={extra} onOpenImage={openLightbox} />
-
-        <TitleMoreFacts extra={extra} />
       </div>
-
-      {lightbox && (
-        <Lightbox
-          items={lightbox.items}
-          index={lightbox.index}
-          origin={lightbox.origin}
-          onClose={() => setLightbox(null)}
-          onIndexChange={(index) => setLightbox((current) => (current ? { ...current, index, origin: null } : current))}
-        />
-      )}
-
-      {showTrailer && hasTrailer && (
-        <TrailerPlayer hls={view.trailer?.hls} mp4={view.trailer?.mp4} onClose={() => setShowTrailer(false)} />
-      )}
-
-      {player && (
-        <PlayerModal
-          isOpen
-          onClose={() => setPlayer(null)}
-          title={player.title}
-          sub={player.sub}
-          description={player.description}
-          poster={posterFor(view.poster, 'card')}
-          backdrop={player.backdrop}
-          streamingOptions={player.options}
-          loading={(moviePending || playingEpisode !== null) && player.options.length === 0}
-          onWatchParty={() => {
-            setPlayer(null);
-            navigate('/watch-party');
-          }}
-        />
-      )}
-      {view && (
-        <DownloadOptionsModal
-          open={dlOpen}
-          title={view.title}
-          subtitle={dlEpisode !== null ? `Saison ${season} · Épisode ${String(dlEpisode).padStart(2, '0')}` : [view.year, formatRuntime(view.runtime_minutes)].filter(Boolean).join(' · ')}
-          runtimeMinutes={dlEpisode !== null ? 45 : view.runtime_minutes}
-          getOptions={getDownloadOptions(dlEpisode)}
-          onClose={() => setDlOpen(false)}
-        />
-      )}
     </div>
   );
 }
