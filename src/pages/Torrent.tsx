@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Magnet, Download as DownloadIcon, Play, Trash2, Loader2, ClipboardPaste, HardDrive } from 'lucide-react';
+import { ArrowLeft, Magnet, Download as DownloadIcon, Play, Trash2, Loader2, ClipboardPaste, HardDrive, Captions } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import PlayerBridge from '@/components/player/PlayerBridge';
 import { toast } from 'sonner';
@@ -54,14 +54,57 @@ async function searchTorrents(term: string): Promise<StremioStream[]> {
  *  nom, « 👤 912 », « 💾 26.28 GB », « 💻 ThePirateBay GB / IT / CH » (pays).
  *  Le tout était affiché en texte brut sur UNE ligne qui débordait de la carte
  *  (capture PWA « spiderman » : pays hors cadre, boutons inatteignables).
- *  Ce parseur sépare : nom propre, taille, tracker, codes pays. */
+ *  Ce parseur sépare : nom propre, taille, tracker, codes pays.
+ *
+ *  P57 P1-1 (26/12) — LES INFOS PERDUES SONT RESTAURÉES : le fix 5.6 ne
+ *  lisait QUE les pays de la ligne tracker. Les langues audio (VF, VFF, VFQ,
+ *  VOSTFR, TRUEFRENCH, MULTI, DUAL, DUBBED…), les sous-titres (SUBFRENCH,
+ *  SUBFR, SUB, MULTI SUB) et les drapeaux de langues sont de nouveau extraits
+ *  du nom du torrent — d'un coup d'œil, l'utilisateur sait si le torrent est
+ *  doublé FR, sous-titré, et de quels pays il vient. */
 export interface TorrentDisplay {
   name: string;
   seeders?: number;
   size?: string;
   tracker?: string;
   countries: string[];
+  /** P57 P1-1 : langues AUDIO détectées (VF, VFF, VFQ, VOSTFR, MULTI…) —
+   *  ordre de priorité : première occurrence du nom d'abord. */
+  audio: string[];
+  /** P57 P1-1 : sous-titres détectés (SUBFRENCH, SUBFR, SUB, MULTI SUB). */
+  subs: string[];
+  /** P57 P1-1 : codes pays dérivés des langues détectées (VF → FR,
+   *  VO/ENG → GB) — drapeaux affichés à côté de ceux du tracker. */
+  langCountries: string[];
 }
+
+/** Jetons AUDIO reconnus → code de drapeau. Le premier match du nom gagne la
+ *  priorité d'affichage ; « MULTI » implique FR + EN (doublage + VO). */
+const AUDIO_TOKENS: Array<[RegExp, string, string | null]> = [
+  [/\bVOSTFR\b/i, 'VOSTFR', 'FR'],
+  [/\bTRUEFRENCH\b/i, 'TRUEFRENCH', 'FR'],
+  [/\bVFF\b/i, 'VFF', 'FR'],
+  [/\bVFQ\b/i, 'VFQ', 'FR'],
+  [/\bVFI\b/i, 'VFI', 'FR'],
+  [/\bFRENCH\b/i, 'FRENCH', 'FR'],
+  [/\bFRAN[CG]AIS\b/i, 'FRENCH', 'FR'],
+  [/\bMULTI\b/i, 'MULTI', 'FR'],
+  [/\bDUAL(?:\s*AUDIO)?\b/i, 'DUAL', 'GB'],
+  [/\bDUBBED?\b/i, 'DUB', 'GB'],
+  [/\bENGLISH\b/i, 'ENG', 'GB'],
+  [/\bENG\b/i, 'ENG', 'GB'],
+  [/\bVOST(?:\b|ANG)/i, 'VOST', 'GB'],
+  [/\bVO\b/i, 'VO', 'GB'],
+];
+
+const SUB_TOKENS: Array<[RegExp, string]> = [
+  [/\bSUB\s?FRENCH\b/i, 'SUB-FR'],
+  [/\bSUBFRENCH\b/i, 'SUB-FR'],
+  [/\bSUB\s?FR\b/i, 'SUB-FR'],
+  [/\bMULTI\s*SUBS?\b/i, 'MULTI SUB'],
+  [/\bSUBS?\b/i, 'SUB'],
+  [/\bSOUS[-\s]?TITR[ÉE]S?\b/i, 'SUB'],
+];
 
 export function parseStremioTitle(raw: string): TorrentDisplay {
   const lines = String(raw || '').split('\n').map((s) => s.trim()).filter(Boolean);
@@ -89,7 +132,29 @@ export function parseStremioTitle(raw: string): TorrentDisplay {
       countries.push(...codes);
     }
   }
-  return { name, seeders, size, tracker, countries: [...new Set(countries)] };
+  // P57 P1-1 : langues audio + sous-titres, lues sur le NOM (et les lignes
+  // méta — certains addons les répètent). Première occurrence = prioritaire.
+  const haystack = `${name} ${lines.slice(1).join(' ')}`;
+  const audio: Array<{ token: string; flag: string | null }> = [];
+  for (const [re, token, flag] of AUDIO_TOKENS) {
+    if (re.test(haystack) && !audio.some((a) => a.token === token)) audio.push({ token, flag });
+  }
+  const subs: string[] = [];
+  for (const [re, token] of SUB_TOKENS) {
+    if (re.test(haystack) && !subs.includes(token)) subs.push(token);
+  }
+  // Drapeaux dérivés des langues : VF/VFF/VOSTFR/MULTI → FR, VO/ENG → GB.
+  const langCountries = audio.map((a) => a.flag).filter((f): f is string => !!f);
+  return {
+    name,
+    seeders,
+    size,
+    tracker,
+    countries: [...new Set(countries)],
+    audio: audio.map((a) => a.token),
+    subs,
+    langCountries: [...new Set(langCountries)],
+  };
 }
 
 /** P1-6 (Phase 5.5) : bouton « Coller » RÉEL — navigator.clipboard.readText,
@@ -460,12 +525,31 @@ export default function Torrent() {
                       {disp.size && <span>Taille {disp.size}</span>}
                       {typeof disp.seeders === 'number' && <span>{disp.seeders} seeders</span>}
                       <span>{t.addon}{disp.tracker ? ` · ${disp.tracker}` : ''}</span>
-                      {disp.countries.length > 0 && (
-                        <span className="inline-flex items-center gap-1" aria-label={`Pays : ${disp.countries.join(', ')}`}>
-                          {disp.countries.slice(0, 5).map((c) => <CountryFlag key={c} code={c} size="sm" />)}
+                      {/* P57 P1-1 : TOUS les drapeaux en un coup d'œil — pays du
+                          tracker (GB / IT / CH…) PUIS langues déduites (VF → FR,
+                          VO → GB). Tooltip = nom complet du torrent. */}
+                      {(disp.countries.length > 0 || disp.langCountries.length > 0) && (
+                        <span className="inline-flex items-center gap-1" title={`${disp.countries.concat(disp.langCountries).join(', ')}`}>
+                          {disp.countries.slice(0, 5).map((c) => <CountryFlag key={`c-${c}`} code={c} size="sm" />)}
+                          {disp.langCountries.slice(0, 3).map((c) => <CountryFlag key={`l-${c}`} code={c} size="sm" />)}
                         </span>
                       )}
-                      {t.lang && <span>{t.lang}</span>}
+                      {/* P57 P1-1 : langues AUDIO (VF, VOSTFR, MULTI, DUAL…) —
+                          la réponse à « où sont passées les infos ? ». */}
+                      {disp.audio.length > 0 && (
+                        <span className="inline-flex flex-wrap items-center gap-1" title={`Audio : ${disp.audio.join(', ')}`}>
+                          {disp.audio.slice(0, 3).map((a) => (
+                            <span key={a} className="rounded-full border border-white/15 bg-white/10 px-2 py-0.5 font-semibold text-white/80">{a}</span>
+                          ))}
+                        </span>
+                      )}
+                      {/* P57 P1-1 : sous-titres détectés (badge explicite). */}
+                      {disp.subs.length > 0 && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/10 px-2 py-0.5 text-white/70" title={`Sous-titres : ${disp.subs.join(', ')}`}>
+                          <Captions className="h-3.5 w-3.5" strokeWidth={1.75} />
+                          {disp.subs.includes('SUB-FR') ? 'Sous-titres FR' : disp.subs[0]}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className="flex shrink-0 gap-2" onClick={(e) => e.stopPropagation()}>
