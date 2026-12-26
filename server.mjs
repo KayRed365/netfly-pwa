@@ -2195,7 +2195,16 @@ async function buildLiveCatalog() {
         for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
         return h >>> 0;
       };
-      const ordered = [...channels].sort((a, b) => String(a.slug).localeCompare(String(b.slug)));
+      // Priorité aux chaînes FRANÇAISES pour les préfixes numériques : le
+      // zapping attendu (« 1 » = TF1) — sinon le tri alphabétique des slugs
+      // donnait « 1 » à Aniverse TV (`1_1__aniverse_tv` trié avant
+      // `1_1__tf1`), TF1 tombant sur un numéro hashé (mesuré prod 26/12).
+      const ordered = [...channels].sort((a, b) => {
+        const frA = String(a.country_code || '') === 'FR' ? 0 : 1;
+        const frB = String(b.country_code || '') === 'FR' ? 0 : 1;
+        if (frA !== frB) return frA - frB;
+        return String(a.slug).localeCompare(String(b.slug));
+      });
       for (const c of ordered) {
         const mPre = /^\s*(\d{1,4})\s*[._-]/.exec(String(c.slug || ''));
         let num = mPre ? Number(mPre[1]) : 0;
