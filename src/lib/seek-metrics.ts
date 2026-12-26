@@ -17,7 +17,11 @@
  */
 
 export interface SeekMetric {
-  kind: 'seek' | 'error';
+  kind: 'seek' | 'error' | 'ttff';
+  /** Palier 0 SABR (Phase 5.4) — TTFF : chargement → première image (ms). */
+  ttffMs?: number;
+  /** Palier 0 SABR — demande seek → reprise de la lecture (ms). */
+  latencyMs?: number;
   media: 'vod' | 'live';
   /** Position demandée (connue pour les skips PWA), en secondes. */
   requested?: number;
@@ -99,6 +103,9 @@ export function seekOnProgress(t: number): void {
       target: t,
       deltaSec: Number.isFinite(delta) ? delta : undefined,
       resumeMs: now - p.ts,
+      // Palier 0 SABR (Phase 5.4) : le serveur agrège p50/p95 sur latencyMs —
+      // ce champ n'était JAMAIS posé (p50/p95 null en /status depuis la Phase 4).
+      latencyMs: now - p.ts,
       ts: p.ts,
     });
     trim();
@@ -116,6 +123,25 @@ export function seekOnSeeked(t: number): void {
   if (lastPos !== null && Math.abs(t - lastPos) > 1.5) {
     pending = { requested: null, target: t, ts: Date.now() };
   }
+}
+
+/** Palier 0 SABR (Phase 5.4) — `seek-start` du lecteur distant : l'INSTANT et
+ *  la position exacte de la demande sont connus (événement `seeking` du
+ *  <video> relayé par l'iframe). La précision seeking→seeked devient réelle
+ *  (avant : « saut observable » estimé, limitation documentée du Bloc 5). */
+export function seekOnSeekStart(t: number): void {
+  bindOnce();
+  if (!Number.isFinite(t)) return;
+  pending = { requested: t, target: null, ts: Date.now() };
+}
+
+/** Palier 0 SABR — TTFF (time-to-first-frame) remonté par le lecteur. */
+export function ttffOnFirstFrame(ms: number, media: 'vod' | 'live' = 'vod'): void {
+  bindOnce();
+  if (!Number.isFinite(ms) || ms < 0) return;
+  ring.push({ kind: 'ttff', media, ttffMs: Math.round(ms), ts: Date.now() });
+  trim();
+  maybeFlush();
 }
 
 /** Skip initié côté PWA : la position DEMANDÉE est connue précisément. */

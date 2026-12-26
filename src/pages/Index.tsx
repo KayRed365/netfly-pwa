@@ -200,12 +200,16 @@ export default function Index() {
       const pool = [...topMovies.slice(0, 5), ...topSeries.slice(0, 3)];
       const pick = pool[Math.floor(Math.random() * pool.length)];
       if (pick) {
-        try {
-          const full = await getTitle(pick.id);
-          if (!cancelled) setHero({ ...full, rank: pick.rank });
-        } catch {
-          if (!cancelled) setHero(pick as TitleDetails);
-        }
+        // P1-3 (Phase 5.4) — HERO D'ABORD : le héros s'affiche dès la réponse
+        // trending (la CARTE porte déjà titre/affiche/synopsis/note) — plus
+        // d'attente de la fiche complète (getTitle pouvait prendre 30-45 s à
+        // froid). La fiche complète n'arrive qu'en UPGRADE (backdrops 16:9,
+        // bande-annonce), sans jamais retarder le premier rendu. Aucun cache
+        // de triche : tout vient du fetch trending de CE rendu.
+        if (!cancelled) setHero(pick as unknown as TitleDetails);
+        getTitle(pick.id)
+          .then((full) => { if (!cancelled) setHero({ ...full, rank: pick.rank }); })
+          .catch(() => { /* la carte instantanée reste affichée */ });
       }
     }
 
