@@ -121,14 +121,81 @@ function repoPriority(url: string): number {
   return 3;
 }
 
-/** Budgets P0-2 : le menu doit montrer des sources plugin en < 30 s. L'ancien
- * empilement (search 150 s + load 100 s + links 130 s × 6 plugins séquentiels)
- * poussait le premier append à 3-5 minutes. Chaque étape reste bornée mais
- * courte : un dépôt lent n'entraîne plus les autres (chaînes parallèles,
- * livraisons au fil de l'eau). */
-const SEARCH_TIMEOUT_MS = 60_000;
-const LOAD_TIMEOUT_MS = 45_000;
-const LINKS_TIMEOUT_MS = 60_000;
+/** Budgets P57 P0-1 (26/12) : plafonds serveur réduits (search 25 s, load 35 s,
+ * links 40 s — logs « [plugin] timeout » Railway). Les budgets client doivent
+ * rester LÉGÈREMENT au-dessus (réseau) : un dépôt qui pend n'occupe plus la
+ * cascade plusieurs minutes et le cache 24 h rend la réouverture instantanée. */
+const SEARCH_TIMEOUT_MS = 35_000;
+const LOAD_TIMEOUT_MS = 40_000;
+const LINKS_TIMEOUT_MS = 45_000;
+
+/* ============================================================================
+ * P57 P0-1 — CACHE PERSISTANT CLIENT 24 h + AUTO-GUÉRISON
+ * La cascade temps réel (P0-2 5.6) ne vivait QUE dans le registre module
+ * (TTL 5 min, perdu au reload de la page) : chaque nouvelle session rejouait
+ * toute la résolution. Désormais une cascade FINIE avec ≥ 1 source est
+ * persistée dans localStorage (`netfly_plugin_cache_v1`, TTL 24 h) — la
+ * réouverture d'un épisode replie TOUTES les sources en < 50 ms (mesure
+ * ci-dessous), sans un seul appel réseau.
+ * Auto-guérison : si TOUTES les sources repliées du cache sont déjà connues
+ * mortes (marques source-meta : sonde 4xx/410), le cache est jugé pourri —
+ * il est supprimé et une cascade fraîche repart (les jetons ont expiré).
+ * ========================================================================== */
+const CACHE_LS_KEY = 'netfly_plugin_cache_v1';
+const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+interface CachedEntry {
+  at: number;
+  sources: PluginSource[];
+  states: Record<string, string>;
+}
+
+function cacheReadAll(): Record<string, CachedEntry> {
+  try {
+    const raw = localStorage.getItem(CACHE_LS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, CachedEntry>;
+    const now = Date.now();
+    const out: Record<string, CachedEntry> = {};
+    for (const [k, e] of Object.entries(parsed || {})) {
+      if (e && typeof e.at === 'number' && Array.isArray(e.sources) && now - e.at < CACHE_TTL_MS) out[k] = e;
+    }
+    return out;
+  } catch { return {}; }
+}
+
+function cacheWrite(key: string, entry: CachedEntry) {
+  try {
+    const all = cacheReadAll();
+    all[key] = entry;
+    // Garde-fou taille : au-delà de 60 entrées, on purge les plus vieilles.
+    const keys = Object.keys(all);
+    if (keys.length > 60) {
+      keys.sort((a, b) => (all[a].at || 0) - (all[b].at || 0));
+      for (const k of keys.slice(0, keys.length - 60)) delete all[k];
+    }
+    localStorage.setItem(CACHE_LS_KEY, JSON.stringify(all));
+  } catch { /* quota localStorage : le cache mémoire seul reste actif */ }
+}
+
+function cacheDeleteKey(key: string) {
+  try {
+    const all = cacheReadAll();
+    if (all[key]) { delete all[key]; localStorage.setItem(CACHE_LS_KEY, JSON.stringify(all)); }
+  } catch { /* ignore */ }
+}
+
+// Auto-guérison : une source repliée du cache déjà marquée « vérifiée morte »
+// par les sondes source-meta (4xx/410 mesuré) est un jeton expiré — la marque
+// vit dans source-meta pour la session ; l'import est paresseux (aucun cycle :
+// source-meta n'importe pas plugin-sources).
+async function allCachedDead(sources: PluginSource[]): Promise<boolean> {
+  if (!sources.length) return false;
+  try {
+    const { isVerifiedDead } = await import('@/lib/source-meta');
+    return sources.every((s) => s.direct && isVerifiedDead(s.url));
+  } catch { return false; }
+}
 
 /** Chaîne plugin complète pour UN dépôt (search -> load -> loadLinks).
  * Chaque source produite appelle `add` IMMÉDIATEMENT (cascade P0-2) — plus
@@ -285,11 +352,26 @@ function runCascade(entry: LiveCascade, opts: { title: string; season?: number; 
       if (r.status === 'rejected') console.log(`[plugin-sources] dépôt ${i} échec : ${String(r.reason).slice(0, 90)}`);
     });
     entry.finished = true;
+    // P57 P0-1 : cascade finie avec ≥ 1 source → persistance 24 h. La
+    // réouverture de l'épisode (même session, même appareil) replie toutes
+    // les sources SANS un seul appel réseau.
+    if (entry.sources.length > 0) {
+      cacheWrite(entry.key, { at: Date.now(), sources: entry.sources, states: { ...entry.states } });
+      console.log(`[plugin-sources] cache 24h posé : ${entry.sources.length} source(s) (${entry.key})`);
+    }
     return entry.sources.length;
   });
   return entry.promise;
 }
 
+/**
+ * P57 P0-1 — FAST-PATH CACHE : si une cascade finie a été persistée (< 24 h)
+ * pour ce titre|saison|épisode, TOUTES ses sources sont livrées immédiatement
+ * via les hooks (aucun appel réseau, aucune attente) — l'objectif mission est
+ * « réouverture < 500 ms ». Auto-guérison : si toutes les sources repliées
+ * sont déjà connues mortes (sondes source-meta), le cache est purgé et une
+ * cascade fraîche repart normalement.
+ */
 export async function pluginSourcesForTitleLive(opts: {
   title: string;
   season?: number;
@@ -298,6 +380,22 @@ export async function pluginSourcesForTitleLive(opts: {
 }, hooks: LiveHooks): Promise<number> {
   if (!norm(opts.title) || !opts.repos?.length) return 0;
   const key = liveKey(opts.title, opts.season, opts.episode);
+  // 1. Cache persistant 24 h — instantané.
+  const cached = cacheReadAll()[key];
+  if (cached?.sources?.length) {
+    const rotten = await allCachedDead(cached.sources);
+    if (!rotten) {
+      const t0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+      for (const s of cached.sources) hooks.onSource?.(s);
+      for (const [repo, state] of Object.entries(cached.states || {})) hooks.onRepoState?.({ repo, state: state as PluginRepoState });
+      const ms = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0);
+      console.log(`[plugin-sources] cache 24h HIT : ${cached.sources.length} source(s) en ${ms}ms (${key})`);
+      return cached.sources.length;
+    }
+    console.log(`[plugin-sources] cache 24h pourri (toutes sources mortes) — purge + cascade fraîche (${key})`);
+    cacheDeleteKey(key);
+  }
+  // 2. Cascade temps réel (registre module, dédup upstream).
   let entry = liveCascadeRegistry.get(key);
   // TTL dépassé : les jetons d'hébergeurs ont expiré — on repart à zéro.
   if (entry && (Date.now() - entry.startedAt > LIVE_TTL)) liveCascadeRegistry.delete(key);
@@ -317,6 +415,33 @@ export async function pluginSourcesForTitleLive(opts: {
   entry.listeners.add(hooks);
   try { return await (entry.promise || Promise.resolve(entry.sources.length)); }
   finally { entry.listeners.delete(hooks); }
+}
+
+/**
+ * P57 P0-1 — PRÉCHAUFFAGE (CloudStream-like) : lance la cascade plugin EN
+ * ARRIÈRE-PLAN dès l'ouverture de la fiche, AVANT le clic « Regarder ». Le
+ * clic ne fait que consommer le registre (instantané si déjà prêt) — c'est
+ * l'exact comportement CloudStream décrit par l'utilisateur.
+ * Fire-and-forget : jamais d'erreur remontée, jamais d'UI bloquée.
+ */
+export function preheatTitleSources(opts: { title: string; season?: number; episode?: number; repos: string[] }): void {
+  try {
+    if (!norm(opts.title) || !opts.repos?.length) return;
+    const key = liveKey(opts.title, opts.season, opts.episode);
+    // Déjà en cours / déjà fini avec des sources / déjà en cache : rien à faire.
+    if (liveCascadeRegistry.get(key)?.sources.length) return;
+    if (cacheReadAll()[key]?.sources?.length) return;
+    console.log(`[plugin-sources] préchauffage lancé en arrière-plan (${key})`);
+    void pluginSourcesForTitleLive(opts, {}).catch(() => { /* silencieux */ });
+  } catch { /* environnement sans window : ignoré */ }
+}
+
+/** P57 P0-1 — INVALIDATION explicite (auto-guérison côté lecteur). */
+export function invalidateTitleSources(title: string, season?: number, episode?: number): void {
+  const key = liveKey(title, season, episode);
+  liveCascadeRegistry.delete(key);
+  cacheDeleteKey(key);
+  console.log(`[plugin-sources] cache invalidé (${key})`);
 }
 
 /** P0-REG : état SYNCHRONE de la cascade (lu au rendu, sans abonnement).

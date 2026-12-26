@@ -24,6 +24,12 @@ import { recordTaste } from '@/lib/taste';
 import { getTitleExtra, type TitleExtra } from '@/lib/catalog-extra';
 import { getEpisodeSources, getSeasonAvailable } from '@/lib/catalog-episodes';
 import { extractedSources, type ExtractedSource } from '@/lib/extractors';
+// P57 P0-1 (26/12) — PRÉCHAUFFAGE SOURCES (CloudStream-like) : dès que la
+// fiche est chargée, la cascade plugin + les torrents Stremio se résolvent EN
+// ARRIÈRE-PLAN, pendant que l'utilisateur lit la fiche. Le clic « Regarder »
+// ne fait que consommer le résultat (registre module + caches 24 h).
+import { preheatTitleSources } from '@/lib/plugin-sources';
+import { preheatStremioStreams } from '@/lib/stremio';
 import {
   buildPlayOptions,
   type PlayOption,
@@ -278,6 +284,46 @@ export default function TitleDetail() {
       cancelled = true;
     };
   }, [token]);
+
+  // P57 P0-1 (26/12) — PRÉCHAUFFAGE SOURCES À L'OUVERTURE DE LA FICHE.
+  // L'utilisateur compare à CloudStream : « une recherche suffit, les sources
+  // sont instantanées ». Désormais, pendant qu'il lit la fiche (délai idle
+  // 2,5 s pour ne pas concurrencer le hero), la cascade plugin + les torrents
+  // Stremio se résolvent en arrière-plan pour l'épisode 1 de la 1re saison
+  // (ou le film). Au clic « Regarder », la cascade est déjà en cours ou
+  // finie : le lecteur consomme le registre (et les caches 24 h au-delà).
+  useEffect(() => {
+    if (!details) return;
+    const preheat = async () => {
+      try {
+        const { loadProfileRepos } = await import('@/lib/native-extensions');
+        const enabled = (await loadProfileRepos()).filter(r => r.enabled).map(r => r.url);
+        const seasonNo = details.kind === 'series' ? (season ?? 1) : undefined;
+        if (enabled.length) {
+          preheatTitleSources({
+            title: details.title,
+            season: seasonNo,
+            episode: 1,
+            repos: enabled,
+          });
+        }
+        preheatStremioStreams(details.title, {
+          year: details.year,
+          kind: details.kind === 'series' ? 'series' : 'movie',
+          season: seasonNo,
+          episode: 1,
+        });
+      } catch { /* préchauffage best-effort : jamais bloquant */ }
+    };
+    const idle = (cb: () => void) =>
+      typeof requestIdleCallback === 'function' ? requestIdleCallback(cb, { timeout: 2500 }) : setTimeout(cb, 400);
+    const t = idle(() => { void preheat(); });
+    return () => {
+      if (typeof cancelIdleCallback === 'function' && typeof t === 'number') cancelIdleCallback(t);
+      else clearTimeout(t as unknown as number);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [details?.id, details?.kind, season]);
 
   // Sources French-Stream (API Python) — Phase 8.2 : différées au premier idle
   // après le rendu du hero (elles alimentent le menu Sources, pas le premier bloc).

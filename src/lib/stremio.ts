@@ -22,6 +22,20 @@ export interface StremioTorrent {
 
 const BFF = '';
 
+/* P57 P0-1 (26/12) — CACHE MODULE STREMIO 1 h + PRÉCHAUFFAGE.
+ * Le BFF cache désormais 6 h côté serveur, mais le client refaisait quand
+ * même l'aller-retour à CHAQUE ouverture du lecteur. Cache module (mémoire)
+ * 1 h par imdb|kind|s|e : la réouverture d'un épisode dans la même session
+ * est instantanée. `preheatStremioStreams` est appelé par la fiche dès
+ * l'ouverture (idle) — quand l'utilisateur clique « Regarder », les torrents
+ * sont déjà là (CloudStream-like). */
+const STREMIO_CACHE_TTL = 60 * 60 * 1000;
+const stremioCache = new Map<string, { at: number; list: StremioTorrent[] }>();
+
+function stremioCacheKey(o: { imdbId: string; kind: 'movie' | 'series'; season?: number; episode?: number }): string {
+  return `${o.imdbId}|${o.kind}|${o.season ?? 1}x${o.episode ?? 1}`;
+}
+
 export async function resolveImdbId(
   title: string,
   opts: { year?: number; kind?: 'movie' | 'series' } = {},
@@ -47,6 +61,12 @@ export async function stremioStreams(opts: {
   season?: number;
   episode?: number;
 }): Promise<StremioTorrent[]> {
+  const ck = stremioCacheKey(opts);
+  const hit = stremioCache.get(ck);
+  if (hit && Date.now() - hit.at < STREMIO_CACHE_TTL) {
+    console.log(`[stremio] cache module HIT : ${hit.list.length} torrent(s) (${ck})`);
+    return hit.list;
+  }
   const q = new URLSearchParams({
     imdb: opts.imdbId,
     type: opts.kind === 'series' ? 'series' : 'movie',
@@ -57,10 +77,25 @@ export async function stremioStreams(opts: {
     const r = await fetch(`${BFF}/stremio-streams?${q.toString()}`, { signal: AbortSignal.timeout(30_000) });
     if (!r.ok) return [];
     const j = await r.json() as { ok?: boolean; streams?: StremioTorrent[] };
-    return Array.isArray(j.streams) ? j.streams : [];
+    const list = Array.isArray(j.streams) ? j.streams : [];
+    if (list.length) stremioCache.set(ck, { at: Date.now(), list });
+    return list;
   } catch {
     return [];
   }
+}
+
+/** P57 P0-1 — préchauffage stremio : résolution IMDb + streams en
+ * arrière-plan depuis la fiche (avant le clic « Regarder »). */
+export function preheatStremioStreams(title: string, opts: { year?: number; kind: 'movie' | 'series'; season?: number; episode?: number }): void {
+  try {
+    void (async () => {
+      if (!title) return;
+      const imdb = await resolveImdbId(title, { year: opts.year, kind: opts.kind });
+      if (!imdb) return;
+      await stremioStreams({ imdbId: imdb.imdbId, kind: opts.kind, season: opts.season, episode: opts.episode });
+    })().catch(() => { /* silencieux */ });
+  } catch { /* ignore */ }
 }
 
 /** Libellé menu : « Torrentio · 2160p · 👤 2 » — badge violet côté CSS. */
