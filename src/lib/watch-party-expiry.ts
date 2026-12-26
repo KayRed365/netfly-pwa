@@ -44,6 +44,12 @@ async function rpc<T = unknown>(fn: string, args: Record<string, unknown>): Prom
 /**
  * Définit la durée de vie de la salle. `minutes = null` → indéfiniment.
  * Réservé à l'hôte : le secret d'hôte est vérifié côté serveur.
+ *
+ * P57 P0-4 (26/12, 4e signalement) — DEUX causes du « gris puis plus rien » :
+ *  1. supabase.rpc n'a AUCUN timeout : un RPC qui pend laisse `busy=true`
+ *     indéfiniment (boutons gris, jamais de retour). Désormais plafonné 12 s ;
+ *  2. l'erreur RPC n'était pas exploitable en QA — log complet maintenant
+ *     (message + code + détails) pour DevTools/Railway.
  */
 export async function setRoomExpiry(roomId: string, minutes: number | null): Promise<boolean> {
   const secret = getHostSecret(roomId);
@@ -51,12 +57,24 @@ export async function setRoomExpiry(roomId: string, minutes: number | null): Pro
     console.error('[watch-party] Pas de secret d’hôte : durée non modifiée.');
     return false;
   }
-  const res = await rpc<Record<string, unknown>>('wp_set_expiry', {
-    p_room: roomId,
-    p_host_secret: secret,
-    p_minutes: minutes,
-  });
-  return !!res;
+  console.log(`[wp_set_expiry] appel → { p_room: ${roomId.slice(0, 8)}…, p_minutes: ${minutes} }`);
+  const t0 = Date.now();
+  const call = supabase.rpc as unknown as (f: string, a: Record<string, unknown>) => Promise<{ data: Record<string, unknown> | null; error: unknown }>;
+  const raced = await Promise.race([
+    call('wp_set_expiry', { p_room: roomId, p_host_secret: secret, p_minutes: minutes }),
+    new Promise<null>((res) => setTimeout(() => res(null), 12_000)),
+  ]);
+  if (raced === null) {
+    console.error(`[wp_set_expiry] timeout après 12 s — la durée n'a PAS été changée (minutes=${minutes})`);
+    return false;
+  }
+  const { data, error } = raced;
+  if (error) {
+    console.error('[watch-party] wp_set_expiry:', typeof error === 'object' ? JSON.stringify(error) : error);
+    return false;
+  }
+  console.log(`[wp_set_expiry] 200 en ${Date.now() - t0}ms → returned:`, JSON.stringify(data));
+  return !!data;
 }
 
 /** Millisecondes restantes, ou `null` si la salle n'expire pas. */

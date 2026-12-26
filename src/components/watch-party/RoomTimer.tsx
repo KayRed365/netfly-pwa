@@ -41,13 +41,27 @@ const MARGIN = 12;
  * `position: relative`, ce qui le faisait entrer dans le flux (la barre
  * sautait) et le laissait sous l'iframe du lecteur (clics fantômes).
  */
-export default function RoomTimer({ roomId, roomCode, mode, expiresAt, canConfigure, onChanged }: RoomTimerProps) {
+export default function RoomTimer({ roomId, roomCode, mode: modeProp, expiresAt: expiresProp, canConfigure, onChanged }: RoomTimerProps) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<MenuPos | null>(null);
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const btnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  // P57 P0-4 (26/12) — MISE À JOUR OPTIMISTE. Le 4e signalement (« toujours
+  // gris après sélection puis plus rien ») : le label ne changeait QU'APRÈS
+  // le RPC (qui pende ou échoue en silence = aucun retour visible).
+  // Désormais : clic « 30 minutes » → label = 30 min IMMÉDIATEMENT ; le RPC
+  // vérifie ensuite — échec/timeout → revert + toast rouge explicite.
+  const [override, setOverride] = useState<{ mode: ExpiryMode; expiresAt: string } | null>(null);
+  // Les props du parent (post-RPC ou post-sync) priment : on lève l'optimiste
+  // dès qu'elles confirment (ou changent).
+  useEffect(() => {
+    if (!override) return;
+    if (modeProp === override.mode && expiresProp === override.expiresAt) setOverride(null);
+  }, [modeProp, expiresProp, override]);
+  const mode = override?.mode ?? modeProp;
+  const expiresAt = override?.expiresAt ?? expiresProp;
 
   const left = useMemo(() => {
     void now;
@@ -116,6 +130,12 @@ export default function RoomTimer({ roomId, roomCode, mode, expiresAt, canConfig
   const apply = async (minutes: number | null) => {
     if (busy) return;
     setBusy(true);
+    // P57 P0-4 : OPTIMISTE d'abord — le label change TOUT DE SUITE (fini le
+    // « gris puis plus rien »). Revert si le RPC échoue ou dépasse 12 s.
+    const nextMode: ExpiryMode = minutes === null ? 'indefinite' : 'timed';
+    const nextAt = new Date(Date.now() + (minutes ?? 52_560_000) * 60_000).toISOString();
+    const prev = { mode, expiresAt };
+    if (canConfigure) setOverride({ mode: nextMode, expiresAt: nextAt });
     let ok = await setRoomExpiry(roomId, minutes);
     if (!ok && roomCode) {
       const recovered = await recoverHostSecret(roomCode);
@@ -123,12 +143,12 @@ export default function RoomTimer({ roomId, roomCode, mode, expiresAt, canConfig
     }
     setBusy(false);
     if (!ok) {
-      toast.error('Durée non modifiée — rejoins la salle avec son code pour en régler la durée.');
+      setOverride(null); // revert : le label redevient l'ancienne durée
+      console.warn(`[wp_set_expiry] échec final — revert vers ${prev.mode}/${prev.expiresAt}`);
+      toast.error('Impossible de changer la durée — vérifie ta connexion puis réessaie.');
       return;
     }
     setOpen(false);
-    const nextMode: ExpiryMode = minutes === null ? 'indefinite' : 'timed';
-    const nextAt = new Date(Date.now() + (minutes ?? 52_560_000) * 60_000).toISOString();
     onChanged?.(nextMode, nextAt);
     toast.success(
       minutes === null
