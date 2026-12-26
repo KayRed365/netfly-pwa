@@ -19,12 +19,21 @@ const URL = `${PLAYER}/?embed=player&src=${encodeURIComponent(STREAM)}&kind=movi
 
 async function gotoPlayer(page) {
   await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 30000 });
-  await page.waitForTimeout(5000);
+  await page.waitForTimeout(3000);
   const ready = await page.evaluate(() => {
     const v = document.getElementById('v') as HTMLVideoElement | null;
     return { has: !!v, err: !!document.getElementById('err')?.classList.contains('on'), ui: document.documentElement.classList.contains('nf-embed-ui') };
   });
   test.skip(!ready.has || ready.err || !ready.ui, 'lecteur externe indisponible (CI sans réseau sortant)');
+  // Phase 5.3 : les options Qualité viennent du manifeste — on attend
+  // MANIFEST_PARSED (niveaux non vides) avant toute interaction. Sans ça,
+  // un CI dont le réseau amont est lent ouvre le menu sur un flux pas encore
+  // parsé → 0 option → rouge intermittent.
+  try {
+    await page.waitForFunction(() => (window.NetflyQuality?.levels?.() || []).length > 0, { timeout: 30000 });
+  } catch {
+    test.skip(true, 'niveaux qualité indisponibles (flux amont trop lent)');
+  }
   return ready;
 }
 
