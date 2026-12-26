@@ -4025,8 +4025,11 @@ http.createServer((req, res) => {
   }
   // Phase 4 (Bloc 5) — le POST groupé de l'instrumentation seek est admis
   // malgré le garde global GET/HEAD (corps ≤ 16 Ko borné dans le handler).
+  // P56 (P2-1) — idem pour le rapport de crash client (corps ≤ 8 Ko borné
+  // dans handleCrashReport).
   const isSeekMetricsPost = req.method === 'POST' && (req.url || '').startsWith('/api/v2/metrics/seek');
-  if (req.method !== 'GET' && req.method !== 'HEAD' && !isSeekMetricsPost) return send(res, 405, 'Method not allowed', { Allow: 'GET, HEAD' });
+  const isCrashReportPost = req.method === 'POST' && (req.url || '').startsWith('/api/v2/crash-report');
+  if (req.method !== 'GET' && req.method !== 'HEAD' && !isSeekMetricsPost && !isCrashReportPost) return send(res, 405, 'Method not allowed', { Allow: 'GET, HEAD' });
 
   let pathname;
   try { pathname = decodeURIComponent(new URL(req.url, 'http://x').pathname); }
