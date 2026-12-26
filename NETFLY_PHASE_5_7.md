@@ -4,6 +4,19 @@
 
 ---
 
+## 🔴 STATUT DU DÉPLOIEMENT (constaté le jour même, ~17:00)
+
+Les **9 commits sont sur GitHub `main`** (`5c120c1` — vérifié : `git log origin/main`) MAIS **Railway sert encore l'ANCIEN build** (bundle `index-DrN2P--b.js` = commit `3817230` d'avant 5.7, mesuré 50 min après le push ; double appel `/plugin-search` sans cache hit confirme l'ancien code serveur).
+
+**ACTION UTILISATEUR N°1 (avant tout test)** : ouvrir le dashboard Railway → projet netfly-pwa-temp → onglet **Deployments** :
+- si le build du commit `5c120c1` est **en file/absent** → cliquer « Deploy » ;
+- s'il a **échoué** → copier le LOG DE BUILD et le transmettre (la ligne d'erreur exacte suffit) ;
+- une fois déployé (vérifiable : `/api/v2/live/channels` doit répondre en **~400-600 Ko avec `Content-Encoding: gzip`** au lieu de 2,64 Mo), lancer les protocoles de test ci-dessous.
+
+Tant que ce déploiement n'a pas eu lieu, aucun comportement 5.7 n'est visible en prod — c'est exactement le mécanisme qui a rendu les phases 5.4/5.5 « invisibles » côté utilisateur.
+
+---
+
 ## 🆘 ACTIONS UTILISATEUR (à faire en premier)
 
 ### A-1 — Nouveaux builds EXE/APK requis (P0-3, P1-3)
