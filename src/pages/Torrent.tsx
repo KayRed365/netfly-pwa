@@ -210,7 +210,7 @@ export default function Torrent() {
       return;
     }
     // P0-4 : PLUS JAMAIS d'échec silencieux (pare-feu, lien mort, moteur busy).
-    setError('Torrent indisponible pour le moment. Vérifie ta connexion puis réessaie.');
+    setError('Torrent indisponible pour le moment. Si Windows a demandé d\u2019autoriser Netfly dans le pare-feu, accepte « Réseaux privés » puis réessaie.');
     toast.error('Torrent indisponible pour le moment. Réessaie dans un instant.');
   }
 
