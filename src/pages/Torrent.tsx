@@ -29,11 +29,19 @@ interface StremioStream {
   lang?: string;
 }
 
-/** Recherche de vrais torrents par TITRE : le BFF résout l'ID IMDb puis
+/** P1-20 : recherche de vrais torrents par TITRE en deux temps — le titre
+ *  est résolu par le catalogue (jeton nf_…) puis le BFF résout l'ID IMDb et
  *  interroge les addons (Torrentio, MediaFusion, Comet…). */
 async function searchTorrents(term: string): Promise<StremioStream[]> {
-  const r = await fetch(`/stremio-streams?q=${encodeURIComponent(term.slice(0, 100))}&kind=`, {
-    signal: AbortSignal.timeout(25_000),
+  const s = await fetch(`/api/v2/search?q=${encodeURIComponent(term.slice(0, 80))}`, {
+    signal: AbortSignal.timeout(15_000),
+  }).then((r) => r.json() as Promise<{ items?: Array<{ id?: string; kind?: string }> }>);
+  const item = (s.items || [])[0];
+  if (!item?.id) throw new Error('titre introuvable');
+  const q = new URLSearchParams({ token: item.id });
+  if (item.kind === 'series') q.set('season', '1'), q.set('episode', '1');
+  const r = await fetch(`/stremio-streams?${q.toString()}`, {
+    signal: AbortSignal.timeout(30_000),
   });
   if (!r.ok) throw new Error(`stremio HTTP ${r.status}`);
   const j = (await r.json()) as { ok?: boolean; streams?: StremioStream[] };
