@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { captureErrors, openFiche, PWA_URL, shot, skipIphone, expectFiche, setupSession, watchAndOpenSources } from './phase59-helpers';
+import { captureErrors, dismissDriveBanner, openFiche, PWA_URL, shot, skipIphone, expectFiche, setupSession, watchAndOpenSources } from './phase59-helpers';
 
 /**
  * P5.9 B-2 — clic sur une source torrent : JAMAIS d'iframe navigant vers
@@ -23,6 +23,7 @@ test('B-2a : source torrent du lecteur → modal app, jamais iframe magnet', asy
   const fiche = await openFiche(page, 'gravity falls');
   if (fiche.skip) test.skip(true, fiche.skip);
   await expectFiche(page, fiche.title);
+  await dismissDriveBanner(page);
 
   const state = await watchAndOpenSources(page);
   if (!state.opened) test.skip(true, state.reason || 'lecteur non ouvert');

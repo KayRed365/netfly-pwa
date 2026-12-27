@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { captureErrors, openFiche, PWA_URL, shot, skipIphone, expectFiche, setupSession, watchAndOpenSources, stremioCount } from './phase59-helpers';
+import { captureErrors, dismissDriveBanner, openFiche, PWA_URL, shot, skipIphone, expectFiche, setupSession, watchAndOpenSources, stremioCount } from './phase59-helpers';
 
 /**
  * P5.9 B-4 — P-Valley S2E3 : « 0 torrents » + « mobile OK, PC KO ».
@@ -38,6 +38,7 @@ test('B-4a : P-Valley S2E3 — les torrents existent (API réelle) et sont list�
   const fiche = await openFiche(page, 'p-valley');
   if (fiche.skip) test.skip(true, fiche.skip);
   await expectFiche(page, fiche.title);
+  await dismissDriveBanner(page);
   const state = await watchAndOpenSources(page);
   if (!state.opened) test.skip(true, state.reason || 'lecteur non ouvert');
 
@@ -65,6 +66,7 @@ test.describe('B-4b — parité mobile / desktop sur le MÊME titre', () => {
       const fiche = await openFiche(page, 'p-valley');
       if (fiche.skip) test.skip(true, fiche.skip);
       await expectFiche(page, fiche.title);
+      await dismissDriveBanner(page);
 
       const reg = page.getByRole('button', { name: /^Regarder/ }).first();
       if (!(await reg.count())) test.skip(true, 'aucun bouton Regarder (titre sans source aujourd\'hui)');

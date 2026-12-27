@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { PWA_URL, shot, skipIphone } from './phase59-helpers';
+import { shot, skipIphone, visit } from './phase59-helpers';
 
 /**
  * P5.9 B-8 — presse-papiers Android + « Télécharger » d'un torrent.
@@ -22,8 +22,7 @@ test.use({ permissions: ['clipboard-read', 'clipboard-write'] });
 
 test('B-8b : « Coller un magnet » lit RÉELLEMENT le presse-papiers (Pixel 7)', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name === 'iphone', 'webkit rig : voir rapport');
-  await page.goto(`${PWA_URL()}/torrent`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('[data-testid="torrent-page"]', { timeout: 30_000 });
+  await visit(page, '/torrent', { wait: '[data-testid="torrent-page"]' });
 
   const magnet = 'magnet:?xt=urn:btih:DD8255ECDC7CA55FB0BBF81323D87062DB1F6D1C&dn=Big+Buck+Bunny';
   await page.evaluate((m) => navigator.clipboard.writeText(m), magnet);
@@ -42,7 +41,7 @@ test('B-8b : « Coller un magnet » lit RÉELLEMENT le presse-papiers (Pixel 7)'
 
 test('B-8a : clic Télécharger d\'un torrent — réaction visible, UI reste utilisable', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name === 'iphone', 'webkit rig : voir rapport');
-  await page.goto(`${PWA_URL()}/torrent`, { waitUntil: 'domcontentloaded' });
+  await visit(page, '/torrent', { wait: '[data-testid="torrent-page"]' });
   await page.getByTestId('downloads-input').fill('hexed');
   await page.keyboard.press('Enter');
   await page.waitForSelector('[data-testid="torrent-result-row"]', { timeout: 60_000 });

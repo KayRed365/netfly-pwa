@@ -4,6 +4,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test, expect, type Page, type TestInfo } from '@playwright/test';
 import {
   createRealAccount,
@@ -13,7 +14,8 @@ import {
   type RealAccount,
 } from './helpers-real';
 
-export const ART = path.resolve(__dirname, '../../artifacts/phase59');
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+export const ART = path.resolve(HERE, '../../artifacts/phase59');
 
 /** Prépare le dossier des captures (une par étape, preuve visuelle obligatoire). */
 export function art(): string {
@@ -52,6 +54,42 @@ export async function setupSession(page: Page): Promise<RealAccount> {
   const acc = await sharedAccount();
   await installRealSession(page, acc.token, acc.profile);
   return acc;
+}
+
+/**
+ * Visiteur réel non connecté : terms acceptés + promo fermée (l'équivalent
+ * exact des deux clics que fait un vrai utilisateur à la première visite).
+ * Sans ça, la popup AppPromo (1,2 s après le boot) recouvre la page et les
+ * clics tombent dans le dialog — comportement observé au run B-8 du 27/12.
+ */
+export function guestInit(page: Page): void {
+  page.addInitScript(() => {
+    try {
+      localStorage.setItem('netfly.terms.accepted', '2026-12-09');
+      localStorage.setItem('nf_app_promo_off', '1');
+    } catch { /* stockage indisponible */ }
+  });
+}
+
+/** Navigation « vraie visite » avec les gates passées comme un utilisateur. */
+export async function visit(page: Page, path: string, opts: { wait?: string } = {}): Promise<void> {
+  guestInit(page);
+  await page.goto(`${PWA_URL()}${path}`, { waitUntil: 'domcontentloaded' });
+  if (opts.wait) await page.waitForSelector(opts.wait, { timeout: 45_000 });
+}
+
+/**
+ * La bannière « Connecter votre Google Drive » recouvre le haut de page au
+ * boot d'un compte neuf : un vrai utilisateur clique « Plus tard ». Le test
+ * fait pareil — sinon les clics fiche tombent sous la bannière.
+ */
+export async function dismissDriveBanner(page: Page): Promise<void> {
+  const later = page.getByRole('button', { name: /^Plus tard$/ });
+  for (let i = 0; i < 3; i++) {
+    if ((await later.count()) === 0) return;
+    try { await later.first().click({ timeout: 2500 }); } catch { return; }
+    await page.waitForTimeout(400);
+  }
 }
 
 /* ----------------------------- Navigation réelle ----------------------------- */

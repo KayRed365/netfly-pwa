@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { PWA_URL, shot, skipIphone } from './phase59-helpers';
+import { shot, skipIphone, visit } from './phase59-helpers';
 
 /**
  * P5.9 B-7 — torrents « spiderman » : d'un coup d'œil, TOUS les drapeaux
@@ -20,8 +20,7 @@ import { PWA_URL, shot, skipIphone } from './phase59-helpers';
 test.beforeEach(({ }, testInfo) => skipIphone(testInfo));
 
 test('B-7 : chaque torrent « spiderman » affiche drapeaux + badges langue/sous-titres', async ({ page }) => {
-  await page.goto(`${PWA_URL()}/torrent`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('[data-testid="torrent-page"]', { timeout: 30_000 });
+  await visit(page, '/torrent', { wait: '[data-testid="torrent-page"]' });
 
   await page.getByTestId('downloads-input').fill('spiderman');
   await page.keyboard.press('Enter');

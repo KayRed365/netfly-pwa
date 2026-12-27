@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { PWA_URL, shot, skipIphone } from './phase59-helpers';
+import { PWA_URL, shot, skipIphone, visit } from './phase59-helpers';
 
 /**
  * P5.9 B-6 — Live TV : contradictions de statut dans le hero
@@ -21,8 +21,7 @@ test('B-6 : hero Live TV — aucun statut contradictoire, « aucune chaîne » v
   const st = await fetch(`${PWA_URL()}/health`, { signal: AbortSignal.timeout(20_000) }).then((r) => r.ok).catch(() => false);
   if (!st) test.skip(true, 'prod injoignable');
 
-  await page.goto(`${PWA_URL()}/live`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('[data-testid="live-events-hero"], [data-testid="live-hero"]', { timeout: 45_000 });
+  await visit(page, '/live', { wait: '[data-testid="live-events-hero"], [data-testid="live-hero"]' });
   await page.waitForTimeout(4000); // rotations du hero + remplissage des rangées
   await shot(page, 'B6-live-hero.png');
 

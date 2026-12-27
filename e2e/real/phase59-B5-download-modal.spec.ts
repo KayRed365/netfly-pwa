@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { captureErrors, openFiche, shot, skipIphone, expectFiche, setupSession } from './phase59-helpers';
+import { captureErrors, dismissDriveBanner, openFiche, shot, skipIphone, expectFiche, setupSession } from './phase59-helpers';
 
 /**
  * P5.9 B-5 — « Télécharger → streaming uniquement » (P-Valley S2E3).
@@ -24,6 +24,7 @@ for (const projet of ['android', 'desktop-chromium'] as const) {
     const fiche = await openFiche(page, 'gravity falls');
     if (fiche.skip) test.skip(true, fiche.skip);
     await expectFiche(page, fiche.title);
+    await dismissDriveBanner(page);
 
     // Bouton « Télécharger » de l'épisode 1 (P1-14 : par épisode, pas racine).
     const dlEp = page.getByTestId('episode-download-1');

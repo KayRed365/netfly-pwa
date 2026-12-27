@@ -1656,18 +1656,11 @@ async function handleStremioStreams(req, res) {
   const season = Math.max(1, Number(q.get('season')) || 1);
   const episode = Math.max(1, Number(q.get('episode')) || 1);
   const token = (q.get('token') || '').slice(0, 80);
-  // P57 P0-1 : cache serveur 6 h par (imdb:type:s:e) — les listes torrent sont
-  // quasi stables (seeders varient, pas le contenu) et les addons publics
-  // (Torrentio/MediaFusion/Comet) sont rate-limités ; mesuré prod 26/12 :
-  // 0,7 s chaud vs ~5-12 s froid × 3 addons.
-  const cacheKey = `st|${imdb}:${type}:${season}:${episode}`;
-  const cachedStreams = resolveCacheGet(cacheKey);
-  if (cachedStreams) {
-    console.log(`[stremio] cache hit ${imdb} S${season}E${episode} → ${cachedStreams.count} torrent(s)`);
-    return send(res, 200, JSON.stringify({ ...cachedStreams, cached: true }), cors);
-  }
-  // token nf_ → imdb via l'API upstream (résolution server-side, la clé ne
-  // quitte jamais le serveur). Un échec amont est non bloquant si imdb= fourni.
+  // P5.9 (27/12, trouvé par l'E2E B-5) — la résolution token→imdb DOIT se
+  // faire AVANT le calcul de la clé de cache : avec token seul (modal
+  // Télécharger), imdb='' et la clé `st|:series:1:1` était PARTAGÉE par tous
+  // les titres — Spider-Man servi pour Gravity Falls, Vikings pour Autre…
+  // Empoisonnement du cache 6 h, bouton Télécharger désactivé côté fiche.
   if (!imdb && token && API_UPSTREAM && API_KEY) {
     try {
       const r = await fetch(`${API_UPSTREAM}/v2/title/${encodeURIComponent(token)}/external`, {
@@ -1679,6 +1672,16 @@ async function handleStremioStreams(req, res) {
         if (j?.kind) type = j.kind === 'series' ? 'series' : 'movie';
       }
     } catch { /* résolution amont indisponible : imdb= requis dans ce cas */ }
+  }
+  // P57 P0-1 : cache serveur 6 h par (imdb:type:s:e) — les listes torrent sont
+  // quasi stables (seeders varient, pas le contenu) et les addons publics
+  // (Torrentio/MediaFusion/Comet) sont rate-limités ; mesuré prod 26/12 :
+  // 0,7 s chaud vs ~5-12 s froid × 3 addons.
+  const cacheKey = `st|${imdb}:${type}:${season}:${episode}`;
+  const cachedStreams = resolveCacheGet(cacheKey);
+  if (cachedStreams) {
+    console.log(`[stremio] cache hit ${imdb} S${season}E${episode} → ${cachedStreams.count} torrent(s)`);
+    return send(res, 200, JSON.stringify({ ...cachedStreams, cached: true }), cors);
   }
   if (!/^tt\d{5,12}$/.test(imdb)) return send(res, 400, JSON.stringify({ ok: false, error: 'imdb introuvable (token illisible ou amont indisponible)' }), cors);
   const streamPath = type === 'movie' ? `stream/movie/${imdb}.json` : `stream/series/${imdb}:${season}:${episode}.json`;
