@@ -26,9 +26,13 @@ for (const projet of ['android', 'desktop-chromium'] as const) {
     await expectFiche(page, fiche.title);
     await dismissDriveBanner(page);
 
-    // Bouton « Télécharger » de l'épisode 1 (P1-14 : par épisode, pas racine).
+    // Bouton « Télécharger » de l'épisode 1 (P1-14 : par épisode) — la liste
+    // d'épisodes arrive paresseusement (fetch fiches) : attente BORNÉE avant
+    // le check de présence, sinon le test skip sur un DOM pas encore peint
+    // (les 2 skips observés au run 02:10).
     const dlEp = page.getByTestId('episode-download-1');
-    if (!(await dlEp.count())) test.skip(true, 'épisode 1 sans bouton Télécharger (épisode non diffusé / pas de source)');
+    await dlEp.first().waitFor({ state: 'visible', timeout: 30_000 }).catch(() => null);
+    if (!(await dlEp.count())) test.skip(true, 'épisode 1 sans bouton Télécharger après 30 s (épisodes non rendus / non diffusés aujourd\'hui)');
     await dlEp.first().click();
     await page.waitForSelector('[data-testid="download-modal"]', { timeout: 15_000 });
     await shot(page, `B5-modal-ouvert-${projet}.png`);

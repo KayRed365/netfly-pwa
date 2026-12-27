@@ -76,7 +76,7 @@
 ### ⚠️ B-5 — Modal Télécharger « streaming uniquement » — **BUG DE PROD CORRIGÉ + DÉPLOYÉ ; re-run UI à relancer**
 - **Test** : `phase59-B5-download-modal.spec.ts`
 - **Résultat de la session** : les 4 exécutions ont reproduit le bug utilisateur EN CAPTURE (modal sans option torrent, « Cette source est en streaming uniquement », bouton désactivé — snapshots dans `test-results/*B5*/error-context.md`) → diagnostic → **2 bugs de prod trouvés et réparés** (🔧 2 cache empoisonné + 🔧 3 props non passées) → **vérification API en prod OK** (82 torrents Gravity Falls S1E1 via l'appel exact du modal).
-- **Re-run final** : 2 SKIPS — le bouton `episode-download-1` n'était pas rendu au moment du check (fiche/épisodes paresseux) ; plus de budget session pour relancer. **Commande à relancer** : `npx playwright test -c playwright.prod.config.ts --project=android --project=desktop-chromium phase59-B5`.
+- **Re-runs** : run2 = 2 SKIPS (bouton `episode-download-1` non rendu au check) ; run3 (attente 30 s ajoutée) = 1 FAILED + 1 SKIP sur desktop — le modal s'ouvre sur la fiche entièrement rendue mais une assertion reste rouge : **à déboguer à la prochaine session** (hypothèse : état du modal après fix props — le fix prod est vérifié côté API ; le contrat UI reste à verrouiller). **Commande** : `npx playwright test -c playwright.prod.config.ts --project=android --project=desktop-chromium phase59-B5`.
 - **Captures** : `B5-modal-ouvert-android.png`, `B5-sources-pretes-android.png`, `B5-modal-ouvert-desktop-chromium.png`, `B5-sources-pretes-desktop-chromium.png`.
 
 ### ⏳ B-4 / B-3 — écrits, exécution interrompue par le budget de session
