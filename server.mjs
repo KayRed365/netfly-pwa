@@ -2,6 +2,12 @@
 // Remplace `npx -y serve -s dist`, qui téléchargeait un paquet npm à CHAQUE démarrage de conteneur.
 // Aucune dépendance : uniquement des modules Node intégrés, donc rien à installer et rien à auditer.
 import http from 'node:http';
+// P5.9 (fix déploiement, 27/12) : `fs` était UTILISÉ partout (fs.existsSync(INDEX)
+// au boot, fs.readFileSync du cache plugins P57, purge disque…) mais JAMAIS
+// importé — chaque build Railway depuis la 5.7 crashait au boot
+// (ReferenceError: fs is not defined) et Railway restait sur un vieux build.
+// Cause racine du « les fixes n'arrivent jamais en prod ».
+import fs from 'node:fs';
 import path from 'node:path';
 import dns from 'node:dns/promises';
 import net from 'node:net';
