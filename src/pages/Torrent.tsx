@@ -19,6 +19,9 @@ import {
 } from '@/lib/my-torrents';
 import { downloadsList, downloadsDelete, downloadStart, downloadStatus, playOffline, type DownloadEntry, type DownloadStatus } from '@/lib/downloads-store';
 import { CountryFlag } from '@/components/ui/channel-card';
+// P5.9 B-7 : parseur extrait en module PUR (src/lib/torrent-parse.ts) pour
+// être testé unitairement — même comportement, mêmes jetons.
+import { parseStremioTitle, isFrAudioToken } from '@/lib/torrent-parse';
 
 /** Résultat Stremio/Torrentio renvoyé par le BFF (/stremio-streams). */
 interface StremioStream {
@@ -52,110 +55,9 @@ async function searchTorrents(term: string): Promise<StremioStream[]> {
 
 /** P56 (P1-1) — les addons Stremio empilent dans `title` plusieurs LIGNES :
  *  nom, « 👤 912 », « 💾 26.28 GB », « 💻 ThePirateBay GB / IT / CH » (pays).
- *  Le tout était affiché en texte brut sur UNE ligne qui débordait de la carte
- *  (capture PWA « spiderman » : pays hors cadre, boutons inatteignables).
- *  Ce parseur sépare : nom propre, taille, tracker, codes pays.
- *
- *  P57 P1-1 (26/12) — LES INFOS PERDUES SONT RESTAURÉES : le fix 5.6 ne
- *  lisait QUE les pays de la ligne tracker. Les langues audio (VF, VFF, VFQ,
- *  VOSTFR, TRUEFRENCH, MULTI, DUAL, DUBBED…), les sous-titres (SUBFRENCH,
- *  SUBFR, SUB, MULTI SUB) et les drapeaux de langues sont de nouveau extraits
- *  du nom du torrent — d'un coup d'œil, l'utilisateur sait si le torrent est
- *  doublé FR, sous-titré, et de quels pays il vient. */
-export interface TorrentDisplay {
-  name: string;
-  seeders?: number;
-  size?: string;
-  tracker?: string;
-  countries: string[];
-  /** P57 P1-1 : langues AUDIO détectées (VF, VFF, VFQ, VOSTFR, MULTI…) —
-   *  ordre de priorité : première occurrence du nom d'abord. */
-  audio: string[];
-  /** P57 P1-1 : sous-titres détectés (SUBFRENCH, SUBFR, SUB, MULTI SUB). */
-  subs: string[];
-  /** P57 P1-1 : codes pays dérivés des langues détectées (VF → FR,
-   *  VO/ENG → GB) — drapeaux affichés à côté de ceux du tracker. */
-  langCountries: string[];
-}
+ *  P5.9 B-7 : le parseur vit désormais dans src/lib/torrent-parse.ts
+ *  (module pur, testé unitairement) — importé plus haut. */
 
-/** Jetons AUDIO reconnus → code de drapeau. Le premier match du nom gagne la
- *  priorité d'affichage ; « MULTI » implique FR + EN (doublage + VO). */
-const AUDIO_TOKENS: Array<[RegExp, string, string | null]> = [
-  [/\bVOSTFR\b/i, 'VOSTFR', 'FR'],
-  [/\bTRUEFRENCH\b/i, 'TRUEFRENCH', 'FR'],
-  [/\bVFF\b/i, 'VFF', 'FR'],
-  [/\bVFQ\b/i, 'VFQ', 'FR'],
-  [/\bVFI\b/i, 'VFI', 'FR'],
-  [/\bFRENCH\b/i, 'FRENCH', 'FR'],
-  [/\bFRAN[CG]AIS\b/i, 'FRENCH', 'FR'],
-  [/\bMULTI\b/i, 'MULTI', 'FR'],
-  [/\bDUAL(?:\s*AUDIO)?\b/i, 'DUAL', 'GB'],
-  [/\bDUBBED?\b/i, 'DUB', 'GB'],
-  [/\bENGLISH\b/i, 'ENG', 'GB'],
-  [/\bENG\b/i, 'ENG', 'GB'],
-  [/\bVOST(?:\b|ANG)/i, 'VOST', 'GB'],
-  [/\bVO\b/i, 'VO', 'GB'],
-];
-
-const SUB_TOKENS: Array<[RegExp, string]> = [
-  [/\bSUB\s?FRENCH\b/i, 'SUB-FR'],
-  [/\bSUBFRENCH\b/i, 'SUB-FR'],
-  [/\bSUB\s?FR\b/i, 'SUB-FR'],
-  [/\bMULTI\s*SUBS?\b/i, 'MULTI SUB'],
-  [/\bSUBS?\b/i, 'SUB'],
-  [/\bSOUS[-\s]?TITR[ÉE]S?\b/i, 'SUB'],
-];
-
-export function parseStremioTitle(raw: string): TorrentDisplay {
-  const lines = String(raw || '').split('\n').map((s) => s.trim()).filter(Boolean);
-  const name = (lines[0] || 'Torrent').replace(/\s+/g, ' ').trim() || 'Torrent';
-  let seeders: number | undefined;
-  let size: string | undefined;
-  let tracker: string | undefined;
-  const countries: string[] = [];
-  for (const line of lines.slice(1)) {
-    if (seeders === undefined) {
-      const sm = /\uD83D\uDC64\s*([\d\s\u202f]+)\s*(?:seeders?)?/i.exec(line) || /([\d\s\u202f]+)\s*seeders?/i.exec(line);
-      if (sm) seeders = Number(sm[1].replace(/[\s\u202f]/g, '')) || undefined;
-    }
-    if (!size) {
-      const zm = /\uD83D\uDCBE\s*([\d.]+\s*[KMGT]B)/i.exec(line) || /\b(\d[\d.]+\s*[KMGT]B)\b/i.exec(line);
-      if (zm) size = zm[1].toUpperCase();
-    }
-    const cm = /(?:\uD83D\uDCBB|\u2699\uFE0F?|\uD83D\uDD27)\s*(.+)$/.exec(line) || /^\s*(ThePirateBay|TorrentGalaxy|1337x|YTS|RARBG|KickassTorrents|Torrentio)\b(.*)$/.exec(line);
-    if (cm && !tracker) {
-      // Les codes pays partagent la ligne du tracker (« 💻 ThePirateBay GB / IT »)
-      // — on découpe la LIGNE ENTIÈRE, pas seulement le premier groupe.
-      const parts = line.split(/[\s/|]+/).map((p) => p.trim()).filter(Boolean);
-      const codes = parts.filter((p) => /^[A-Z]{2}$/.test(p));
-      tracker = parts.find((p) => !/^[A-Z]{2}$/.test(p) && !/^(?:\uD83D\uDCBB|\u2699|\uD83D\uDD27)$/.test(p));
-      countries.push(...codes);
-    }
-  }
-  // P57 P1-1 : langues audio + sous-titres, lues sur le NOM (et les lignes
-  // méta — certains addons les répètent). Première occurrence = prioritaire.
-  const haystack = `${name} ${lines.slice(1).join(' ')}`;
-  const audio: Array<{ token: string; flag: string | null }> = [];
-  for (const [re, token, flag] of AUDIO_TOKENS) {
-    if (re.test(haystack) && !audio.some((a) => a.token === token)) audio.push({ token, flag });
-  }
-  const subs: string[] = [];
-  for (const [re, token] of SUB_TOKENS) {
-    if (re.test(haystack) && !subs.includes(token)) subs.push(token);
-  }
-  // Drapeaux dérivés des langues : VF/VFF/VOSTFR/MULTI → FR, VO/ENG → GB.
-  const langCountries = audio.map((a) => a.flag).filter((f): f is string => !!f);
-  return {
-    name,
-    seeders,
-    size,
-    tracker,
-    countries: [...new Set(countries)],
-    audio: audio.map((a) => a.token),
-    subs,
-    langCountries: [...new Set(langCountries)],
-  };
-}
 
 /** P1-6 (Phase 5.5) : bouton « Coller » RÉEL — navigator.clipboard.readText,
  *  avec repli clavier (focus du champ) si la WebView Android refuse. */
@@ -528,24 +430,27 @@ export default function Torrent() {
                       {/* P57 P1-1 : TOUS les drapeaux en un coup d'œil — pays du
                           tracker (GB / IT / CH…) PUIS langues déduites (VF → FR,
                           VO → GB). Tooltip = nom complet du torrent. */}
+                      {/* P5.9 B-7 : chaque drapeau est ciblable par le test
+                          E2E (data-testid="flag", un par code). */}
                       {(disp.countries.length > 0 || disp.langCountries.length > 0) && (
                         <span className="inline-flex items-center gap-1" title={`${disp.countries.concat(disp.langCountries).join(', ')}`}>
-                          {disp.countries.slice(0, 5).map((c) => <CountryFlag key={`c-${c}`} code={c} size="sm" />)}
-                          {disp.langCountries.slice(0, 3).map((c) => <CountryFlag key={`l-${c}`} code={c} size="sm" />)}
+                          {disp.countries.slice(0, 5).map((c) => <span key={`c-${c}`} data-testid="flag"><CountryFlag code={c} size="sm" /></span>)}
+                          {disp.langCountries.slice(0, 3).map((c) => <span key={`l-${c}`} data-testid="flag"><CountryFlag code={c} size="sm" /></span>)}
                         </span>
                       )}
                       {/* P57 P1-1 : langues AUDIO (VF, VOSTFR, MULTI, DUAL…) —
-                          la réponse à « où sont passées les infos ? ». */}
+                          badge-fr pour les jetons doublage FR, badge-audio sinon
+                          (P5.9 B-7). */}
                       {disp.audio.length > 0 && (
                         <span className="inline-flex flex-wrap items-center gap-1" title={`Audio : ${disp.audio.join(', ')}`}>
                           {disp.audio.slice(0, 3).map((a) => (
-                            <span key={a} className="rounded-full border border-white/15 bg-white/10 px-2 py-0.5 font-semibold text-white/80">{a}</span>
+                            <span key={a} data-testid={isFrAudioToken(a) ? 'badge-fr' : 'badge-audio'} className="rounded-full border border-white/15 bg-white/10 px-2 py-0.5 font-semibold text-white/80">{a}</span>
                           ))}
                         </span>
                       )}
                       {/* P57 P1-1 : sous-titres détectés (badge explicite). */}
                       {disp.subs.length > 0 && (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/10 px-2 py-0.5 text-white/70" title={`Sous-titres : ${disp.subs.join(', ')}`}>
+                        <span data-testid="badge-sub" className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/10 px-2 py-0.5 text-white/70" title={`Sous-titres : ${disp.subs.join(', ')}`}>
                           <Captions className="h-3.5 w-3.5" strokeWidth={1.75} />
                           {disp.subs.includes('SUB-FR') ? 'Sous-titres FR' : disp.subs[0]}
                         </span>
@@ -668,8 +573,9 @@ export default function Torrent() {
                           : fmtSize(d.size_bytes)}
                     </p>
                     {/* P56 (P1-3) : barre réelle quand le total est connu,
-                        indéterminée (balayage) sinon — jamais de faux %. */}
-                    <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-white/10">
+                        indéterminée (balayage) sinon — jamais de faux %.
+                        P5.9 B-8 : ciblée par l'E2E (download-progress). */}
+                    <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-white/10" data-testid="download-progress">
                       {pct !== null ? (
                         <div className="h-full rounded-full bg-[var(--gold-solid,#d2ae6d)]" style={{ width: `${pct}%` }} />
                       ) : (
