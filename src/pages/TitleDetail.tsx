@@ -1011,6 +1011,13 @@ export default function TitleDetail() {
           subtitle={dlEpisode !== null ? `Saison ${season} · Épisode ${String(dlEpisode).padStart(2, '0')}` : [view.year, formatRuntime(view.runtime_minutes)].filter(Boolean).join(' · ')}
           runtimeMinutes={dlEpisode !== null ? 45 : view.runtime_minutes}
           getOptions={getDownloadOptions(dlEpisode)}
+          // P5.9 (trouvé par l'E2E B-5, 27/12) : token/season/episode NE
+          // RICHAIENT JAMAIS au modal — son bras torrent (/stremio-streams)
+          // ne partait jamais, le modal ne montrait QUE les HLS et passait
+          // tout en « streaming uniquement » + bouton désactivé.
+          token={token}
+          season={season ?? undefined}
+          episode={dlEpisode ?? undefined}
           onClose={() => setDlOpen(false)}
         />
       )}
