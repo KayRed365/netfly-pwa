@@ -47,6 +47,9 @@ import { resolveImdbId, stremioStreams, torrentLabel, type StremioTorrent } from
 // « Bientôt disponible » est INTERDITE — c'est elle qui mentait sur Vikings
 // (modal dès t+4,8 s alors que Movix livrait 10 sources à t+40 s).
 import { liveCascadeState } from '@/lib/plugin-sources';
+// P0-1 Fix 1.2 (5.11) — logs in-app + bouton « Copier les logs » de la carte d'échec.
+import { copyRecentLogs, logDiag } from '@/lib/telemetry';
+import { toast } from 'sonner';
 
 /**
  * Pont unique vers le Netfly Player (service séparé). Utilisé partout :
@@ -314,13 +317,14 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // CHANTIER 14 (mission 19/12, PREUVE 4) : journal de routage MKV — prouve
   // que la source conteneur MKV est bien vue et routée selon le shell :
   // pwa (badge + modal, jamais décodée dans le navigateur) / exe (mpv) / apk (ExoPlayer).
+  const menuState=useState(false);const menu=menuState[0],setMenu=menuState[1];
   const mkvLoggedRef=useRef<Set<string>>(new Set());
   useEffect(()=>{
     for(const s of base){
       if(!isMkvSource(s.url)||mkvLoggedRef.current.has(s.url))continue;
       mkvLoggedRef.current.add(s.url);
       const route=isAndroidShell()?'apk':isNativeShell()?'exe':'pwa';
-      console.log(`[mkv] source=${s.url.slice(0,120)} route=${route} decodable=${webCanDecodeMkv?'oui':'non (navigateur)'}`);
+      console.log(`\u005bmkv] source=${s.url.slice(0,120)} route=${route} decodable=${webCanDecodeMkv?'oui':'non (navigateur)'}`);
     }
   },[base]);
   const [idx,setIdx]=useState(0),idxRef=useRef(0),[view,setView]=useState<View>('player'),viewRef=useRef<View>('player');
@@ -351,7 +355,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     })().catch(()=>{/* silencieux : les sources directes restent prioritaires */});
     return()=>ctrl.abort();
   },[view,kind,titleToken,title,season,episode]);
-  const [playerIdx,setPlayerIdx]=useState(0),playerAlive=useRef(false),[failed,setFailed]=useState(false),[cinema,setCinema]=useState(false),[menu,setMenu]=useState(false),[nonce,setNonce]=useState(0),[realHeight,setRealHeight]=useState(0);
+  const [playerIdx,setPlayerIdx]=useState(0),playerAlive=useRef(false),[failed,setFailed]=useState(false),[cinema,setCinema]=useState(false),[nonce,setNonce]=useState(0),[realHeight,setRealHeight]=useState(0);
   // PHASE 7.1 (QA 2026-12) : sources « client-power » retirées hors app native
   // (extractors.ts émet netfly:native-sources-dropped) — bandeau explicite
   // « nécessite l'application native » + bouton APK, jamais une perte muette.
@@ -446,7 +450,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   const [audioPanel,setAudioPanel]=useState(false);
   // CHANTIER 14 (mission MKV) : clic sur une source MKV hors shell natif ->
   // modal explicite « application native requise » + lien APK (jamais muet).
-  const [mkvModal,setMkvModal]=useState(false);
+  const mkvModalState=useState(false);const mkvModal=mkvModalState[0],setMkvModal=mkvModalState[1];
   const [audioMix,setAudioMix]=useState<AudioMixState|null>(null);
   const [audioBusy,setAudioBusy]=useState('');
   // P0-5 (mission régression 19/12) : barre de progression réelle — octets
@@ -738,8 +742,13 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     // Range). Hors natif, les torrents ne sont même pas dans la liste.
     const torrentCandidate=listRef.current[startI];
     if(torrentCandidate&&isTorrentUrl(torrentCandidate.url)){
+      // P0-1 Fix 1.2 (5.11) : chaque étape du démarrage torrent est journalisée
+      // dans le buffer in-app (Paramètres → Logs / carte d'échec → Copier les
+      // logs) — diagnostic SANS ADB ni PowerShell.
+      logDiag('torrent', 'invoke torrent_add → pending', { source: torrentCandidate.url.slice(0, 80) });
       const got=await resolveTorrentStream(torrentCandidate.url,title);
       if(got){
+        logDiag('torrent', 'invoke torrent_add → ok', { infoHash: got.infoHash, streamUrl: got.streamUrl.slice(0, 60) });
         // P57 P0-2 (26/12) — LE TORRENT JOUE IMMÉDIATEMENT. L'ancien code se
         // contentait de setExtracted puis retombait dans la boucle while qui
         // relisait listRef.current[i] AVANT le flush React (l'URL y était
@@ -774,6 +783,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         setViewBoth('player');
         return;
       } else {
+        logDiag('torrent', 'invoke torrent_add → échec', { source: torrentCandidate.url.slice(0, 80), native: isNativeShell() });
         console.warn(`[torrent] résolution impossible pour « ${torrentCandidate.label||'Torrent'} » — bascule vers la source suivante`);
         lastTorrentRef.current=false;setTorrentStarting(false);
         let j=startI+1;
@@ -975,7 +985,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // jamais (runs 49991058361 / 50000806037).
   const msgDepsRef=useRef({go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,probeThenPush,answerSkip,answerSubtitles,answerAudio,persistSubPrefs,onNextEpisode,ref});
   msgDepsRef.current={go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,probeThenPush,answerSkip,answerSubtitles,answerAudio,persistSubPrefs,onNextEpisode,ref};
-  useEffect(()=>{const onMsg=(e:MessageEvent)=>{if(!isPlayerMessage(e))return;const m=e.data as unknown as Record<string,unknown>&{netfly:string};const D=msgDepsRef.current;const {go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,probeThenPush,answerSkip,answerSubtitles,answerAudio,persistSubPrefs,onNextEpisode,ref}=D;onMessage?.(m);switch(m.netfly){case'mounted':case'ui-ready':playerAlive.current=true;pushSources();probeThenPush();postToPlayer(ref.current,{netfly:'host-chrome',top:cinemaRef.current});break;case'ready':case'playing':playerAlive.current=true;clearWatchdog();setTorrentStarting(false);pausedRef.current=false;keepTime(m.t);{const cur=list[idxRef.current];if(cur)markAlive(cur.url);}lastGoodIdx.current=idxRef.current;if(m.netfly==='ready')pushSources();audioCtlRef.current?.resume();break;case'source-resolution':{const mi=Number((m as {i?:unknown}).i);const j=(Number.isFinite(mi)&&mi>=0&&mi<list.length)?mi:idxRef.current;const cur=list[j];const h=Number(m.height);if(cur&&h>0){recordMeasuredHeight(cur.url,h);markAlive(cur.url);setRealHeight(h);
+  useEffect(()=>{const onMsg=(e:MessageEvent)=>{if(!isPlayerMessage(e))return;const m=e.data as unknown as Record<string,unknown>&{netfly:string};const D=msgDepsRef.current;const {go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,probeThenPush,answerSkip,answerSubtitles,answerAudio,persistSubPrefs,onNextEpisode,ref}=D;onMessage?.(m);switch(m.netfly){case'mounted':case'ui-ready':playerAlive.current=true;pushSources();probeThenPush();postToPlayer(ref.current,{netfly:'host-chrome',top:cinemaRef.current});break;case'ready':case'playing':playerAlive.current=true;clearWatchdog();setTorrentStarting(false);pausedRef.current=false;liveSeenActivity();keepTime(m.t);{const cur=list[idxRef.current];if(cur)markAlive(cur.url);}lastGoodIdx.current=idxRef.current;if(m.netfly==='ready')pushSources();audioCtlRef.current?.resume();break;case'source-resolution':{const mi=Number((m as {i?:unknown}).i);const j=(Number.isFinite(mi)&&mi>=0&&mi<list.length)?mi:idxRef.current;const cur=list[j];const h=Number(m.height);if(cur&&h>0){recordMeasuredHeight(cur.url,h);markAlive(cur.url);setRealHeight(h);
         // PHASE 2.2 (QA réelle 2026-12) — LE LABEL NE DOIT PLUS MENTIR. La
         // résolution annoncée vient du manifeste (RESOLUTION=WxH), qui peut
         // déclarer 1080p pour un flux encodé en 360p. On compare la hauteur
@@ -985,7 +995,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         if(declared&&Math.abs(declared-h)>Math.max(48,Math.round(declared*0.12))){
           console.warn(`[quality-mismatch] source=${cur.label||''} url=${cur.url} label=${declared}p actual=${h}p`);
         }
-        pushSources();}break;}case'pick':{const i=Number(m.i);if(Number.isFinite(i)&&i>=0&&i<list.length)go(i);break;}case'skip-need':answerSkip(Number(m.d)||0);seekOnSkipRequested(Number(m.d)||0);break;case'subtitle-need':answerSubtitles();break;case'audio-need':answerAudio();break;case'sub-prefs':persistSubPrefs(m as {offset?:unknown;posX?:unknown;posY?:unknown});break;case'next-episode':onNextEpisode?.();break;case'watchparty':onWatchParty?.();break;case'seek-start':seekOnSeekStart(Number(m.t)||0);break;case'first-frame':ttffOnFirstFrame(Number(m.ms)||0,(m.live?'live':'vod'));break;case'progress':keepTime(m.t);seekOnProgress(Number(m.t)||0);onProgress?.(Number(m.t)||0,(m.d as number|null)??null);break;case'seeked':case'pause':keepTime(m.t);if(m.netfly!=='pause')seekOnSeeked(Number(m.t)||0);if(m.netfly==='pause'){pausedRef.current=true;audioCtlRef.current?.pause();}else{pausedRef.current=false;audioCtlRef.current?.seek(Number(m.t)||undefined);}break;case'ended':audioCtlRef.current?.stop();onEnded?.();break;case'error':audioCtlRef.current?.pause();keepTime(m.t);if(pausedRef.current){console.warn('[error] ignoré pendant la pause (stall réseau) — le lecteur n\'est pas réinitialisé');break;}{const cur=list[idxRef.current];if(cur){markDeadVerified(cur.url);console.warn(`[play-fail] source=${cur.label||'Source '+(idxRef.current+1)} url=${cur.url} status=${(m as {code?:string}).code||''} reason=player-media-error`);}}seekOnError();if(viewRef.current==='player')next();break;case'close':onClose();break;}};window.addEventListener('message',onMsg);return()=>window.removeEventListener('message',onMsg);
+        pushSources();}break;}case'pick':{const i=Number(m.i);if(Number.isFinite(i)&&i>=0&&i<list.length)go(i);break;}case'skip-need':answerSkip(Number(m.d)||0);seekOnSkipRequested(Number(m.d)||0);break;case'subtitle-need':answerSubtitles();break;case'audio-need':answerAudio();break;case'sub-prefs':persistSubPrefs(m as {offset?:unknown;posX?:unknown;posY?:unknown});break;case'next-episode':onNextEpisode?.();break;case'watchparty':onWatchParty?.();break;case'seek-start':seekOnSeekStart(Number(m.t)||0);break;case'first-frame':ttffOnFirstFrame(Number(m.ms)||0,(m.live?'live':'vod'));break;case'progress':keepTime(m.t);if(kind==='live')liveLastActivityRef.current=Date.now();seekOnProgress(Number(m.t)||0);onProgress?.(Number(m.t)||0,(m.d as number|null)??null);break;case'seeked':case'pause':keepTime(m.t);if(m.netfly!=='pause')seekOnSeeked(Number(m.t)||0);if(m.netfly==='pause'){pausedRef.current=true;audioCtlRef.current?.pause();}else{pausedRef.current=false;audioCtlRef.current?.seek(Number(m.t)||undefined);}break;case'ended':audioCtlRef.current?.stop();onEnded?.();break;case'error':audioCtlRef.current?.pause();keepTime(m.t);if(pausedRef.current){console.warn('[error] ignoré pendant la pause (stall réseau) — le lecteur n\'est pas réinitialisé');break;}{const cur=list[idxRef.current];if(cur){markDeadVerified(cur.url);console.warn(`[play-fail] source=${cur.label||'Source '+(idxRef.current+1)} url=${cur.url} status=${(m as {code?:string}).code||''} reason=player-media-error`);}}seekOnError();if(viewRef.current==='player')next();break;case'close':onClose();break;}};window.addEventListener('message',onMsg);return()=>window.removeEventListener('message',onMsg);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[]);
   // CHANTIER 1 : en mode PiP flottant (pipActive), PAS de verrou de scroll ni
@@ -1046,17 +1056,112 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     frameWakeTimerRef.current=window.setTimeout(()=>{if(!frameLoadedRef.current)setFrameWaking(true);},5000);
     return()=>{if(frameWakeTimerRef.current)window.clearTimeout(frameWakeTimerRef.current);};
   },[frameSrc,view,iframeVisible]);
-  const frame=<>{view==='player'&&frameSrc&&iframeVisible&&<iframe key={`${frameSrc}#${nonce}`} ref={ref} src={frameSrc} title={title} className="pb-frame" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="origin" onLoad={()=>{frameLoadedRef.current=true;setFrameWaking(false);}}/>}{frameWaking&&view==='player'&&!failed&&<div className="pb-extract" data-testid="player-waking"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Réveil du service en cours…</h3><p>Le lecteur Netfly démarre après une pause — cela prend quelques secondes, la lecture suit automatiquement.</p></div>}{/* P5.10 B-1.4 : torrent en démarrage — message honnête au lieu d'un écran noir muet (le moteur cherche ses pairs 20-30 s). */}{torrentStarting&&view==='player'&&!failed&&<div className="pb-extract" data-testid="torrent-starting"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Le moteur torrent démarre…</h3><p>Recherche des pairs et des premières pièces — cela peut prendre 20 à 30 secondes. La lecture suivra automatiquement.</p></div>}{view==='player'&&isApk&&nativeBusy&&!nativeLaunched&&!failed&&<div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><p>Lancement du lecteur natif (demande explicite)…</p></div>}{view==='player'&&nativeLaunched&&<div className="pb-extract"><PlayCircle className="pb-fail-ico" strokeWidth={1.6}/><h3>Lecture dans le lecteur natif (demandé explicitement)</h3><p>Vous avez choisi d'ouvrir « {title} » avec ExoPlayer. Les menus Sources/Audio de la PWA restent ici — fermez le lecteur natif ou cette fenêtre pour revenir au lecteur intégré.</p><div className="pb-fail-actions"><button className="glass-button" onClick={onClose}>Fermer</button></div></div>}{view==='extract'&&!failed&&<div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Extraction du flux direct…</h3><p>Les extracteurs transforment le lien hébergeur en flux .m3u8/.mp4 — aucune iframe hébergeur ne sera chargée si l'extraction réussit.</p></div>}{/* BUG 4 : prévol au clic — « Vérification du flux… » pendant la sonde fraîche. */}{view==='probe'&&!failed&&<div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Vérification du flux…</h3><p>Le flux direct est testé avant lancement ; une source muette est contournée automatiquement.</p></div>}{hosterMode&&<iframe key={`embed#${idx}`} src={cur.url} title={`${title} · ${cur.label||'lecteur'}`} className="pb-frame" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="no-referrer"/>}{loading&&!list.length&&!failed&&<div className="pb-extract" data-testid="player-loading"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Recherche des sources…</h3><p>Le catalogue réel résout les liens de cet épisode — la lecture démarre dès la première source disponible.</p><p data-testid="sources-live-counter" className="pb-live-counter">Recherche en cours… {list.length} source{list.length>1?'s':''} trouvée{list.length>1?'s':''}{cascadeNow?` · dépôts ${cascadeNow.done}/${cascadeNow.total}`:''}</p></div>}{/* P0-REG : cascade plugin en cours SANS le lot catalogue (loading=false) — même écran, compteur live. Jamais de modal pendant ce créneau. */}{!loading&&cascadeRunning&&!list.length&&!failed&&viewRef.current==='player'&&<div className="pb-extract" data-testid="player-loading"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Recherche des sources…</h3><p>Les dépôts de plugins interrogent leurs hébergeurs en parallèle — les sources arrivent au fil de l'eau.</p><p data-testid="sources-live-counter" className="pb-live-counter">Recherche en cours… 0 source trouvée{cascadeNow?` · dépôts ${cascadeNow.done}/${cascadeNow.total}`:''}</p></div>}{/* Phase 4 (Bloc 4, 9.1) — le badge permanent « Sources : N » est SUPPRIMÉ :
-il s'affichait en surimpression pendant TOUTE la lecture (« Sources : 1 » en
-Live en permanence — la popup intrusive signalée). Les informations utiles
-restent : compteur de recherche en chargement (sources-live-counter), compteur
-et statuts dans le menu Sources (sources-counter), badge MKV/Torrent par
-source. Les erreurs restent dans les logs console. */}{/* Phase 5.1 (P1-2) — UNE SEULE carte d'échec, au bon moment : le bridge
-n'affiche « Aucune source » que sur un échec DÉFINITIF (failed explicite) ou,
-en VOD, quand la cascade est terminée avec zéro source. En LIVE, l'unique
-source de vérité est le signal du LivePlayer (resolveError/réveil/reprise) —
-la carte dupliquée pendant le waking (constat audit : « Aucune source »
-pendant que la reprise automatique tournait) n'existe plus. */}{(failed||(kind!=='live'&&!cur&&!loading&&!cascadeRunning))&&<div className="pb-fail"><div className="pb-fail-card glass"><CalendarClock className="pb-fail-ico" strokeWidth={1.6}/><h3>{cur?(lastTorrentRef.current?'Le torrent n\u2019a pas démarré':'Aucune source ne répond'):(kind==='live'?'Aucune source ne répond pour le moment':'Bientôt disponible sur Netfly')}</h3><p>{cur?(lastTorrentRef.current?'Le moteur torrent n\u2019a pas reçu de données à temps (peers peu nombreux, connexion lente ou cleartext loopback bloqué par un APK ancien). Réessaie — les torrents peu seedés peuvent prendre 1-2 minutes.':`Les ${list.length} sources de ce titre ne répondent pas pour l'instant. Réessaie dans un moment.`):(kind==='live'?'Les sources de cette chaîne ne répondent pas pour l\'instant. Le serveur a tout essayé — réessaie dans un moment.':'Ce titre n’a pas encore de source sur Netfly.')}</p><div className="pb-fail-actions">{(cur||kind==='live')&&<button className="glass-button glass-gold" onClick={()=>{if(kind==='live'&&onRetry)onRetry();else retry();}} data-testid="pb-retry">Réessayer</button>}<button className="glass-button" onClick={onClose}>Fermer</button></div></div></div>}</>;
+  // ================================================================
+  // P0-3 (Phase 5.11) — LIVE : watchdog de STALLE + reconnexion auto.
+  // Retour utilisateur : « la chaîne s'arrête après 2-5 min, ça charge
+  // comme un problème de connexion, obligé de relancer ». Cause réelle : le
+  // jeton du flux amont (tok=, TTL ~300 s) expire PENDANT la lecture — le
+  // buffer ne se remplit plus (stalle) SANS événement 'error' : le watchdog
+  // initial ne voit rien. Fix : si plus AUCUN tick progress pendant 15 s,
+  // re-résoudre le flux (onRetry → BFF → URL fraîche) automatiquement, 3
+  // essais max, message « Flux expiré, reconnexion en cours… » pendant la
+  // reconnexion, puis carte d'échec finale honnête. Le compteur survit au
+  // remount (nonce → nouveau composant) via sessionStorage — sans lui,
+  // chaque remount repartait à 0 et la boucle serait infinie.
+  // ================================================================
+  const [liveReconnecting,setLiveReconnecting]=useState(false);
+  const [liveExhausted,setLiveExhausted]=useState(false);
+  const liveLastActivityRef=useRef(Date.now());
+  const liveReconnectsRef=useRef(0);
+  const liveRetryKeyRef=useRef(kind==='live'?`netfly_live_retries::${title}`:'');
+  useEffect(()=>{
+    if(kind!=='live')return;
+    liveLastActivityRef.current=Date.now();
+    try{
+      const n=Number(sessionStorage.getItem(liveRetryKeyRef.current)||'0');
+      liveReconnectsRef.current=Number.isFinite(n)&&n>0?n:0;
+      const flag=Number(sessionStorage.getItem('netfly_live_reconnecting')||'0');
+      if(flag&&Date.now()-flag<12000)setLiveReconnecting(true);
+    }catch{/* stockage indisponible */}
+  },[kind]);
+  useEffect(()=>{
+    if(kind!=='live')return;
+    const id=window.setInterval(()=>{
+      if(!playerAlive.current)return; // pas encore démarré : le watchdog initial gère
+      if(viewRef.current!=='player')return;
+      const idleMs=Date.now()-liveLastActivityRef.current;
+      if(idleMs<15000)return;
+      if(liveReconnectsRef.current>=3||liveExhausted){
+        window.clearInterval(id);
+        setLiveReconnecting(false);
+        setLiveExhausted(true);
+        setFailed(true);
+        console.warn('[live] 3 reconnexions automatiques échouées — carte d\u2019échec finale');
+        return;
+      }
+      liveReconnectsRef.current+=1;
+      try{
+        sessionStorage.setItem(liveRetryKeyRef.current,String(liveReconnectsRef.current));
+        sessionStorage.setItem('netfly_live_reconnecting',String(Date.now()));
+      }catch{/* ignore */}
+      setLiveReconnecting(true);
+      console.warn(`[live] flux sans progression ${Math.round(idleMs/1000)} s → reconnexion auto ${liveReconnectsRef.current}/3`);
+      onRetry?.();
+    },5000);
+    return()=>window.clearInterval(id);
+  },[kind,onRetry,liveExhausted]);
+  const liveSeenActivity=useCallback(()=>{
+    if(kind!=='live')return;
+    liveLastActivityRef.current=Date.now();
+    if(liveReconnectsRef.current>0){liveReconnectsRef.current=0;}
+    try{
+      if(liveRetryKeyRef.current)sessionStorage.removeItem(liveRetryKeyRef.current);
+      sessionStorage.removeItem('netfly_live_reconnecting');
+    }catch{/* ignore */}
+    setLiveReconnecting(false);
+  },[kind]);
+
+  // ================================================================
+  // P0-1 Fix 1.1 (Phase 5.11) — UNE machine à états, UN seul overlay.
+  // Avant : chaque overlay était un {cond && <div>} indépendant — deux ou
+  // trois s'empilaient simultanément (« Aucune source ne répond » PENDANT
+  // « Le moteur torrent démarre… » PENDANT « Réveil du service… », des
+  // textes sur des textes sur des logos — captures utilisateur). Désormais
+  // une priorité unique, UN SEUL overlay rendu :
+  //   fail > nativeLaunched > liveReconnecting > torrentStarting > nativeBusy
+  //        > probe > extract > loading/cascade > frameWaking
+  // ================================================================
+  const showFail=failed||(kind!=='live'&&!cur&&!loading&&!cascadeRunning);
+  const overlaySingle=showFail?null
+    :nativeLaunched?(
+      <div className="pb-extract"><PlayCircle className="pb-fail-ico" strokeWidth={1.6}/><h3>Lecture dans le lecteur natif (demandé explicitement)</h3><p>Vous avez choisi d'ouvrir « {title} » avec ExoPlayer. Les menus Sources/Audio de la PWA restent ici — fermez le lecteur natif ou cette fenêtre pour revenir au lecteur intégré.</p><div className="pb-fail-actions"><button className="glass-button" onClick={onClose}>Fermer</button></div></div>
+    )
+    :liveReconnecting?(
+      <div className="pb-extract" data-testid="live-reconnecting"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Flux expiré, reconnexion en cours…</h3><p>La chaîne est relancée automatiquement avec une URL fraîche (tentative {liveReconnectsRef.current}/3).</p></div>
+    )
+    :torrentStarting&&view==='player'?(
+      <div className="pb-extract" data-testid="torrent-starting"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Le moteur torrent démarre…</h3><p>Recherche des pairs et des premières pièces — cela peut prendre 20 à 30 secondes. La lecture suivra automatiquement.</p></div>
+    )
+    :view==='player'&&isApk&&nativeBusy&&!nativeLaunched?(
+      <div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><p>Lancement du lecteur natif (demande explicite)…</p></div>
+    )
+    :view==='probe'?(
+      <div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Vérification du flux…</h3><p>Le flux direct est testé avant lancement ; une source muette est contournée automatiquement.</p></div>
+    )
+    :view==='extract'?(
+      <div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Extraction du flux direct…</h3><p>Les extracteurs transforment le lien hébergeur en flux .m3u8/.mp4 — aucune iframe hébergeur ne sera chargée si l'extraction réussit.</p></div>
+    )
+    :((loading&&!list.length)||(!loading&&cascadeRunning&&!list.length&&viewRef.current==='player'))?(
+      <div className="pb-extract" data-testid="player-loading"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Recherche des sources…</h3><p>{loading?'Le catalogue réel résout les liens de cet épisode — la lecture démarre dès la première source disponible.':'Les dépôts de plugins interrogent leurs hébergeurs en parallèle — les sources arrivent au fil de l\u2019eau.'}</p><p data-testid="sources-live-counter" className="pb-live-counter">Recherche en cours… {list.length} source{list.length>1?'s':''} trouvée{list.length>1?'s':''}{cascadeNow?` · dépôts ${cascadeNow.done}/${cascadeNow.total}`:''}</p></div>
+    )
+    :frameWaking&&view==='player'?(
+      <div className="pb-extract" data-testid="player-waking"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Réveil du service en cours…</h3><p>Le lecteur Netfly démarre après une pause — cela prend quelques secondes, la lecture suit automatiquement.</p></div>
+    )
+    :null;
+  const frame=<>{view==='player'&&frameSrc&&iframeVisible&&<iframe key={`${frameSrc}#${nonce}`} ref={ref} src={frameSrc} title={title} className="pb-frame" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="origin" onLoad={()=>{frameLoadedRef.current=true;setFrameWaking(false);}}/>}{overlaySingle}{hosterMode&&<iframe key={`embed#${idx}`} src={cur.url} title={`${title} · ${cur.label||'lecteur'}`} className="pb-frame" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="no-referrer"/>}{/* Phase 5.1 (P1-2) + P0-1 Fix 1.1 (5.11) — UNE SEULE carte d'échec,
+qui ne coexiste JAMAIS avec un autre overlay (machine à états ci-dessus).
+Elle porte désormais « Copier les logs » (P0-1 Fix 1.2 : diagnostic sans
+ADB, exigé par la mission). */}{showFail&&<div className="pb-fail"><div className="pb-fail-card glass"><CalendarClock className="pb-fail-ico" strokeWidth={1.6}/><h3>{liveExhausted&&kind==='live'?'Impossible de se reconnecter au flux live':cur?(lastTorrentRef.current?'Le torrent n\u2019a pas démarré':'Aucune source ne répond'):(kind==='live'?'Aucune source ne répond pour le moment':'Bientôt disponible sur Netfly')}</h3><p>{liveExhausted&&kind==='live'?'3 reconnexions automatiques ont échoué — le jeton du flux est probablement mort. Réessaie (URL fraîche) ou choisis une autre source.':cur?(lastTorrentRef.current?'Le moteur torrent n\u2019a pas reçu de données à temps (peers peu nombreux, connexion lente ou cleartext loopback bloqué par un APK ancien). Réessaie — les torrents peu seedés peuvent prendre 1-2 minutes.':`Les ${list.length} sources de ce titre ne répondent pas pour l'instant. Réessaie dans un moment.`):(kind==='live'?'Les sources de cette chaîne ne répondent pas pour l\'instant. Le serveur a tout essayé — réessaie dans un moment.':'Ce titre n\u2019a pas encore de source sur Netfly.')}</p><div className="pb-fail-actions">{(cur||kind==='live')&&<button className="glass-button glass-gold" onClick={()=>{if(kind==='live'&&onRetry)onRetry();else retry();}} data-testid="pb-retry">Réessayer</button>}<button className="glass-button" onClick={()=>{void copyRecentLogs(200).then((ok)=>toast[ok?'success':'error'](ok?'Logs copiés — colle-les dans le rapport':'Copie impossible — Paramètres → Logs'));}} data-testid="pb-copy-logs">Copier les logs</button><button className="glass-button" onClick={onClose}>Fermer</button></div></div></div>}</>;
   // BUG 1 (QA réelle 2026-12) : le menu Sources est TOUJOURS accessible (le
   // bouton ne dépend plus du mode hébergeur) — l'utilisateur peut choisir un
   // lecteur externe même quand un flux direct joue.
@@ -1077,8 +1182,9 @@ pendant que la reprise automatique tournait) n'existe plus. */}{(failed||(kind!=
   // est stable. key={i} : identité stable même quand une URL est remplacée.
   const menuItemsRef=useRef(menuItems);
   menuItemsRef.current=menuItems;
-  const [menuSnapshot,setMenuSnapshot]=useState<Array<{s:BridgeSource;i:number}>>([]);
-  useEffect(()=>{if(menuOpen)setMenuSnapshot(menuItemsRef.current);},[menuOpen]);
+  const menuSnapshotState=useState<Array<{s:BridgeSource;i:number}>>([]);
+  const menuSnapshot=menuSnapshotState[0],setMenuSnapshot=menuSnapshotState[1];
+  useEffect(()=>{if(menuOpen)setMenuSnapshot(menuItemsRef.current);},Array.of(menuOpen));
   const menuItemsShown=menuOpen?menuSnapshot:menuItems;
   const fr=(n:number,singular:string,plural:string)=>`${n} ${n===1?singular:plural}`;
   // P0-2 (mission régression 19/12) : compteur LIVE pendant la cascade —
