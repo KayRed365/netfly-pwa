@@ -27,6 +27,8 @@ export interface DownloadStatus {
   /** Taille totale annoncée par le serveur (0 = inconnue). */
   totalBytes: number;
   done: boolean;
+  /** P5.12 : true = en pause (fichier partiel conservé, download_resume reprend). */
+  paused?: boolean;
   error?: string | null;
 }
 
@@ -213,6 +215,38 @@ export async function downloadHlsStart(url: string, name: string): Promise<Downl
     return await t.core.invoke<DownloadStatus>('download_hls_start', { url, name });
   } catch (e) {
     console.warn('[downloads] démarrage HLS impossible', e);
+    return null;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* P5.12 — pause/reprise réelle des téléchargements HTTP/HLS             */
+/*                                                                       */
+/* `download_pause` arrête l'écriture au prochain chunk (le fichier       */
+/* partiel est conservé et reste lisible en Range 206) ;                 */
+/* `download_resume` reprend DIRECT par requête Range (octets déjà       */
+/* écrits conservés) et HLS au segment suivant (segments écrits          */
+/* conservés) — jamais de reprise depuis zéro sauf serveur sans Range.   */
+/* ------------------------------------------------------------------ */
+
+export async function downloadPause(name: string): Promise<boolean | null> {
+  const t = tauri();
+  if (!t?.core?.invoke) return null;
+  try {
+    return await t.core.invoke<boolean>('download_pause', { name });
+  } catch (e) {
+    console.warn('[downloads] pause impossible', e);
+    return false;
+  }
+}
+
+export async function downloadResume(name: string): Promise<DownloadStatus | null> {
+  const t = tauri();
+  if (!t?.core?.invoke) return null;
+  try {
+    return await t.core.invoke<DownloadStatus | null>('download_resume', { name });
+  } catch (e) {
+    console.warn('[downloads] reprise impossible', e);
     return null;
   }
 }

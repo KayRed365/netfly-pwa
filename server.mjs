@@ -1288,9 +1288,16 @@ const VSTREAM_MAX_BYTES = 96 * 1024 * 1024; // garde-fou mémoire (LRU)
 // contient un jeton `tok=` valable ~300 s. L'ancienne TTL unique de 8 min
 // pouvait servir jusqu'à 8 min un master dont le jeton était EXPIRÉ (le
 // player bouclait sur un manifeste mort — « Aucune source ne répond » avec
-// un resolve pourtant ok). Le resolve re-fournit un master frais de toute
-// façon : 60 s de cache suffisent et couvrent le master + variantes.
-const VSTREAM_TTL_NORTHLIVE = 60e3;
+// un resolve pourtant ok).
+// P0-3 Fix 3.3 (Phase 5.11, APPLIQUÉ en 5.12 — le patch download/phase511-patches/
+// server-mjs-ttl-10s.patch n'avait jamais été poussé : preuve Kay 28/12,
+// « chaîne qui s'arrête après 2-5 min ») : un master caché 60 s peut encore
+// servir un jeton à MOINS de 60 s de son expiration — le player démarre avec
+// un flux qui meurt au bout de quelques minutes, et la reconnexion (stall
+// watchdog côté PWA) recevait le MÊME master périmé depuis ce cache. TTL
+// live = 10 s MAX : tout manifeste servi a un jeton jeune, chaque
+// reconnexion part d'un master frais.
+const VSTREAM_TTL_NORTHLIVE = 10e3;
 // Phase 3.4 (Bloc F) — plafond de mise en cache lors du STREAM-through : au-delà
 // (segments géants), on transmet sans cacher (le LRU de 96 Mo ne mérite pas
 // 3 segments de 7 Mo qui évinceraient 40 segments ParaTV utiles).

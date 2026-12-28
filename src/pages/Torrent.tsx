@@ -20,6 +20,7 @@ import {
 import {
   downloadsList, downloadsDelete, downloadStart, downloadStatus, playOffline,
   torrentStatus, torrentPause, torrentResume, torrentFiles, torrentStreamUrl,
+  downloadPause, downloadResume,
   type DownloadEntry, type DownloadStatus, type TorrentStatus, type TorrentFileInfo,
 } from '@/lib/downloads-store';
 // P0-1 Fix 1.2 (5.11) : les étapes de téléchargement vont au journal in-app.
@@ -675,11 +676,17 @@ export default function Torrent() {
                       ? `${pct} % — ${fmtSize(ts.downloaded_bytes)} / ${fmtSize(ts.total_bytes)}${speedMo > 0.05 ? ` · ${speedMo.toFixed(1).replace('.', ',')} Mo/s` : ''}${etaLabel ? ` · ETA ${etaLabel}` : ''}`
                       : 'En cours — moteur torrent (métadonnées…) — lisible pendant l\u2019avancement'
                 : st
-                  ? pct !== null
-                    ? `${pct} % — ${fmtSize(st.downloadedBytes)} / ${fmtSize(st.totalBytes)}`
-                    : inProgress
-                      ? `En cours — ${fmtSize(d.size_bytes)} écrits`
-                      : fmtSize(d.size_bytes)
+                  ? st.paused
+                    ? pct !== null
+                      ? `En pause — ${pct} %`
+                      : `En pause — ${fmtSize(st.downloadedBytes)}`
+                    : st.error
+                      ? `Échec — ${st.error}`
+                      : pct !== null
+                        ? `${pct} % — ${fmtSize(st.downloadedBytes)} / ${fmtSize(st.totalBytes)}`
+                        : inProgress
+                          ? `En cours — ${fmtSize(d.size_bytes)} écrits`
+                          : fmtSize(d.size_bytes)
                   : inProgress
                     ? `En cours — ${fmtSize(d.size_bytes)} écrits`
                     : fmtSize(d.size_bytes);
@@ -752,6 +759,30 @@ export default function Torrent() {
                         if (ok) { toast.success('Reprise du téléchargement'); await refreshDownloads(); }
                         else toast.error('Reprise impossible — ré-ajoute le magnet dans « Mes Torrents ».');
                       }} data-testid="download-resume">
+                        <Play className="h-4 w-4" strokeWidth={1.75} /> Reprendre
+                      </button>
+                    )}
+                    {/* P5.12 — pause/reprise RÉELLE des téléchargements HTTP/HLS
+                        (fichier partiel conservé ; reprise Range / par segments). */}
+                    {!isTorrentEntry && st && !st.done && !st.paused && (
+                      <button type="button" className="glass-button" disabled={dlBusy === d.path} onClick={async () => {
+                        setDlBusy(d.path);
+                        const ok = await downloadPause(d.name);
+                        setDlBusy('');
+                        if (ok) { toast.success('Téléchargement en pause'); await refreshDownloads(); }
+                        else toast.error('Pause impossible — ce téléchargement n\'est plus actif.');
+                      }} data-testid="download-pause-http">
+                        <Pause className="h-4 w-4" strokeWidth={1.75} /> Pause
+                      </button>
+                    )}
+                    {!isTorrentEntry && st?.paused && (
+                      <button type="button" className="glass-button" disabled={dlBusy === d.path} onClick={async () => {
+                        setDlBusy(d.path);
+                        const resumed = await downloadResume(d.name);
+                        setDlBusy('');
+                        if (resumed) { toast.success('Reprise du téléchargement'); await refreshDownloads(); }
+                        else toast.error('Reprise impossible — réessaie depuis la source du titre.');
+                      }} data-testid="download-resume-http">
                         <Play className="h-4 w-4" strokeWidth={1.75} /> Reprendre
                       </button>
                     )}
