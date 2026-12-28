@@ -106,7 +106,44 @@ export default function ProfileGate() {
   // lent), le bandeau de texte disparaît aussi — jamais de carte posée sur un
   // fond noir (constat capture APK : « fond noir + carte Dune »).
   const [bgFailed, setBgFailed] = useState<number[]>([]);
+  // P5.10 B-4 — régression capture 8 (5.9) : « fond gris foncé uni — ZÉRO
+  // backdrop, ZÉRO blur/glass, ZÉRO chips ». Cause exacte : tout le layer
+  // .pf-bg (backdrops + verre glacé + chips) vivait sous
+  // {covers.length > 0 && …} — quand /api/v2/trending/hero ne répond pas
+  // (Railway froid, réseau lent), le layer était DÉMONTÉ. Corrections :
+  //   1. le DERNIER hero est persisté en localStorage et restauré INSTANTANÉMENT
+  //      au montage (cold start = fetch lent, image déjà là) ;
+  //   2. si rien n'arrive, une cover de repli STATIQUE (SVG 16:9 embarqué,
+  //      zéro réseau) garantit un fond visuel ;
+  //   3. le layer .pf-bg (+ .pf-bg-glass blur 20px saturate 180%) est rendu
+  //      DÈS le montage, plus jamais conditionné aux données réseau.
+  const HERO_CACHE_KEY = 'netfly_hero_v1';
+  const FALLBACK_HERO: HeroItem = {
+    kind: 'fallback',
+    title: 'Netfly',
+    backdrop:
+      'data:image/svg+xml;utf8,' +
+      encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"><defs><radialGradient id="g" cx="30%" cy="20%" r="90%"><stop offset="0%" stop-color="#24314f"/><stop offset="55%" stop-color="#131a2b"/><stop offset="100%" stop-color="#070a12"/></radialGradient><linearGradient id="v" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#d2ae6d" stop-opacity="0.18"/><stop offset="100%" stop-color="#2b6cb0" stop-opacity="0.10"/></linearGradient></defs><rect width="1280" height="720" fill="url(#g)"/><rect width="1280" height="720" fill="url(#v)"/></svg>',
+      ),
+    meta: 'Votre catalogue',
+    rating: null,
+    genres: [],
+    year: null,
+  };
   useEffect(() => {
+    // 1) restauration instantanée du dernier hero connu (zéro attente réseau).
+    try {
+      const raw = localStorage.getItem(HERO_CACHE_KEY);
+      if (raw) {
+        const cached = JSON.parse(raw) as HeroItem[];
+        if (Array.isArray(cached) && cached.length && cached[0]?.backdrop) {
+          setCovers(cached.slice(0, 12));
+          setBgShown([0, 1].filter((i) => i < Math.min(cached.length, 12)));
+        }
+      }
+    } catch { /* cache illisible : repli dégradé */ }
+    // 2) rafraîchissement réseau (comme avant) ; succès → cache mis à jour.
     let alive = true;
     (async () => {
       try {
@@ -123,10 +160,18 @@ export default function ProfileGate() {
           if (items[1]) preload(items[1].backdrop);
           setCovers(items);
           setBgShown([0, 1].filter((i) => i < items.length));
+          try { localStorage.setItem(HERO_CACHE_KEY, JSON.stringify(items)); } catch { /* quota */ }
+        } else if (alive) {
+          // AUCUN hero (serveur froid) → cover statique embarquée, JAMAIS le
+          // fond gris nu de la capture 8. Les covers restaurées du cache
+          // (prev.length > 0) sont conservées telles quelles.
+          setCovers((prev) => (prev.length ? prev : [FALLBACK_HERO]));
+          setBgShown((prev) => (prev.length ? prev : [0]));
         }
       } catch { /* pas de hero : le repli dégradé d'origine reste */ }
     })();
     return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
     if (covers.length < 2) return;
@@ -240,11 +285,17 @@ export default function ProfileGate() {
   return <div className="pf-overlay">
     {/* Phase 5.2 (P2-1) — layer covers 16:9 (z-index 0, SOUS le contenu) +
         bandeau de métadonnées discret (titre, note/genre ou diffuseur) */}
-    {covers.length > 0 && (
-      <div className="pf-bg" aria-hidden="true">
-        {bgShown.map((i) => (
-          <img key={`${i}-${covers[i]?.backdrop}`} src={covers[i]?.backdrop} alt="" className={i === bgIndex ? 'on' : ''} loading={i <= 1 ? 'eager' : 'lazy'} onError={(e) => { (e.currentTarget as HTMLImageElement).classList.add('bad'); setBgFailed((f) => (f.includes(i) ? f : [...f, i])); }} />
-        ))}
+    {/* P5.10 B-4 — le fond (backdrops + verre glacé + shade) est rendu DÈS le
+        montage, même sans données réseau : la régression 5.9 venait du
+        {covers.length > 0 && …} qui démontait TOUT le layer quand le fetch
+        hero échouait. Les images arrivent du cache localStorage, du réseau,
+        ou du fallback statique embarqué. */}
+    <div className="pf-bg" aria-hidden="true">
+      {bgShown.map((i) => (
+        covers[i] ? (
+          <img key={`${i}-${covers[i]?.backdrop}`} src={covers[i]?.backdrop} alt="" className={i === bgIndex ? 'on' : ''} loading="lazy" onError={(e) => { (e.currentTarget as HTMLImageElement).classList.add('bad'); setBgFailed((f) => (f.includes(i) ? f : [...f, i])); }} />
+        ) : null
+      ))}
         {/* P1-18 (Phase 5.5) : le verre glacé vit sur le BACKGROUND — entre le
             backdrop et l'assombrissement, jamais sur le texte ni les profils. */}
         <div className="pf-bg-glass" aria-hidden="true" />
@@ -261,7 +312,7 @@ export default function ProfileGate() {
               ) : null}
               {covers[bgIndex].year ? <span className="pf-bg-chip">{covers[bgIndex].year}</span> : null}
               {/* P1-18 (Phase 5.5) : type + durée — infos plus riches demandées. */}
-              <span className="pf-bg-chip">{covers[bgIndex].kind === 'live' ? 'Direct' : covers[bgIndex].kind === 'series' ? 'Série' : 'Film'}</span>
+              <span className="pf-bg-chip">{covers[bgIndex].kind === 'live' ? 'Direct' : covers[bgIndex].kind === 'series' ? 'Série' : covers[bgIndex].kind === 'fallback' ? 'Catalogue' : 'Film'}</span>
               {covers[bgIndex].runtime ? <span className="pf-bg-chip">{covers[bgIndex].runtime} min</span> : null}
               {(covers[bgIndex].genres || []).slice(0, 2).map((g) => (
                 <span key={g} className="pf-bg-chip">{g}</span>
@@ -274,8 +325,7 @@ export default function ProfileGate() {
             </div>
           </div>
         )}
-      </div>
-    )}
+    </div>
     <div className="pf-shell">
     <p className="pf-title">Qui regarde ?</p><p className="pf-sub">{user?.username} · {profiles.length}/5 profils</p>
     {loading ? <div className="mt-10 flex justify-center"><Loader2 className="h-6 w-6 animate-spin opacity-50" /></div> : <div className="pf-grid">
