@@ -18,6 +18,11 @@ import "./styles/history-episodes.css";
 import "@/lib/security";
 import { armImmersive } from "@/lib/pwa";
 import { preloadChannels } from "@/lib/channels";
+// P0-1 Fix 1.2 (Phase 5.11) — journal de diagnostic in-app : capte console +
+// erreurs globales AVANT tout autre import (le buffer doit voir les logs de boot).
+import { installTelemetry } from "@/lib/telemetry";
+
+installTelemetry();
 
 // P0-4 (Phase 5.3) — « page blanche durable » : un déploiement change les
 // noms de chunks ; un SW/vieux onglet qui garde l'index en cache charge un

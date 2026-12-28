@@ -122,3 +122,97 @@ export async function playOffline(path: string): Promise<boolean> {
     return false;
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* P0-2 (Phase 5.11) — statut torrent réel + pause/reprise              */
+/*                                                                      */
+/* La barre indéterminée éternelle disparaît : `torrent_status` renvoie  */
+/* le % RÉEL (librqbit stats), la vitesse et l'ETA ; `torrent_pause` /   */
+/* `torrent_resume` donnent les contrôles demandés par l'utilisateur.    */
+/* ------------------------------------------------------------------ */
+
+export interface TorrentStatus {
+  id: string;
+  state: 'live' | 'paused' | 'initializing' | 'error' | string;
+  paused: boolean;
+  progress_pct: number;
+  downloaded_bytes: number;
+  total_bytes: number;
+  download_speed_bps: number;
+  eta_seconds: number | null;
+  finished: boolean;
+  error?: string | null;
+}
+
+/** Progression réelle d'un torrent (id = path « torrent:<id> » sans préfixe). */
+export async function torrentStatus(id: string): Promise<TorrentStatus | null> {
+  const t = tauri();
+  if (!t?.core?.invoke) return null;
+  try {
+    return await t.core.invoke<TorrentStatus | null>('torrent_status', { id });
+  } catch {
+    return null;
+  }
+}
+
+export async function torrentPause(id: string): Promise<boolean> {
+  const t = tauri();
+  if (!t?.core?.invoke) return false;
+  try {
+    return await t.core.invoke<boolean>('torrent_pause', { id });
+  } catch (e) {
+    console.warn('[downloads] pause impossible', e);
+    return false;
+  }
+}
+
+export async function torrentResume(id: string): Promise<boolean> {
+  const t = tauri();
+  if (!t?.core?.invoke) return false;
+  try {
+    return await t.core.invoke<boolean>('torrent_resume', { id });
+  } catch (e) {
+    console.warn('[downloads] reprise impossible', e);
+    return false;
+  }
+}
+
+/** Liste des fichiers d'un torrent (drill-down série/épisodes — P0-2). */
+export interface TorrentFileInfo {
+  index: number;
+  name: string;
+  size_bytes: number;
+}
+export async function torrentFiles(id: string): Promise<TorrentFileInfo[] | null> {
+  const t = tauri();
+  if (!t?.core?.invoke) return null;
+  try {
+    const files = await t.core.invoke<TorrentFileInfo[]>('torrent_files', { id });
+    return Array.isArray(files) ? files : [];
+  } catch {
+    return null;
+  }
+}
+
+/** URL de flux loopback d'un fichier précis du torrent (lecture épisode). */
+export async function torrentStreamUrl(id: string, fileIndex: number): Promise<string | null> {
+  const t = tauri();
+  if (!t?.core?.invoke) return null;
+  try {
+    return await t.core.invoke<string>('torrent_stream_url', { id, fileIndex });
+  } catch {
+    return null;
+  }
+}
+
+/** P0-4 (Phase 5.11) — téléchargement HLS natif (m3u8 → .ts dans Downloads). */
+export async function downloadHlsStart(url: string, name: string): Promise<DownloadStatus | null> {
+  const t = tauri();
+  if (!t?.core?.invoke) return null;
+  try {
+    return await t.core.invoke<DownloadStatus>('download_hls_start', { url, name });
+  } catch (e) {
+    console.warn('[downloads] démarrage HLS impossible', e);
+    return null;
+  }
+}

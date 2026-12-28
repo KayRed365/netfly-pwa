@@ -73,6 +73,17 @@ export async function bootstrapNativePlugins(): Promise<void> {
 
   if (nativeExtensionsAvailable()) armDevtoolsShortcut();
 
+  // P0-5 (Phase 5.11) — le shell Rust pousse `jvm-bridge-dead` quand le pont
+  // JVM (extracteurs CloudStream sur EXE) a échoué DÉFINITIVEMENT (jar absent
+  // ou 3 boots ratés). UN SEUL toast clair, plus aucune tentative silencieuse.
+  window.addEventListener('jvm-bridge-dead', (e) => {
+    const d = (e as CustomEvent<{ reason?: string; hint?: string }>).detail || {};
+    nlog('error', `${TAG} pont JVM : échec définitif — ${d.reason || 'raison inconnue'}`);
+    void import('sonner').then(({ toast }) => {
+      toast.error(d.hint || 'Extracteurs CloudStream indisponibles sur cette installation. Réinstallez l\u2019app.', { duration: 10000 });
+    }).catch(() => { /* sonner indisponible : le log suffit */ });
+  });
+
   if (!(await waitForBridge())) {
     nlog('info', `${TAG} pont Tauri absent (navigateur classique), aucun plugin à installer`);
     return;
