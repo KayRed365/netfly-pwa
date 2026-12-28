@@ -13,6 +13,11 @@ export interface DownloadEntry {
   size_bytes: number;
   path: string;
   added_ms: number;
+  /** P5.10 B-2 : entrée TORRENT issue du registre my-torrents.json du shell
+   *  (moteur librqbit) — path vaut « torrent:<id> », aucun fichier disque. */
+  is_torrent?: boolean;
+  status?: string;
+  magnet?: string;
 }
 
 /** P56 (P1-3) — progression RÉELLE d'un téléchargement HTTP (download_start). */
@@ -38,7 +43,10 @@ function tauri(): TauriWindow['__TAURI__'] | null {
   return t?.core?.invoke ? t : null;
 }
 
-/** Liste les téléchargements app-only, ou `null` hors shell natif. */
+/** Liste les téléchargements app-only, ou `null` hors shell natif.
+ *  P5.10 B-2 : un refus invoke (vieil APK sans les permissions, moteur
+ *  indisponible) renvoie désormais `null` — l'UI affiche le bandeau
+ *  « application native requise » au lieu d'un mensonge « Aucun téléchargement ». */
 export async function downloadsList(): Promise<DownloadEntry[] | null> {
   const t = tauri();
   if (!t?.core?.invoke) return null;
@@ -46,8 +54,8 @@ export async function downloadsList(): Promise<DownloadEntry[] | null> {
     const list = await t.core.invoke<DownloadEntry[]>('downloads_list');
     return Array.isArray(list) ? list : [];
   } catch (e) {
-    console.warn('[downloads] listing impossible', e);
-    return [];
+    console.warn('[downloads] listing impossible (invoke refusé — APK sans la permission downloads_list ?)', e);
+    return null;
   }
 }
 

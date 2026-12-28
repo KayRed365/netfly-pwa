@@ -76,4 +76,50 @@ describe('parseStremioTitle (P5.9 B-7)', () => {
     const r = parseStremioTitle('');
     expect(r.name).toBe('Torrent');
   });
+
+  // P5.10 B-3 — le torrent RÉEL de la capture utilisateur 5.9 : le jeton
+  // « iT » (italien, convention scène) ne produisait AUCUN drapeau/badge
+  // langue — seul 🇬🇧 du tracker restait.
+  it('B-3 : iT (italien, casse-sensitive) → badge IT + drapeau IT', () => {
+    const r = parseStremioTitle(
+      'Spider-Man.Brand.New.Day.2026.2160p.iT.WEB-DL.DV.HDR10+.DDP5.1.Atmos.H265.MP4-BTM',
+    );
+    expect(r.audio).toContain('IT');
+    expect(r.langCountries).toContain('IT');
+    // Le film « It » ou un mot anglais ne doit JAMAIS matcher (casse-sensitive)
+    const notItalian = parseStremioTitle('It.2017.2160p.WEB-DL.H265');
+    expect(notItalian.audio).not.toContain('IT');
+    // IT MAJUSCULE (ex. « IT.WEB-DL » du test historique) reste volontairement
+    // non reconnu : ambigu (nom de film en majuscules) — ITALIAN est reconnu.
+    const italian = parseStremioTitle('Film.2026.2160p.ITALIAN.WEB-DL');
+    expect(italian.audio).toContain('IT');
+    expect(italian.langCountries).toContain('IT');
+  });
+
+  it('B-3 : MULTI TRUEFRENCH SUBFRENCH → IT + FR + drapeaux FR/GB + sous-titres FR', () => {
+    const r = parseStremioTitle(
+      'Spider-Man.Brand.New.Day.2026.2160p.iT.WEB-DL.DV.HDR10+.H265.MULTI.TRUEFRENCH.SUBFRENCH-BTM',
+    );
+    expect(r.audio).toContain('IT');
+    expect(r.audio).toContain('MULTI');
+    expect(r.audio).toContain('TRUEFRENCH');
+    expect(r.subs).toContain('SUB-FR');
+    // MULTI implique FR + EN → drapeaux FR et GB dérivés
+    expect(r.langCountries).toContain('FR');
+    expect(r.langCountries).toContain('GB');
+    expect(r.langCountries).toContain('IT');
+  });
+
+  it('B-3 : GERMAN/SPANISH/PORTUGUESE/RUSSIAN reconnus', () => {
+    expect(parseStremioTitle('Titre.2026.1080p.GERMAN.WEB-DL').audio).toContain('DE');
+    expect(parseStremioTitle('Titre.2026.1080p.SPANISH.WEB-DL').audio).toContain('ES');
+    expect(parseStremioTitle('Titre.2026.1080p.PORTUGUESE.WEB-DL').audio).toContain('PT');
+    expect(parseStremioTitle('Titre.2026.1080p.RUSSIAN.WEB-DL').audio).toContain('RU');
+    // Cas réels multi-langues d'un release « DUAL »
+    const dual = parseStremioTitle('Titre.2026.1080p.DUAL.GERMAN.FRENCH.BluRay');
+    expect(dual.audio).toContain('DE');
+    expect(dual.audio).toContain('FRENCH');
+    expect(dual.langCountries).toContain('DE');
+    expect(dual.langCountries).toContain('FR');
+  });
 });

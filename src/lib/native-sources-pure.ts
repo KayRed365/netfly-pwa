@@ -50,8 +50,12 @@ export function isLoopbackStream(url: string): boolean {
  * Vidzy, iframe hébergeur) est un lecteur externe.
  */
 export function isDirectStream(url: string, type?: string): boolean {
-  const u = String(url || '').toLowerCase().split('?')[0];
+  const raw = String(url || '').trim();
+  const u = raw.toLowerCase().split('?')[0];
   const t = String(type || '').toLowerCase();
+  // P5.10 B-1.1 : un magnet n'est JAMAIS un flux « direct » — il doit passer
+  // par le moteur natif (invoke torrent_add), jamais une iframe ni une URL.
+  if (/^magnet:/i.test(raw)) return false;
   if (t === 'embed' || t === 'iframe') return false;
   if (LOOPBACK_STREAM_RE.test(u)) return true;
   return (

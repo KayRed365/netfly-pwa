@@ -48,6 +48,22 @@ const AUDIO_TOKENS: Array<[RegExp, string, string | null]> = [
   [/\bDUBBED?\b/i, 'DUB', 'GB'],
   [/\bENGLISH\b/i, 'ENG', 'GB'],
   [/\bENG\b/i, 'ENG', 'GB'],
+  // P5.10 B-3 — langues AUDIO européennes absentes du parseur 5.9 : le
+  // torrent réel « Spider-Man…2160p.iT.WEB-DL… » (capture utilisateur) ne
+  // montrait AUCUN drapeau langue — seul 🇬🇧 (tracker) restait. Le jeton
+  // « iT » (convention scène italienne) est CASSE-SENSIBLE pour ne jamais
+  // matcher le film « It » ou le mot anglais ; ITALIAN/ITALIANO sont
+  // insensibles à la casse (sans ambiguïté).
+  [/\biT\b/, 'IT', 'IT'],
+  [/\bITALIAN(?:O)?\b/i, 'IT', 'IT'],
+  [/\bGERMAN\b/i, 'DE', 'DE'],
+  [/\bDEUTSCH\b/i, 'DE', 'DE'],
+  [/\bSPANISH\b/i, 'ES', 'ES'],
+  [/\bESPA\u00d1OL\b/i, 'ES', 'ES'],
+  [/\bPORTUGUESE\b/i, 'PT', 'PT'],
+  [/\bPORTUGU\u00caS\b/i, 'PT', 'PT'],
+  [/\bRUSSIAN\b/i, 'RU', 'RU'],
+  [/\bRUS\b/i, 'RU', 'RU'],
   [/\bVOST(?:\b|ANG)/i, 'VOST', 'GB'],
   [/\bVO\b/i, 'VO', 'GB'],
 ];
@@ -103,8 +119,13 @@ export function parseStremioTitle(raw: string): TorrentDisplay {
   for (const [re, token] of SUB_TOKENS) {
     if (re.test(haystack) && !subs.includes(token)) subs.push(token);
   }
-  // Drapeaux dérivés des langues : VF/VFF/VOSTFR/MULTI → FR, VO/ENG → GB.
-  const langCountries = audio.map((a) => a.flag).filter((f): f is string => !!f);
+  // Drapeaux dérivés des langues : VF/VFF/VOSTFR/MULTI → FR, VO/ENG → GB,
+  // iT/ITALIAN → IT, GERMAN → DE… (P5.10 B-3). MULTI implique FR + EN :
+  // le drapeau GB est ajouté même si aucun jeton ENG explicite n'existe.
+  const langCountries = [
+    ...audio.map((a) => a.flag).filter((f): f is string => !!f),
+    ...(audio.some((a) => a.token === 'MULTI') ? ['GB'] : []),
+  ];
   return {
     name,
     seeders,
