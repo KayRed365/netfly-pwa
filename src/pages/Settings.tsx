@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Captions, Check, ChevronRight, FileText, Loader2, Puzzle, ShieldCheck, SlidersHorizontal, Trash2, HardDrive } from 'lucide-react';
+import { Captions, Check, ChevronRight, Copy, FileText, Loader2, Puzzle, ShieldCheck, SlidersHorizontal, Trash2, HardDrive, Terminal } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import DriveCard from '@/components/account/drive-card';
 import { SettingsCard } from '@/components/settings/settings-ui';
@@ -10,6 +10,10 @@ import { useProfileSettings } from '@/hooks/use-profile-settings';
 import { setParentPin, listTitleLocks, setTitleLock, profileError } from '@/lib/profiles';
 import { avatarUrlOf } from '@/lib/pfp-catalog';
 import { appCacheUsage, purgeAppCache, type CacheUsage } from '@/lib/app-cache';
+// P0-1 Fix 1.2 (Phase 5.11) — journal de diagnostic SANS ADB : l'utilisateur
+// copie les 200 dernières lignes ([torrent], [download], [jvm], erreurs) et
+// les colle dans le rapport de test. Exigé par la mission 5.11.
+import { copyRecentLogs, recentLogs } from '@/lib/telemetry';
 import { toast } from 'sonner';
 import '@/styles/profiles.css';
 
@@ -34,6 +38,11 @@ export default function Settings() {
   const [cacheU, setCacheU] = useState<CacheUsage | null>(null);
   const [purging, setPurging] = useState(false);
   useEffect(() => { void appCacheUsage().then(setCacheU); }, []);
+  // P0-1 Fix 1.2 (5.11) — section Logs : les 50 dernières lignes affichées,
+  // bouton « Copier les logs » (200 dernières) pour le rapport de test.
+  const [logLines, setLogLines] = useState<string[]>([]);
+  const [logsOpen, setLogsOpen] = useState(false);
+  useEffect(() => { if (logsOpen) setLogLines(recentLogs(50)); }, [logsOpen]);
 
   if (loading) return null;
   if (isGuest) return <><Navbar /><div className="set-page text-center"><p className="pf-title">Paramètres</p><p className="pf-sub">Connecte-toi pour accéder aux paramètres de ton profil.</p></div></>;
@@ -135,6 +144,40 @@ export default function Settings() {
         <section className="set-sec">
           <h2>Sauvegarde</h2>
           <div className="set-card"><DriveCard /></div>
+        </section>
+
+        <section className="set-sec">
+          <h2>Diagnostic</h2>
+          <div className="set-card py-4">
+            <p className="px-4 text-[13px] text-white/50">
+              En cas de problème (torrent qui ne démarre pas, source muette),
+              copie les logs et colle-les dans ton rapport — aucune connexion
+              ADB ni console développeur nécessaire.
+            </p>
+            <div className="px-4 pt-3">
+              <button
+                type="button"
+                className="pf-btn primary"
+                data-testid="copy-logs"
+                onClick={async () => {
+                  const ok = await copyRecentLogs(200);
+                  toast[ok ? 'success' : 'error'](ok ? 'Logs copiés (200 dernières lignes)' : 'Copie impossible — réessaie depuis un lecteur du rapport');
+                }}
+              >
+                <Copy className="h-4 w-4" />
+                Copier les logs
+              </button>
+              <button type="button" className="pf-btn mt-2" data-testid="toggle-logs" onClick={() => setLogsOpen((v) => !v)}>
+                <Terminal className="h-4 w-4" />
+                {logsOpen ? 'Masquer les logs' : 'Voir les 50 dernières lignes'}
+              </button>
+              {logsOpen && (
+                <pre data-testid="logs-view" className="mt-3 max-h-64 overflow-auto rounded-xl border border-white/10 bg-black/40 p-3 text-left text-[11px] leading-4 text-white/70" style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                  {logLines.length ? logLines.join('\n') : 'Aucun log pour l\'instant.'}
+                </pre>
+              )}
+            </div>
+          </div>
         </section>
 
         <section className="set-sec">

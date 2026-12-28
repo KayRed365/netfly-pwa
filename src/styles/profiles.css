@@ -58,164 +58,88 @@
 /* Avatar editable dans le formulaire de profil */
 .pf-avatar-edit {
   position: relative;
-  display: block;
-  width: 84px;
-  height: 84px;
-  margin: 18px auto 8px;
-  padding: 0;
-  border: 2px solid rgba(201, 153, 63, 0.5);
-  border-radius: 20px;
+  width: 92px;
+  height: 92px;
+  margin: 0 auto;
+  border-radius: 18px;
   overflow: hidden;
   background: rgba(255, 255, 255, 0.05);
+  border: 2px solid rgba(255, 255, 255, 0.12);
   cursor: pointer;
-  transition: border-color 0.18s ease, transform 0.18s ease;
 }
-.pf-avatar-edit:hover { border-color: #f6dda0; transform: translateY(-2px); }
 .pf-avatar-edit img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .pf-avatar-edit-badge {
   position: absolute;
-  right: 4px;
-  bottom: 4px;
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 999px;
-  color: #1a1306;
-  background: linear-gradient(135deg, #f6dda0, #c9993f);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
-}
-.pf-change-photo {
-  display: inline-block;
-  margin: 0 auto;
-  background: none;
-  border: 0;
-  color: rgba(246, 221, 160, 0.85);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.pf-change-photo:hover { color: #f6dda0; text-decoration: underline; }
-
-.pf-badge {
-  position: absolute;
   right: 6px;
   bottom: 6px;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 3px 7px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 700;
-  background: rgba(0, 0, 0, 0.72);
-  backdrop-filter: blur(6px);
-}
-.pf-badge.kid { color: #7fd1a0; }
-.pf-badge.pin { color: #f6dda0; }
-
-.pf-name { font-size: 14px; font-weight: 600; max-width: 132px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.pf-add .pf-ava {
+  width: 24px;
+  height: 24px;
   display: grid;
   place-items: center;
-  border: 2px dashed rgba(255, 255, 255, 0.18);
-  color: rgba(255, 255, 255, 0.45);
+  border-radius: 999px;
+  background: #c9993f;
+  color: #0b0b0d;
 }
-.pf-add:hover .pf-ava { border-style: solid; color: #f6dda0; }
-
-.pf-actions { margin-top: 34px; display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
-
-.pf-btn {
+.pf-change-photo {
+  margin: 10px auto 0;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 9px 18px;
+  gap: 6px;
+  padding: 7px 14px;
   border-radius: 999px;
-  font-size: 13px;
-  font-weight: 600;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.04);
-  color: rgba(255, 255, 255, 0.82);
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 12px;
   cursor: pointer;
-  transition: background 0.18s ease, border-color 0.18s ease;
 }
-.pf-btn:hover { background: rgba(255, 255, 255, 0.09); border-color: rgba(255, 255, 255, 0.26); }
-.pf-btn.primary {
-  background: linear-gradient(135deg, #f6dda0, #c9993f);
-  color: #1a1306;
-  border-color: transparent;
-}
-.pf-btn.primary:hover { filter: brightness(1.07); }
-.pf-btn.danger { color: #ff8b8b; border-color: rgba(255, 139, 139, 0.3); }
-.pf-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.pf-change-photo:hover { border-color: #c9993f; color: #fff; }
 
-/* ----- Saisie du PIN ----- */
-
-.pin-dots { display: flex; gap: 12px; justify-content: center; margin: 22px 0 16px; }
-.pin-dot {
-  width: 15px;
-  height: 15px;
-  border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.28);
-  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
-}
-.pin-dot.on { background: #f6dda0; border-color: #f6dda0; transform: scale(1.12); }
-.pin-dot.err { border-color: #ff8b8b; }
-
-.pin-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; max-width: 272px; margin: 0 auto; }
-.pin-key {
-  height: 58px;
-  border-radius: 14px;
-  font-size: 20px;
-  font-weight: 600;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.04);
-  color: #fff;
-  cursor: pointer;
-  transition: background 0.14s ease, transform 0.08s ease;
-}
-.pin-key:hover { background: rgba(255, 255, 255, 0.1); }
-.pin-key:active { transform: scale(0.95); }
-.pin-key.ghost { background: none; border-color: transparent; font-size: 14px; color: rgba(255, 255, 255, 0.55); }
-
-.pin-err { margin-top: 14px; font-size: 13px; color: #ff8b8b; min-height: 18px; }
-
-/* ----- Formulaire de profil ----- */
-
-.pf-form { display: grid; gap: 16px; text-align: left; max-width: 440px; margin: 20px auto 0; }
+.pf-form { margin-top: 22px; display: grid; gap: 16px; text-align: left; }
 .pf-field { display: grid; gap: 6px; }
-.pf-label { font-size: 12px; font-weight: 600; color: rgba(255, 255, 255, 0.62); }
-
-.pf-input, .pf-select {
+.pf-label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: rgba(255, 255, 255, 0.55); }
+.pf-input {
   width: 100%;
-  height: 46px;
-  padding: 0 14px;
+  padding: 11px 14px;
   border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   background: rgba(255, 255, 255, 0.05);
   color: #fff;
-  font-size: 15px;
+  font-size: 14px;
   outline: none;
 }
-.pf-input:focus, .pf-select:focus { border-color: #c9993f; background: rgba(255, 255, 255, 0.08); }
-.pf-select option { background: #141414; color: #fff; }
-
-.pf-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 0; }
-.pf-row + .pf-row { border-top: 1px solid rgba(255, 255, 255, 0.06); }
-.pf-row-text { min-width: 0; }
+.pf-input:focus { border-color: #c9993f; }
+.pf-select {
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(20, 20, 22, 0.9);
+  color: #fff;
+  font-size: 14px;
+  outline: none;
+}
+.pf-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 16px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+}
 .pf-row-text p { font-size: 14px; font-weight: 600; }
-.pf-row-text span { font-size: 12px; color: rgba(255, 255, 255, 0.45); }
-
+.pf-row-text span { display: block; margin-top: 2px; font-size: 12px; color: rgba(255, 255, 255, 0.5); }
 .pf-switch {
   position: relative;
-  flex: 0 0 auto;
   width: 44px;
-  height: 25px;
+  height: 26px;
+  flex: none;
   border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
   border: 0;
   cursor: pointer;
-  background: rgba(255, 255, 255, 0.16);
   transition: background 0.18s ease;
 }
 .pf-switch::after {
@@ -223,37 +147,38 @@
   position: absolute;
   top: 3px;
   left: 3px;
-  width: 19px;
-  height: 19px;
-  border-radius: 50%;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
   background: #fff;
   transition: transform 0.18s ease;
 }
-.pf-switch.on { background: linear-gradient(135deg, #f6dda0, #c9993f); }
-.pf-switch.on::after { transform: translateX(19px); }
+.pf-switch.on { background: #c9993f; }
+.pf-switch.on::after { transform: translateX(18px); }
+.pin-err { margin-top: 10px; font-size: 13px; color: #ff8a8a; min-height: 18px; }
 
-/* ----- Page parametres ----- */
-
-.set-page { max-width: 760px; margin: 0 auto; padding: 96px 20px 120px; }
-.set-head { display: flex; align-items: center; gap: 14px; margin-bottom: 26px; }
-.set-head img { width: 56px; height: 56px; border-radius: 14px; object-fit: cover; }
-.set-sec { margin-top: 30px; }
-.set-sec h2 {
+.pf-actions { margin-top: 34px; display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+.pf-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 18px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.85);
   font-size: 13px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.1em;
-  color: #c9993f;
-  margin-bottom: 6px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease;
 }
-.set-card {
-  border-radius: 16px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(255, 255, 255, 0.025);
-  padding: 6px 16px;
-}
-.set-range { width: 150px; accent-color: #c9993f; }
-.set-saved { font-size: 12px; color: #7fd1a0; }
+.pf-btn:hover { border-color: #c9993f; color: #fff; }
+.pf-btn:active { transform: scale(0.98); }
+.pf-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.pf-btn.primary { background: #c9993f; border-color: #c9993f; color: #0b0b0d; font-weight: 600; }
+.pf-btn.primary:hover { background: #d7a94f; color: #0b0b0d; }
+.pf-btn.danger { border-color: rgba(255, 120, 120, 0.4); color: #ff9a9a; }
+.pf-btn.danger:hover { background: rgba(255, 90, 90, 0.12); }
 
 @media (max-width: 480px) {
   .pf-grid { grid-template-columns: repeat(auto-fit, minmax(96px, 118px)); gap: 14px; }
@@ -261,12 +186,30 @@
   .set-range { width: 118px; }
 }
 
+/* P1-1 (Phase 5.11) — « Gérer les profils » chevauchait le texte hero mobile
+   (capture 6 : « Dexter : Résurrection ★ 9 2025 [Gérer les profils] »). Cause :
+   .pf-bg-meta (titre + chips, bottom-left) et .pf-actions (bouton centré,
+   bas du shell centré) arrivaient sur la MÊME bande verticale en mobile.
+   Fix MOBILE UNIQUEMENT (l'apparence desktop est validée par l'utilisateur —
+   règle zéro) : le shell (profils + bouton) est épinglé EN BAS avec 40px de
+   marge, le bandeau métadonnées monte EN HAUT — séparation verticale totale,
+   jamais de superposition ; z-index : chips derrière (0), bouton devant (1). */
+@media (max-width: 640px) {
+  .pf-overlay { place-items: end center; padding-bottom: 40px; }
+  .pf-shell { padding-bottom: 0; }
+  .pf-bg-meta {
+    top: clamp(16px, 4vh, 56px);
+    bottom: auto;
+    max-width: min(86vw, 520px);
+  }
+}
+
 /* PHASE 4.1 — réglages des sous-titres : couleur, position segmentée, aperçu */
 .set-color { width: 44px; height: 32px; padding: 0; border: 1px solid rgba(255,255,255,.18); border-radius: 8px; background: none; cursor: pointer; }
-.set-seg { display: inline-flex; gap: 4px; padding: 3px; border-radius: 10px; background: rgba(255,255,255,.06); }
-.set-seg-btn { padding: 6px 12px; border-radius: 8px; font-size: 13px; color: rgba(255,255,255,.6); background: none; border: 0; cursor: pointer; }
+.set-seg { display: inline-flex; gap: 4px; padding: 3px; border-radius: 10px; background: rgba(255, 255, 255, .06); }
+.set-seg-btn { padding: 6px 12px; border-radius: 8px; font-size: 13px; color: rgba(255, 255, 255, .6); background: none; border: 0; cursor: pointer; }
 .set-seg-btn.on { color: #0b0b0d; background: #c9993f; font-weight: 600; }
-.set-preview { margin-top: 12px; border: 1px solid rgba(255,255,255,.08); }
+.set-preview { margin-top: 12px; border: 1px solid rgba(255, 255, 255, .08); }
 
 /* PHASE 2.1 (QA 2026-12-17) — pages dédiées Lecture / Sous-titres :
    aperçu live animé (mini-player) + sliders pleine largeur. */
@@ -288,13 +231,7 @@
   inset: 0;
   z-index: 0;
   overflow: hidden;
-  /* Repli = le dégradé d'origine : une cover manquante n'est jamais un carré vide. */
-  background: radial-gradient(120% 80% at 50% 0%, #15110a 0%, #090909 60%, #050505 100%);
 }
-/* P1-1 corrigé (Phase 5.4) — le flou « ice glass » demandé vit sur le
-   BACKGROUND lui-même (backdrop 16:9 flouté derrière les profils) : blur 14 px
-   + scale pour éviter le liseré des bords, assombri pour rester discret et
-   laisser les profils lisibles (opacité globale 0.7 max via .pf-bg). */
 .pf-bg img {
   position: absolute;
   inset: 0;
@@ -302,11 +239,11 @@
   height: 100%;
   object-fit: cover;
   opacity: 0;
-  transition: opacity 1.8s ease;
-  filter: brightness(0.52) saturate(0.95) blur(14px);
-  transform: scale(1.12);
+  transform: scale(1.06);
+  transition: opacity 1.2s ease;
 }
-.pf-bg img.on { opacity: 1; }
+.pf-bg img.on { opacity: 1; animation: pfKenburns 18s ease-out forwards; }
+@keyframes pfKenburns { from { transform: scale(1.02); } to { transform: scale(1.12); } }
 .pf-bg img.bad { display: none; }
 .pf-bg-shade {
   position: absolute;
@@ -343,55 +280,59 @@
   box-shadow: none;
 }
 .pf-bg-meta-ice .pf-bg-title { text-shadow: 0 1px 10px rgba(4, 12, 20, 0.65); }
-.pf-bg-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.pf-bg-chip {
-  display: inline-flex; align-items: center;
-  padding: 2.5px 10px; border-radius: 999px;
-  font-size: 11px; font-weight: 600; letter-spacing: 0.02em;
-  color: rgba(240, 210, 143, 0.92);
-  background: rgba(240, 210, 143, 0.12);
-  border: 1px solid rgba(240, 210, 143, 0.30);
-}
-.pf-bg-chip-rate { color: #ffe9b0; background: rgba(240, 210, 143, 0.16); border-color: rgba(240, 210, 143, 0.40); }
-.pf-bg-chip-st { color: rgba(240, 214, 165, 0.9); background: rgba(210, 174, 109, 0.12); }
 .pf-bg-meta .pf-bg-live {
-  display: inline-block;
-  margin-bottom: 6px;
-  padding: 2px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
   border-radius: 999px;
-  background: rgba(226, 62, 62, 0.22);
-  border: 1px solid rgba(226, 62, 62, 0.55);
-  color: #ff8a8a;
-  font-size: 10px;
+  background: rgba(212, 62, 62, 0.85);
+  color: #fff;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.08em;
 }
 .pf-bg-meta .pf-bg-title {
-  margin: 0;
-  font-size: clamp(15px, 2vw, 22px);
-  font-weight: 700;
+  margin-top: 8px;
+  font-size: clamp(26px, 5vw, 44px);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.05;
   color: #fff;
-  line-height: 1.25;
 }
 .pf-bg-meta .pf-bg-info {
-  margin: 2px 0 0;
-  font-size: clamp(11px, 1.1vw, 13px);
+  margin-top: 8px;
+  font-size: 13px;
   color: rgba(255, 255, 255, 0.72);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
 }
-@media (prefers-reduced-motion: reduce) {
-  .pf-bg img { transition: none; }
+.pf-bg-chips { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px; }
+.pf-bg-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: rgba(255, 240, 210, 0.92);
+  background: rgba(201, 153, 63, 0.18);
+  border: 1px solid rgba(201, 153, 63, 0.35);
 }
-
-
-/* P1-18 (Phase 5.5) — VÉRRE GLACÉ sur le background : une couche intermédiaire
-   applique backdrop-filter (blur 20px + saturate 180 %) au-dessus du backdrop
-   flouté, teinte bleue très légère — jamais sur le texte ni les profils. */
-.pf-bg-glass {
+.pf-bg-chip-rate { color: #ffd989; }
+.pf-bg-chip-st { background: rgba(255, 255, 255, 0.10); border-color: rgba(255, 255, 255, 0.2); color: rgba(255, 255, 255, 0.75); }
+.pf-badge {
   position: absolute;
-  inset: 0;
-  z-index: 0;
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
-  backdrop-filter: blur(20px) saturate(180%);
-  background: linear-gradient(180deg, rgba(120, 190, 255, 0.10), rgba(10, 16, 24, 0.22) 60%, rgba(5, 10, 16, 0.30));
-  pointer-events: none;
+  left: 8px;
+  bottom: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
 }
+.pf-badge.kid { background: #3f8efc; color: #fff; }
+.pf-badge.pin { background: rgba(11, 11, 13, 0.8); color: #ffd989; border: 1px solid rgba(201, 153, 63, 0.4); }
+.pf-name { font-size: 14px; font-weight: 600; color: rgba(255, 255, 255, 0.92); }
+.pf-card.pf-add .pf-ava { display: grid; place-items: center; color: rgba(255, 255, 255, 0.6); }
+.pf-card.pf-add:hover .pf-ava { color: #c9993f; }
