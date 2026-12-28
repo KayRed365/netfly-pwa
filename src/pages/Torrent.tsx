@@ -134,8 +134,12 @@ export default function Torrent() {
   const tabParam = params.get('tab') === 'list' ? 'list' : 'downloads'; // P1-3 : défaut = Téléchargements
   const [tab, setTabState] = useState<'list' | 'downloads'>(tabParam);
   const setTab = (t: 'list' | 'downloads') => { setTabState(t); const n = new URLSearchParams(params); n.set('tab', t); setParams(n, { replace: true }); };
-  const agnet, setMagnet] = useState('');
-  const agnetSource, setMagnetSource] = useState<'paste' | 'manual'>('manual');
+  const magnetState = useState('');
+  const magnet = magnetState[0];
+  const setMagnet = magnetState[1];
+  const magnetSourceState = useState<'paste' | 'manual'>('manual');
+  const magnetSource = magnetSourceState[0];
+  const setMagnetSource = magnetSourceState[1];
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [items, setItems] = useState<MyTorrent[]>([]);
