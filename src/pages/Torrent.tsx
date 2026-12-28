@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Magnet, Download as DownloadIcon, Play, Trash2, Loader2, ClipboardPaste, HardDrive, Captions } from 'lucide-react';
+import { ArrowLeft, Magnet, Download as DownloadIcon, Play, Trash2, Loader2, ClipboardPaste, HardDrive, Captions, Pause, X, Film } from 'lucide-react';
 import Navbar from '@/components/layout/Navbar';
 import PlayerBridge from '@/components/player/PlayerBridge';
 import { toast } from 'sonner';
@@ -17,7 +17,13 @@ import {
   describeTech,
   type MyTorrent,
 } from '@/lib/my-torrents';
-import { downloadsList, downloadsDelete, downloadStart, downloadStatus, playOffline, type DownloadEntry, type DownloadStatus } from '@/lib/downloads-store';
+import {
+  downloadsList, downloadsDelete, downloadStart, downloadStatus, playOffline,
+  torrentStatus, torrentPause, torrentResume, torrentFiles, torrentStreamUrl,
+  type DownloadEntry, type DownloadStatus, type TorrentStatus, type TorrentFileInfo,
+} from '@/lib/downloads-store';
+// P0-1 Fix 1.2 (5.11) : les étapes de téléchargement vont au journal in-app.
+import { logDiag } from '@/lib/telemetry';
 import { CountryFlag } from '@/components/ui/channel-card';
 // P5.9 B-7 : parseur extrait en module PUR (src/lib/torrent-parse.ts) pour
 // être testé unitairement — même comportement, mêmes jetons.
@@ -128,8 +134,8 @@ export default function Torrent() {
   const tabParam = params.get('tab') === 'list' ? 'list' : 'downloads'; // P1-3 : défaut = Téléchargements
   const [tab, setTabState] = useState<'list' | 'downloads'>(tabParam);
   const setTab = (t: 'list' | 'downloads') => { setTabState(t); const n = new URLSearchParams(params); n.set('tab', t); setParams(n, { replace: true }); };
-  const [magnet, setMagnet] = useState('');
-  const [magnetSource, setMagnetSource] = useState<'paste' | 'manual'>('manual');
+  const agnet, setMagnet] = useState('');
+  const agnetSource, setMagnetSource] = useState<'paste' | 'manual'>('manual');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [items, setItems] = useState<MyTorrent[]>([]);
@@ -157,6 +163,13 @@ export default function Torrent() {
   // le fichier grandit entre deux polls → en cours ; stable → terminé.
   const [dlGrowing, setDlGrowing] = useState<Record<string, boolean>>({});
   const lastSizes = useRef<Map<string, number>>(new Map());
+  // P0-2 (5.11) — statut torrent RÉEL (%, vitesse, ETA) par id du registre.
+  const [dlTorrentStatuses, setDlTorrentStatuses] = useState<Record<string, TorrentStatus>>({});
+  // P0-2 Fix 2.3 (5.11) — popup de détail au clic sur une carte + drill-down
+  // série : la fiche complète et la liste des fichiers/épisodes du torrent.
+  const [dlDetail, setDlDetail] = useState<DownloadEntry | null>(null);
+  const [dlFiles, setDlFiles] = useState<TorrentFileInfo[] | null>(null);
+  const [dlFilesBusy, setDlFilesBusy] = useState(false);
 
   const refreshDownloads = useCallback(async () => {
     const list = await downloadsList();
@@ -180,6 +193,20 @@ export default function Torrent() {
       lastSizes.current.clear();
     }
     setDlGrowing(growing);
+    // P0-2 (5.11) : progression RÉELLE des torrents (librqbit stats) — la
+    // barre indéterminée éternelle devient un vrai % + vitesse + ETA.
+    const tmap: Record<string, TorrentStatus> = {};
+    if (list?.length) {
+      const torrentEntries = list.filter((d) => d.is_torrent && d.path.startsWith('torrent:'));
+      const tResults = await Promise.all(
+        torrentEntries.map(async (d) => {
+          const id = d.path.slice('torrent:'.length);
+          return [id, await torrentStatus(id)] as const;
+        }),
+      );
+      for (const [id, st] of tResults) if (st) tmap[id] = st;
+    }
+    setDlTorrentStatuses(tmap);
   }, []);
 
   useEffect(() => {
@@ -356,6 +383,38 @@ export default function Torrent() {
   }
 
   const download = (t: MyTorrent) => downloadFromUrl(t.magnet, t.title || t.rawName || 'Torrent');
+
+  // P0-2 Fix 2.3 (5.11) : ouverture du popup de détail — pour une entrée
+  // TORRENT on charge la liste des fichiers (drill-down série/épisodes).
+  const openDetail = useCallback(async (d: DownloadEntry) => {
+    setDlDetail(d);
+    setDlFiles(null);
+    if (!d.is_torrent || !d.path.startsWith('torrent:')) return;
+    setDlFilesBusy(true);
+    const files = await torrentFiles(d.path.slice('torrent:'.length));
+    setDlFilesBusy(false);
+    if (files && files.length) setDlFiles(files);
+    logDiag('downloads', 'détail ouvert', { name: d.name, files: files?.length ?? null });
+  }, []);
+
+  /** Lecture d'un fichier précis d'un torrent (épisode du drill-down). */
+  const playTorrentFile = useCallback(async (id: string, file: TorrentFileInfo | null) => {
+    const url = await torrentStreamUrl(id, file ? file.index : 0);
+    if (!url) {
+      toast.error('Flux indisponible — le moteur torrent ne tourne plus pour ce torrent. Ré-ajoute le magnet.');
+      return;
+    }
+    setPlaying({ url, title: file ? file.name : 'Torrent' });
+  }, []);
+
+  // P0-2 Fix 2.2 (5.11) : cover/titre/synopsis des entrées — la reconnaissance
+  // (« Mes Torrents ») a déjà fait le travail pour les magnets collés ; on
+  // matche le registre shell par magnet pour récupérer poster + synopsis.
+  const metaByMagnet = useMemo(() => {
+    const m: Record<string, MyTorrent> = {};
+    for (const t of items) if (t.magnet) m[t.magnet] = t;
+    return m;
+  }, [items]);
 
   return (
     <div className="min-h-screen bg-background pb-24" data-testid="torrent-page">
@@ -576,58 +635,134 @@ export default function Torrent() {
               <p className="text-sm text-white/50" data-testid="downloads-empty">Aucun téléchargement — colle un magnet ci-dessus ou ajoute-en un dans « Mes Torrents ».</p>
             )}
             {downloads?.map((d) => {
-              // P56 (P1-3) — progression RÉELLE :
-              //  · statut HTTP connu → % exact (octets écrits / total) ;
-              //  · sinon (torrent) → « en cours » tant que la taille grandit
-              //    entre deux polls, taille seule sinon (honnête, sans faux %).
-              const st = dlStatuses[d.name];
-              // P5.10 B-2 : entrée TORRENT (registre my-torrents.json du shell)
-              // — progression inconnue au démarrage : barre indéterminée honnête.
+              // P0-2 (5.11) — VRAIES CARTES COMPLÈTES (capture 4/7 : juste une
+              // barre + Supprimer). Chaque carte porte : cover + titre + méta
+              // (% réel · vitesse · ETA), description (2 lignes), boutons
+              // Lire / Pause / Reprendre / Supprimer. Clic sur la carte (pas
+              // sur un bouton) → popup de détail + drill-down fichiers.
               const isTorrentEntry = Boolean((d as { is_torrent?: boolean }).is_torrent);
-              const inProgress = st ? !st.done : isTorrentEntry || Boolean(dlGrowing[d.name]);
-              const pct = st && st.totalBytes > 0 ? Math.min(100, Math.round((100 * st.downloadedBytes) / st.totalBytes)) : null;
+              const torrentId = isTorrentEntry ? d.path.slice('torrent:'.length) : '';
+              const ts = isTorrentEntry ? dlTorrentStatuses[torrentId] : undefined;
+              const st = dlStatuses[d.name];
+              const meta = d.magnet ? metaByMagnet[d.magnet] : undefined;
+              const displayTitle = (meta?.title || d.name.replace(/^\[Torrent\]\s*/, '')).trim();
+              const poster = meta?.poster;
+              const inProgress = ts ? !ts.paused && !ts.finished : st ? !st.done : isTorrentEntry || Boolean(dlGrowing[d.name]);
+              const pct = ts && ts.total_bytes > 0
+                ? Math.min(100, Math.round(ts.progress_pct))
+                : st && st.totalBytes > 0
+                  ? Math.min(100, Math.round((100 * st.downloadedBytes) / st.totalBytes))
+                  : null;
+              const speedMo = ts ? ts.download_speed_bps / (1024 * 1024) : 0;
+              const eta = ts?.eta_seconds ?? null;
+              const etaLabel = eta === null || eta <= 0
+                ? null
+                : eta >= 3600
+                  ? `${Math.floor(eta / 3600)} h ${String(Math.round((eta % 3600) / 60)).padStart(2, '0')}`
+                  : eta >= 60
+                    ? `${Math.round(eta / 60)} min`
+                    : `${eta} s`;
+              const statusLine = ts
+                ? ts.paused
+                  ? `En pause — ${pct ?? 0} %`
+                  : ts.finished
+                    ? `Terminé — ${fmtSize(ts.total_bytes || d.size_bytes)}`
+                    : pct !== null
+                      ? `${pct} % — ${fmtSize(ts.downloaded_bytes)} / ${fmtSize(ts.total_bytes)}${speedMo > 0.05 ? ` · ${speedMo.toFixed(1).replace('.', ',')} Mo/s` : ''}${etaLabel ? ` · ETA ${etaLabel}` : ''}`
+                      : 'En cours — moteur torrent (métadonnées…) — lisible pendant l\u2019avancement'
+                : st
+                  ? pct !== null
+                    ? `${pct} % — ${fmtSize(st.downloadedBytes)} / ${fmtSize(st.totalBytes)}`
+                    : inProgress
+                      ? `En cours — ${fmtSize(d.size_bytes)} écrits`
+                      : fmtSize(d.size_bytes)
+                  : inProgress
+                    ? `En cours — ${fmtSize(d.size_bytes)} écrits`
+                    : fmtSize(d.size_bytes);
               return (
-                <div key={d.path} className="glass flex items-center gap-3 rounded-2xl p-4" data-testid="download-row">
-                  <DownloadIcon className="h-5 w-5 shrink-0 text-white/60" />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-semibold">{d.name}</p>
-                    <p className="text-xs text-white/50">
-                      {pct !== null
-                        ? `${pct} % — ${fmtSize(st!.downloadedBytes)} / ${fmtSize(st!.totalBytes)}`
-                        : isTorrentEntry
-                          ? 'En cours — moteur torrent (lisible pendant l\u2019avancement)'
-                          : inProgress
-                            ? `En cours — ${fmtSize(d.size_bytes)} écrits`
-                            : fmtSize(d.size_bytes)}
-                    </p>
-                    {/* P56 (P1-3) : barre réelle quand le total est connu,
-                        indéterminée (balayage) sinon — jamais de faux %.
-                        P5.9 B-8 : ciblée par l'E2E (download-progress). */}
-                    <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-white/10" data-testid="download-progress">
-                      {pct !== null ? (
-                        <div className="h-full rounded-full bg-[var(--gold-solid,#d2ae6d)]" style={{ width: `${pct}%` }} />
-                      ) : (
-                        inProgress && <div className="dl-progress-ind h-full rounded-full bg-[var(--gold-solid,#d2ae6d)]" />
+                <div
+                  key={d.path}
+                  className="glass rounded-2xl p-4"
+                  data-testid="download-row"
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`Détail de ${displayTitle}`}
+                  onClick={() => void openDetail(d)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') void openDetail(d); }}
+                >
+                  <div className="flex items-center gap-3">
+                    {poster ? (
+                      <img src={poster} alt="" className="h-[64px] w-[44px] shrink-0 rounded-md object-cover" loading="lazy" />
+                    ) : (
+                      <DownloadIcon className="h-5 w-5 shrink-0 text-white/60" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-semibold">{displayTitle}</p>
+                      <p className="truncate text-xs text-white/50">{statusLine}</p>
+                      <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-white/10" data-testid="download-progress">
+                        {pct !== null ? (
+                          <div className="h-full rounded-full bg-[var(--gold-solid,#d2ae6d)]" style={{ width: `${pct}%` }} />
+                        ) : (
+                          inProgress && <div className="dl-progress-ind h-full rounded-full bg-[var(--gold-solid,#d2ae6d)]" />
+                        )}
+                      </div>
+                      {meta?.synopsis && (
+                        <p
+                          className="mt-1 text-[12px] text-white/45"
+                          style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}
+                        >
+                          {meta.synopsis}
+                        </p>
                       )}
                     </div>
-                    {/* P1-4 : un fichier téléchargé par le moteur reste LISIBLE
-                       pendant le téléchargement (Range 206 sur le fichier partiel). */}
-                    <p className="text-[11px] text-white/40">Lisible pendant le téléchargement.</p>
                   </div>
-                  {!isTorrentEntry && <button type="button" className="glass-button glass-gold" onClick={() => void playOffline(d.path)} data-testid="download-play">
-                    <Play className="h-4 w-4" strokeWidth={1.75} /> Lire
-                  </button>}
-                  <button type="button" className="glass-button" aria-label={`Supprimer ${d.name}`} onClick={async () => {
-                    setDlBusy(d.path);
-                    // P5.10 B-2 : une entrée TORRENT (path « torrent:<id> »)
-                    // retire l'entrée du registre shell, pas un fichier disque.
-                    await downloadsDelete(isTorrentEntry ? d.path : d.name);
-                    await refreshDownloads();
-                    setDlBusy('');
-                  }} data-testid="download-delete">
-                    {dlBusy === d.path ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" strokeWidth={1.75} />}
-                    Supprimer
-                  </button>
+                  <div className="mt-3 flex flex-wrap items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                    {/* P1-4 : lisible PENDANT le téléchargement (Range 206 sur
+                        le partiel). Torrent = fichier 0 ; HTTP = fichier disque. */}
+                    {!isTorrentEntry && (
+                      <button type="button" className="glass-button glass-gold" onClick={() => void playOffline(d.path)} data-testid="download-play">
+                        <Play className="h-4 w-4" strokeWidth={1.75} /> Lire
+                      </button>
+                    )}
+                    {isTorrentEntry && (
+                      <button type="button" className="glass-button glass-gold" onClick={() => void playTorrentFile(torrentId, null)} data-testid="download-play">
+                        <Play className="h-4 w-4" strokeWidth={1.75} /> Lire
+                      </button>
+                    )}
+                    {isTorrentEntry && ts && !ts.paused && !ts.finished && (
+                      <button type="button" className="glass-button" disabled={dlBusy === d.path} onClick={async () => {
+                        setDlBusy(d.path);
+                        const ok = await torrentPause(torrentId);
+                        setDlBusy('');
+                        if (ok) { toast.success('Téléchargement en pause'); await refreshDownloads(); }
+                        else toast.error('Pause impossible — le moteur torrent ne tourne plus pour ce torrent.');
+                      }} data-testid="download-pause">
+                        <Pause className="h-4 w-4" strokeWidth={1.75} /> Pause
+                      </button>
+                    )}
+                    {isTorrentEntry && ts?.paused && (
+                      <button type="button" className="glass-button" disabled={dlBusy === d.path} onClick={async () => {
+                        setDlBusy(d.path);
+                        const ok = await torrentResume(torrentId);
+                        setDlBusy('');
+                        if (ok) { toast.success('Reprise du téléchargement'); await refreshDownloads(); }
+                        else toast.error('Reprise impossible — ré-ajoute le magnet dans « Mes Torrents ».');
+                      }} data-testid="download-resume">
+                        <Play className="h-4 w-4" strokeWidth={1.75} /> Reprendre
+                      </button>
+                    )}
+                    <button type="button" className="glass-button" aria-label={`Supprimer ${d.name}`} onClick={async () => {
+                      setDlBusy(d.path);
+                      // P5.10 B-2 : une entrée TORRENT (path « torrent:<id> »)
+                      // retire l'entrée du registre shell, pas un fichier disque.
+                      await downloadsDelete(isTorrentEntry ? d.path : d.name);
+                      await refreshDownloads();
+                      setDlBusy('');
+                    }} data-testid="download-delete">
+                      {dlBusy === d.path ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" strokeWidth={1.75} />}
+                      Supprimer
+                    </button>
+                  </div>
                 </div>
               );
             })}
@@ -648,6 +783,77 @@ export default function Torrent() {
           kind="movie"
           onClose={() => setPlaying(null)}
         />
+      )}
+      {/* P0-2 Fix 2.3/2.4 (5.11) — popup de détail au clic sur une carte :
+          description complète + état/progression + DRILL-DOWN SÉRIE (liste
+          des fichiers/épisodes téléchargés, chacun lisible via le moteur). */}
+      {dlDetail && (
+        <div className="fixed inset-0 z-[200] grid place-items-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="Détail du téléchargement" data-testid="download-detail" onClick={() => setDlDetail(null)}>
+          <div className="glass w-full max-w-lg rounded-2xl p-5" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-start justify-between gap-3">
+              <h3 className="text-lg font-semibold">{dlDetail.name.replace(/^\[Torrent\]\s*/, '')}</h3>
+              <button type="button" className="glass-button glass-round !h-9 !w-9 !p-0" aria-label="Fermer" onClick={() => setDlDetail(null)} data-testid="download-detail-close">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {(() => {
+              const isTorrentEntry = Boolean(dlDetail.is_torrent);
+              const torrentId = isTorrentEntry ? dlDetail.path.slice('torrent:'.length) : '';
+              const ts = isTorrentEntry ? dlTorrentStatuses[torrentId] : undefined;
+              const meta = dlDetail.magnet ? metaByMagnet[dlDetail.magnet] : undefined;
+              const pct = ts && ts.total_bytes > 0 ? Math.min(100, Math.round(ts.progress_pct)) : null;
+              return (
+                <>
+                  <div className="mt-3 flex gap-4">
+                    {meta?.poster && <img src={meta.poster} alt="" className="h-[96px] w-[66px] rounded-lg object-cover" loading="lazy" />}
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[13px] text-white/60">
+                        {ts
+                          ? ts.paused
+                            ? `En pause — ${pct ?? 0} %`
+                            : ts.finished
+                              ? 'Terminé'
+                              : pct !== null
+                                ? `${pct} % · ${(ts.download_speed_bps / (1024 * 1024)).toFixed(1).replace('.', ',')} Mo/s`
+                                : 'En cours — moteur torrent'
+                          : dlDetail.status === 'paused'
+                            ? 'En pause (moteur relancé à la prochaine session)'
+                            : 'Fichier local'}
+                        {' · '}{fmtSize(dlDetail.size_bytes || (ts?.total_bytes ?? 0))}
+                      </p>
+                      {meta?.tech && <p className="mt-1 text-[12px] text-white/45">{meta.tech}</p>}
+                      {meta?.synopsis && <p className="mt-2 text-[13px] text-white/60">{meta.synopsis}</p>}
+                    </div>
+                  </div>
+                  {isTorrentEntry && (
+                    <div className="mt-4">
+                      <p className="text-xs font-semibold uppercase tracking-wide text-white/50">Fichiers du torrent</p>
+                      {dlFilesBusy && <p className="mt-2 flex items-center gap-2 text-sm text-white/60"><Loader2 className="h-4 w-4 animate-spin" /> Lecture des fichiers…</p>}
+                      {!dlFilesBusy && dlFiles && dlFiles.length === 0 && (
+                        <p className="mt-2 text-sm text-white/50">Métadonnées pas encore prêtes — les fichiers apparaissent quand les peers répondent.</p>
+                      )}
+                      {!dlFilesBusy && dlFiles && dlFiles.length > 0 && (
+                        <div className="mt-2 max-h-64 space-y-1 overflow-auto">
+                          {dlFiles.map((f) => (
+                            <div key={f.index} className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-white/5 px-3 py-2">
+                              <span className="min-w-0 flex-1 truncate text-[13px]" title={f.name}>
+                                <Film className="mr-1.5 inline h-3.5 w-3.5 text-white/40" />{f.name.split(/[\\/]/).pop() || f.name}
+                              </span>
+                              <span className="shrink-0 text-[11px] text-white/40">{fmtSize(f.size_bytes)}</span>
+                              <button type="button" className="glass-button glass-gold shrink-0 !py-1.5" onClick={() => void playTorrentFile(torrentId, f)} data-testid="episode-play">
+                                <Play className="h-3.5 w-3.5" strokeWidth={1.8} /> Lire
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </div>
+        </div>
       )}
     </div>
   );
