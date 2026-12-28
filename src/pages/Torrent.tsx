@@ -60,8 +60,26 @@ async function searchTorrents(term: string): Promise<StremioStream[]> {
 
 
 /** P1-6 (Phase 5.5) : bouton « Coller » RÉEL — navigator.clipboard.readText,
- *  avec repli clavier (focus du champ) si la WebView Android refuse. */
+ *  avec repli clavier (focus du champ) si la WebView Android refuse.
+ *  P5.10 B-6 — Android WebView : navigator.clipboard.readText() est bloqué
+ *  SILENCIEUSEMENT (aucun popup OS — « il n'y a toujours aucun pop-up »).
+ *  Deux niveaux :
+ *    1. pont Java window.NetflyBridge.readClipboard() — injecté dans la
+ *       WebView par le shell APK (MainActivity.kt, patché par
+ *       scripts/android_gradle_patch.py côté netfly-native : override
+ *       onWebViewCreate + addJavascriptInterface, ClipboardManager direct,
+ *       sans permission runtime ni popup) ;
+ *    2. API web standard (navigateur, WebView2 EXE).
+ *  En cas d'échec total : message discret (appui long → Coller), JAMAIS
+ *  « presse-papiers bloqué ». */
 async function pasteClipboard(): Promise<string | null> {
+  try {
+    const bridge = (window as unknown as { NetflyBridge?: { readClipboard?: () => string | null } }).NetflyBridge;
+    if (bridge?.readClipboard) {
+      const t = bridge.readClipboard();
+      if (t && t.trim()) return t.trim();
+    }
+  } catch { /* pont absent (navigateur / EXE) : repli web */ }
   try {
     if (navigator.clipboard?.readText) {
       const t = await navigator.clipboard.readText();
@@ -297,6 +315,7 @@ export default function Torrent() {
         return;
       }
       setDlBusy(url);
+      console.log(`[download] start {kind:"http", title:"${label}"}`);
       const st = await downloadStart(url, label || 'telechargement');
       setDlBusy('');
       if (!st) {
@@ -318,15 +337,19 @@ export default function Torrent() {
     }
     setDlBusy(url);
     try {
+      console.log(`[download] start {kind:"torrent", title:"${label}"}`);
       const got = await resolveTorrentStream(url, label);
       if (!got) {
-        setError('Téléchargement impossible pour le moment. Réessaie dans un instant.');
-        toast.error('Téléchargement impossible pour le moment.');
+        setError('Le moteur torrent n\u2019a pas pu ajouter ce magnet (lien mort ou moteur occupé). Réessaie dans un instant.');
+        toast.error('Téléchargement impossible — le moteur n\u2019a pas accepté ce magnet.');
         return;
       }
+      // P5.10 B-2 : la liste est relue IMMÉDIATEMENT (pas d'attente du poll
+      // 3 s) — le registre my-torrents.json du shell fait apparaître l'entrée
+      // même si aucun octet n'est encore écrit sur le disque.
       await refreshDownloads();
       setTab('downloads');
-      toast.success('Téléchargement lancé — lisible pendant l\u2019avancement.');
+      toast.success(`Téléchargement lancé : ${got.name || label}`);
     } finally {
       setDlBusy('');
     }
@@ -384,7 +407,7 @@ export default function Torrent() {
                 void add();
                 return;
               }
-              setError('Le presse-papiers est bloqué ici — colle le lien manuellement dans le champ (appui long → Coller).');
+              setError('Impossible de lire le presse-papiers automatiquement — appui long dans le champ → Coller.');
             })()}
             disabled={busy}
             data-testid="downloads-paste-magnet"
@@ -558,7 +581,10 @@ export default function Torrent() {
               //  · sinon (torrent) → « en cours » tant que la taille grandit
               //    entre deux polls, taille seule sinon (honnête, sans faux %).
               const st = dlStatuses[d.name];
-              const inProgress = st ? !st.done : Boolean(dlGrowing[d.name]);
+              // P5.10 B-2 : entrée TORRENT (registre my-torrents.json du shell)
+              // — progression inconnue au démarrage : barre indéterminée honnête.
+              const isTorrentEntry = Boolean((d as { is_torrent?: boolean }).is_torrent);
+              const inProgress = st ? !st.done : isTorrentEntry || Boolean(dlGrowing[d.name]);
               const pct = st && st.totalBytes > 0 ? Math.min(100, Math.round((100 * st.downloadedBytes) / st.totalBytes)) : null;
               return (
                 <div key={d.path} className="glass flex items-center gap-3 rounded-2xl p-4" data-testid="download-row">
@@ -568,9 +594,11 @@ export default function Torrent() {
                     <p className="text-xs text-white/50">
                       {pct !== null
                         ? `${pct} % — ${fmtSize(st!.downloadedBytes)} / ${fmtSize(st!.totalBytes)}`
-                        : inProgress
-                          ? `En cours — ${fmtSize(d.size_bytes)} écrits`
-                          : fmtSize(d.size_bytes)}
+                        : isTorrentEntry
+                          ? 'En cours — moteur torrent (lisible pendant l\u2019avancement)'
+                          : inProgress
+                            ? `En cours — ${fmtSize(d.size_bytes)} écrits`
+                            : fmtSize(d.size_bytes)}
                     </p>
                     {/* P56 (P1-3) : barre réelle quand le total est connu,
                         indéterminée (balayage) sinon — jamais de faux %.
@@ -586,12 +614,14 @@ export default function Torrent() {
                        pendant le téléchargement (Range 206 sur le fichier partiel). */}
                     <p className="text-[11px] text-white/40">Lisible pendant le téléchargement.</p>
                   </div>
-                  <button type="button" className="glass-button glass-gold" onClick={() => void playOffline(d.path)} data-testid="download-play">
+                  {!isTorrentEntry && <button type="button" className="glass-button glass-gold" onClick={() => void playOffline(d.path)} data-testid="download-play">
                     <Play className="h-4 w-4" strokeWidth={1.75} /> Lire
-                  </button>
+                  </button>}
                   <button type="button" className="glass-button" aria-label={`Supprimer ${d.name}`} onClick={async () => {
                     setDlBusy(d.path);
-                    await downloadsDelete(d.name);
+                    // P5.10 B-2 : une entrée TORRENT (path « torrent:<id> »)
+                    // retire l'entrée du registre shell, pas un fichier disque.
+                    await downloadsDelete(isTorrentEntry ? d.path : d.name);
                     await refreshDownloads();
                     setDlBusy('');
                   }} data-testid="download-delete">
