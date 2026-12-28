@@ -423,8 +423,8 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   const [probeTick,setProbeTick]=useState(0);
   const lastT=useRef(startAt),watchdog=useRef<number|null>(null),playerKind=kind==='trailer'?'movie':kind,skipToken=kind==='live'||kind==='trailer'?undefined:titleToken,pausedRef=useRef(false)
   // MISSION P7 (QA 2026-12-18) — crash double audio : la vignette PiP globale
-  // survit à la fermeture du lecteur (CHANTIER 1) ; si l'utilisateur lance
-  // un AUTRE titre, la session PiP précédente continuait de jouer son audio en
+  // survit à la fermeture du lecteur (CHANTIER 1) ; si l'utilisateur lance un
+  // AUTRE titre, la session PiP précédente continuait de jouer son audio en
   // arrière-plan (« j'ai entendu le son d'un autre film »). Un nouveau
   // lecteur D'UN AUTRE titre ferme donc la session PiP existante — même
   // titre : on garde la reprise PiP (comportement CHANTIER 1 conservé).
@@ -441,7 +441,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   }, []);
   const keepTime=(t:unknown)=>{const n=Number(t);if(kind!=='live'&&Number.isFinite(n)&&n>1)lastT.current=n;
     // CHANTIER 5 : horloge vidéo pour le mixage audio (progress ~4/s).
-    if(Number.isFinite(Number(t)))audioClockRef.current={t:Number(t),at:Date.now();};
+    if(Number.isFinite(Number(t)))audioClockRef.current={t:Number(t),at:Date.now()};};
   // === CHANTIER 5 : mixage audio VO (vidéo) + VF (piste externe) ==========
   const [audioPanel,setAudioPanel]=useState(false);
   // CHANTIER 14 (mission MKV) : clic sur une source MKV hors shell natif ->
@@ -721,5 +721,401 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // JAMAIS recréée ni naviguée) ; démarrage à froid = pose de frameSrc qui ne
   // bougera plus tant que la liste mute en arrière-plan.
   const startDirect=useCallback((i:number)=>{const cur=listRef.current[i];if(!cur)return;if(viewRef.current==='player'&&playerAlive.current){postToPlayer(ref.current,{netfly:'load',src:cur.url,title,sub:sub||cur.label||'',kind:playerKind,t:lastT.current});postToPlayer(ref.current,{netfly:'sources',current:i,list:describe(listRef.current)});postToPlayer(ref.current,{netfly:'audio-tracks',list:externalAudioFor(listRef.current,i)});setPlayerIdx(i);}else{playerAlive.current=false;setPlayerIdx(i);setFrameSrc(computeFrameSrc(i));setNonce(n=>n+1);setViewBoth('player');}armWatchdog();},[ref,title,sub,playerKind,armWatchdog,computeFrameSrc]);
-  //__PB_SPLIT__
-PLACEHOLDER_MARKER_END
+  // BUG 4 (QA réelle 2026-12) : lancement d'un flux direct avec prévol AU CLIC.
+  // Une URL expirée (jeton t=…) ou géobloquée est re-testée fraîchement ; un
+  // verdict 4xx/410 déclenche la re-résolution de l'embed d'origine puis la
+  // bascule SILENCIEUSE vers la source directe suivante — jamais d'erreur
+  // affichée tant qu'une source directe répond.
+  const launchDirect=useCallback(async(startI:number)=>{
+    const token=++goToken.current;
+    const skipped=new Set<number>();
+    let i=startI;
+    // P5.10 B-1.4 : la nouvelle tentative n'est torrent que si le 1er
+    // candidat l'est — l'overlay/messagerie torrent sont réinitialisés d'abord.
+    lastTorrentRef.current=false;setTorrentStarting(false);
+    // CHANTIER 15 (mission torrents) : une source torrent/magnet en shell natif
+    // est résolue PAR LE MOTEUR librqbit AVANT lancement (stream loopback 206
+    // Range). Hors natif, les torrents ne sont même pas dans la liste.
+    const torrentCandidate=listRef.current[startI];
+    if(torrentCandidate&&isTorrentUrl(torrentCandidate.url)){
+      const got=await resolveTorrentStream(torrentCandidate.url,title);
+      if(got){
+        // P57 P0-2 (26/12) — LE TORRENT JOUE IMMÉDIATEMENT. L'ancien code se
+        // contentait de setExtracted puis retombait dans la boucle while qui
+        // relisait listRef.current[i] AVANT le flush React (l'URL y était
+        // encore le magnet) : playable(magnet)=false → startDirect posait un
+        // frameSrc vide → écran noir, et le repli « extIdx » pouvait finir en
+        // iframe magnet = POPUP uTorrent (captures utilisateur 5.7). Désormais
+        // le flux loopback est lancé DIRECTEMENT ici, sans dépendre du flush.
+        setExtracted(prev=>({...prev,[torrentCandidate.url]:{...torrentCandidate,url:got.streamUrl,label:got.name?`${got.name} · Torrent`:torrentCandidate.label}}));
+        markAlive(got.streamUrl);
+        skipped.add(startI);
+        idxRef.current=startI;setIdx(startI);setFailed(false);setMenu(false);
+        clearWatchdog();
+        playerAlive.current=false;setPlayerIdx(startI);
+        setFrameSrc(buildPlayerUrl({src:got.streamUrl,title,sub:sub||(got.name?`${got.name} · Torrent`:title),kind:playerKind,t:lastT.current,titleToken:skipToken,season:skipToken?season:undefined,episode:skipToken?episode:undefined,hasNext:!!(skipToken&&hasNext&&onNextEpisode)}));
+        setNonce(n=>n+1);
+        setViewBoth('player');
+        // P5.10 B-1.4 : le moteur torrent a le droit à 45 s (métadonnées +
+        // premières pièces) avant la carte d'échec — les 15 s standard tuaient
+        // la lecture pendant le démarrage réel du moteur librqbit.
+        lastTorrentRef.current=true;setTorrentStarting(true);
+        watchdog.current=window.setTimeout(()=>{console.warn('[torrent] start-timeout 45 s — première image jamais reçue');nextRef.current();},45_000);
+        // Sonde diagnostic : le loopback répond-il DEPUIS la page ? Sur APK,
+        // échec ici + écran 0:00/0:00 = cleartext bloqué par l'OS (manifeste
+        // sans usesCleartextTraffic) ; sur EXE = moteur arrêté ou pare-feu.
+        void (async()=>{try{const r=await fetch(got.streamUrl,{headers:{Range:'bytes=0-1'},signal:AbortSignal.timeout(6000)});console.log(`[torrent] sonde loopback → HTTP ${r.status} (${r.status===206?'Range 206 OK':'sans Range'})`);}catch(err){console.warn('[torrent] sonde loopback INJOIGNABLE depuis la page — cleartext Android bloqué ou moteur arrêté :',String(err));}})();
+        console.log(`[torrent] source « ${torrentCandidate.label||'Torrent'} » streamée par le moteur natif → ${got.streamUrl}`);
+        return;
+      } else if (!isNativeShell()&&!isAndroidShell()) {
+        // Feature C : la PWA navigateur n'a PAS de moteur torrent — modal
+        // « Utilisez l'app native » (jamais de saut silencieux vers la suivante).
+        setTorrentNativeAsk(torrentCandidate.label||'Torrent');
+        setViewBoth('player');
+        return;
+      } else {
+        console.warn(`[torrent] résolution impossible pour « ${torrentCandidate.label||'Torrent'} » — bascule vers la source suivante`);
+        lastTorrentRef.current=false;setTorrentStarting(false);
+        let j=startI+1;
+        while(j<listRef.current.length&&(!playable(listRef.current[j].url)||isTorrentUrl(listRef.current[j].url)))j++;
+        if(j<listRef.current.length){i=j;}else{setFailed(true);setViewBoth('player');return;}
+      }
+    }
+    while(i>=0&&i<listRef.current.length&&token===goToken.current){
+      const s=listRef.current[i];
+      // PHASE 2.5 (QA réelle 2026-12) — SAUT INSTANTANÉ des sources prouvées
+      // mortes par la prévol (verdict 4xx/410 ≤ 6 s, log [play-fail]). Le
+      // lecteur ne démarre même pas : bascule silencieuse vers la source
+      // directe vivante suivante. Si TOUTES les directes sont mortes, on
+      // tente quand même la source demandée (dernier recours, verdict levé).
+      if(kind!=='live'&&isVerifiedDead(s.url)&&playable(s.url)){
+        // Phase 3.3 (Bloc A) — le Live N'EST PAS soumis au saut prévol : le
+        // BFF /api/v2/live/stream a déjà sondé le flux (sidecar TLS) ; une
+        // sonde navigateur sur l'URL amont Northlive (sans empreinte) répond
+        // 403 et tuait la lecture avant l'iframe. VOD : comportement inchangé.
+        console.warn(`[play-fail] source=${s.label||`Source ${i+1}`} url=${s.url} status=0 reason=preflight-dead-skip`);
+        skipped.add(i);
+        let j=i+1;
+        while(j<listRef.current.length&&(skipped.has(j)||!playable(listRef.current[j].url)))j++;
+        if(j<listRef.current.length&&!skipped.has(j)&&j!==i){i=j;continue;}
+        // P57 P0-2 : le repli « dernier lecteur externe » exclut les magnets.
+        const extIdx=listRef.current.findIndex((x,xi)=>!skipped.has(xi)&&!playable(x.url)&&!isTorrentUrl(x.url));
+        if(extIdx>=0){idxRef.current=extIdx;setIdx(extIdx);setViewBoth('embed');return;}
+        markAlive(s.url); // tout est mort : dernier recours, on tente quand même
+      }
+      skipped.add(i);
+      idxRef.current=i;setIdx(i);setFailed(false);setMenu(false);
+      clearWatchdog();
+      extractPendingRef.current.add(s.url);setExtractPending(new Set(extractPendingRef.current));
+      // PHASE 2.1 (QA réelle 2026-12) — LANCEMENT IMMÉDIAT, SANS PRÉVOL BLOQUANT.
+      // L'ancien code attendait la sonde fraîche (jusqu'à 6 s) AVANT de créer
+      // l'iframe : c'était le « préflight séquentiel » qui poussait Vikings à
+      // 25 s. Le lecteur démarre maintenant tout de suite ; la sonde part en
+      // parallèle et ne sert qu'à basculer si la source est réellement morte.
+      setViewBoth('player');
+      startDirect(i);
+      const verdict=await probeFresh(s.url).catch(()=>({ok:true}) as import('@/lib/source-meta').Probe);
+      if(token!==goToken.current){extractPendingRef.current.delete(s.url);setExtractPending(new Set(extractPendingRef.current));return;}
+      extractPendingRef.current.delete(s.url);setExtractPending(new Set(extractPendingRef.current));
+      if(verdict.ok!==false)return; // la lecture est déjà partie : rien à corriger
+      markDead(s.url);
+      const status=(verdict as {status?:number}).status;
+      console.warn(`[play-fail] source=${s.label||`Source ${i+1}`} url=${s.url} status=${status??0} reason=probe-4xx`);
+      // L'URL directe venait d'une extraction -> re-résolution à la volée de
+      // l'embed d'origine (fixe les jetons temporaires expirés).
+      const orig=base[i];
+      if(orig&&orig.url!==s.url&&isExtractableHoster(orig.url)){
+        const got=await extractDirectStream(orig.url,title).catch(()=>null);
+        if(token!==goToken.current)return;
+        if(got&&got.url&&got.url!==s.url){
+          const v2=await probeFresh(got.url).catch(()=>({ok:true}) as import('@/lib/source-meta').Probe);
+          if(token!==goToken.current)return;
+          if(v2.ok!==false){
+            setExtracted(prev=>({...prev,[orig.url]:{...s,url:got.url,label:got.label||s.label}}));
+            console.info(`[play-fail] re-resolution ok source=${got.label||''} url=${got.url}`);
+            startDirect(i);
+            return;
+          }
+          markDead(got.url);
+          console.warn(`[play-fail] source=${got.label||''} url=${got.url} status=0 reason=re-extract-still-dead`);
+        }
+      }
+      // Bascule silencieuse : prochaine source directe pas encore testée.
+      let j=i+1;
+      while(j<listRef.current.length&&(skipped.has(j)||!playable(listRef.current[j].url)))j++;
+      if(j>=listRef.current.length){let k=0;while(k<listRef.current.length&&(skipped.has(k)||!playable(listRef.current[k].url)))k++;j=k;}
+      if(j>=0&&j<listRef.current.length&&!skipped.has(j)&&j!==i){i=j;continue;}
+      // Toutes les sources directes sont muettes : repli sur le premier lecteur
+      // externe restant (dernier recours documenté), puis retour au dernier
+      // bon refuge, sinon échec affiché. P57 P0-2 : un magnet n'est JAMAIS un
+      // « lecteur externe » — l'iframe magnet était le popup uTorrent réel.
+      const extIdx=listRef.current.findIndex((x,xi)=>!skipped.has(xi)&&!playable(x.url)&&!isTorrentUrl(x.url));
+      if(extIdx>=0){idxRef.current=extIdx;setIdx(extIdx);setViewBoth('embed');return;}
+      const lg=lastGoodIdx.current;
+      if(lg!==null&&lg>=0&&lg<listRef.current.length&&lg!==i&&playable(listRef.current[lg].url)){
+        console.warn(`[play-fail] exhausted -> retour à la dernière source qui jouait (${lg+1})`);
+        setFailed(false);playerAlive.current=false;
+        idxRef.current=lg;setIdx(lg);setPlayerIdx(lg);
+        setFrameSrc(computeFrameSrc(lg));setNonce(n=>n+1);setViewBoth('player');armWatchdog();
+        return;
+      }
+      // P0-REG (règle B) : même garde dans le prévol au clic — liste vide +
+      // cascade en cours = pas de carte d'échec, la recherche continue.
+      const casc=liveCascadeState(title,season,episode);
+      if(!listRef.current.length&&casc&&casc.running&&casc.total>0){
+        console.warn("[play-fail] exhausted à liste vide (prévol clic) — cascade en cours, carte d'échec interdite");
+        return;
+      }
+      console.warn(`[play-fail] exhausted après ${skipped.size} source(s) testée(s) — aucune ne répond, carte d'échec affichée`);
+      setFailed(true);setViewBoth('player');
+      return;
+    }
+  },[base,playable,startDirect,sub,playerKind,skipToken,season,episode,hasNext,onNextEpisode,armWatchdog]);
+  // P57 P0-2 — VITALITÉ D'UN LECTEUR EMBED AVANT AFFICHAGE. La capture 8 de
+  // la mission (page entière « 503 Service Unavailable ») venait de l'iframe
+  // brut pointée vers une source externe morte. Désormais tout embed est
+  // sondé (/probe serveur, même-origin) AVANT d'être montré ; une page morte
+  // déclenche la source suivante — plus jamais une page d'erreur brute.
+  const embedUsable=useCallback(async(url:string)=>{if(isTorrentUrl(url))return false;try{const r=await fetch(`/probe?u=${encodeURIComponent(url)}`,{signal:AbortSignal.timeout(10_000)});if(!r.ok)return false;const j=await r.json().catch(()=>null) as {ok?:boolean}|null;return !!j?.ok;}catch{return false;}},[]);
+  const go=useCallback((i:number)=>{const s=list[i];if(!s)return;setFailed(false);setMenu(false);
+    // P57 P0-2 : UN CLIC TORRENT = MOTEUR NATIF (jamais une iframe magnet —
+    // c'est elle qui faisait ouvrir uTorrent par Windows, capture « popup »).
+    if(isTorrentUrl(s.url)){void launchDirect(i);return;}
+    if(!playable(s.url)){
+      idxRef.current=i;setIdx(i);clearWatchdog();
+      if(extractPendingRef.current.has(s.url)){setViewBoth('extract');return;}
+      setViewBoth('probe');
+      void embedUsable(s.url).then((ok)=>{
+        if(ok){setViewBoth('embed');}
+        else{markDeadVerified(s.url);console.warn(`[play-fail] source=${s.label||`Source ${i+1}`} url=${s.url} status=503 reason=embed-dead-probe → source suivante`);nextRef.current();}
+      });
+      return;
+    }
+    void launchDirect(i);},[list,playable,launchDirect,embedUsable]);
+  // P0-REG — DERNIER BON REFUGE : la source qui a réellement joué (message
+  // ready/playing). Si l'utilisateur clique une source morte et que TOUTES
+  // les suivantes sont mortes aussi, on revient à la dernière qui jouait au
+  // lieu d'une carte « Aucune source ne répond » alors qu'une source
+  // fonctionnait à l'instant (cascade mesurée sur Vikings : 11/12 sources
+  // mortes upstream — sans ce retour, un clic = écran d'échec garanti).
+  const lastGoodIdx=useRef<number|null>(null);
+  const next=useCallback(()=>{clearWatchdog();const cur=list[idxRef.current];if(cur){markDead(cur.url);console.warn(`[play-fail] source=${cur.label||'Source '+(idxRef.current+1)} url=${cur.url} status=0 reason=start-timeout`);}const i=idxRef.current+1;if(i<list.length){go(i);}else{
+    // P0-REG (règle B) : à liste VIDE, la carte d'échec est illégale tant que
+    // la cascade plugins n'a pas répondu — le watchdog 15 s tirait « Bientôt
+    // disponible » à t+19 s alors que Movix livrait à t+35 s (mesuré réel).
+    const casc=liveCascadeState(title,season,episode);
+    if(!list.length&&casc&&casc.running&&casc.total>0){
+      console.warn("[play-fail] exhausted à liste vide — cascade plugin encore en cours : la recherche continue, carte d'échec interdite");
+      return;
+    }
+    const lg=lastGoodIdx.current;
+    if(lg!==null&&lg>=0&&lg<list.length&&lg!==idxRef.current&&playable(list[lg].url)){
+      console.warn(`[play-fail] exhausted -> retour à la dernière source qui jouait (${lg+1})`);
+      setFailed(false);playerAlive.current=false;
+      idxRef.current=lg;setIdx(lg);setPlayerIdx(lg);
+      setFrameSrc(computeFrameSrc(lg));setNonce(n=>n+1);setViewBoth('player');armWatchdog();
+      return;
+    }
+    console.warn(`[play-fail] exhausted après ${list.length} source(s) — carte d'échec affichée`);setFailed(true);}},[go,list,playable,computeFrameSrc,armWatchdog]);
+  useEffect(()=>{nextRef.current=next;},[next]);
+  // BUG 1 (QA réelle 2026-12) : l'initialisation ne rejoue qu'au CHANGEMENT du
+  // set de sources (baseSig). Quand une extraction BFF remplace une iframe en
+  // place (même liste, URL remplacée), on NE réinitialise PAS : plus de saut
+  // de source ni de lecture interrompue au milieu d'un épisode.
+  // Le flux direct est préféré automatiquement : la première source lisible
+  // (.m3u8/.mp4) est sélectionnée ; un lecteur externe ne s'ouvre qu'au clic.
+  const baseSig=useMemo(()=>base.map(s=>s.url).join('|'),[base]);
+  const lastBaseSig=useRef<string|null>(null);
+  useEffect(()=>{
+    if(baseSig===lastBaseSig.current){
+      // Extraction en place : si un démarrage de lecture était en cours, on
+      // réarme le chien de garde (le cleanup ci-dessous l'a arrêté).
+      if(viewRef.current==='player'&&!playerAlive.current)armWatchdog();
+      return;
+    }
+    // Phase 8.1 (QA 2026-12, chargement en cascade) : des sources hébergeurs
+    // se résolvent en arrière-plan PENDANT la lecture (TitleDetail pousse les
+    // options au fur et à mesure). Si un flux direct joue déjà et reste dans
+    // la nouvelle liste, on rafraîchit le menu Sources SANS toucher à la
+    // lecture : pas de re-init, pas de saut, pas de reprise perdue.
+    if(playerAlive.current&&viewRef.current==='player'){
+      const cur=list[idxRef.current];
+      if(cur&&playable(cur.url)){lastBaseSig.current=baseSig;pushSources();return;}
+    }
+    lastBaseSig.current=baseSig;
+    clearWatchdog();setFailed(false);playerAlive.current=false;
+    // P57 P0-2 : jamais une liste qui DÉMARRE par un magnet en iframe. Si la
+    // 1re source est un torrent → moteur natif (loopback) via launchDirect ;
+    // si c'est un embed → extraction d'abord, puis sonde /probe avant iframe.
+    const firstNonTorrent=list.findIndex(s=>!isTorrentUrl(s.url));
+    const firstPlayable=list.findIndex(s=>playable(s.url)&&!isTorrentUrl(s.url));
+    const i0=firstPlayable>=0?firstPlayable:(firstNonTorrent>=0?firstNonTorrent:0);
+    idxRef.current=i0;setIdx(i0);
+    const first=list[i0];
+    if(first&&isTorrentUrl(first.url)){void launchDirect(i0);}
+    else if(first&&!playable(first.url)){
+      setViewBoth(extractTried.current.has(String(i0))&&!extractPendingRef.current.has(String(i0))?'probe':'extract');
+      void embedUsable(first.url).then((ok)=>{
+        if(ok){setViewBoth('embed');}
+        else{markDeadVerified(first.url);console.warn(`[play-fail] source=${first.label||`Source ${i0+1}`} url=${first.url} reason=embed-dead-probe(init) → suivante`);nextRef.current();}
+      });
+    }
+    else if(first)void launchDirect(i0);
+    return clearWatchdog;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[list,baseSig]);
+  // PHASE 7.1 : compteur des sources client-power retirées hors app native.
+  useEffect(()=>{const onDropped=(e:Event)=>{const d=(e as CustomEvent<{count?:number}>).detail;setNativeDropped(Number(d?.count)||0);};window.addEventListener('netfly:native-sources-dropped',onDropped);return()=>window.removeEventListener('netfly:native-sources-dropped',onDropped);},[]);
+  // QA 2026-12-17 — le listener `message` est monté UNE SEULE FOIS pour toute
+  // la vie du composant, les callbacks courants sont lus via un ref : les
+  // re-enregistrements à chaque changement de `list` laissaient des fenêtres
+  // sans listener, et un message `progress` (ou `ready`/`error`) qui tombait
+  // dans ce trou était PERDU — avec des lectures courtes, le seul tick ≥ 5 s
+  // (seuil saveProgress) pouvait disparaître : « Reprendre <titre> » n'existait
+  // jamais (runs 49991058361 / 50000806037).
+  const msgDepsRef=useRef({go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,probeThenPush,answerSkip,answerSubtitles,answerAudio,persistSubPrefs,onNextEpisode,ref});
+  msgDepsRef.current={go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,probeThenPush,answerSkip,answerSubtitles,answerAudio,persistSubPrefs,onNextEpisode,ref};
+  useEffect(()=>{const onMsg=(e:MessageEvent)=>{if(!isPlayerMessage(e))return;const m=e.data as unknown as Record<string,unknown>&{netfly:string};const D=msgDepsRef.current;const {go,list,next,onClose,onEnded,onMessage,onProgress,onWatchParty,pushSources,probeThenPush,answerSkip,answerSubtitles,answerAudio,persistSubPrefs,onNextEpisode,ref}=D;onMessage?.(m);switch(m.netfly){case'mounted':case'ui-ready':playerAlive.current=true;pushSources();probeThenPush();postToPlayer(ref.current,{netfly:'host-chrome',top:cinemaRef.current});break;case'ready':case'playing':playerAlive.current=true;clearWatchdog();setTorrentStarting(false);pausedRef.current=false;keepTime(m.t);{const cur=list[idxRef.current];if(cur)markAlive(cur.url);}lastGoodIdx.current=idxRef.current;if(m.netfly==='ready')pushSources();audioCtlRef.current?.resume();break;case'source-resolution':{const mi=Number((m as {i?:unknown}).i);const j=(Number.isFinite(mi)&&mi>=0&&mi<list.length)?mi:idxRef.current;const cur=list[j];const h=Number(m.height);if(cur&&h>0){recordMeasuredHeight(cur.url,h);markAlive(cur.url);setRealHeight(h);
+        // PHASE 2.2 (QA réelle 2026-12) — LE LABEL NE DOIT PLUS MENTIR. La
+        // résolution annoncée vient du manifeste (RESOLUTION=WxH), qui peut
+        // déclarer 1080p pour un flux encodé en 360p. On compare la hauteur
+        // RÉELLEMENT décodée (video.videoHeight côté Player) à la hauteur
+        // affichée : tout écart significatif est tracé pour le QA.
+        const declared=declaredHeight((cur as {quality?:string}).quality,cur.label);
+        if(declared&&Math.abs(declared-h)>Math.max(48,Math.round(declared*0.12))){
+          console.warn(`[quality-mismatch] source=${cur.label||''} url=${cur.url} label=${declared}p actual=${h}p`);
+        }
+        pushSources();}break;}case'pick':{const i=Number(m.i);if(Number.isFinite(i)&&i>=0&&i<list.length)go(i);break;}case'skip-need':answerSkip(Number(m.d)||0);seekOnSkipRequested(Number(m.d)||0);break;case'subtitle-need':answerSubtitles();break;case'audio-need':answerAudio();break;case'sub-prefs':persistSubPrefs(m as {offset?:unknown;posX?:unknown;posY?:unknown});break;case'next-episode':onNextEpisode?.();break;case'watchparty':onWatchParty?.();break;case'seek-start':seekOnSeekStart(Number(m.t)||0);break;case'first-frame':ttffOnFirstFrame(Number(m.ms)||0,(m.live?'live':'vod'));break;case'progress':keepTime(m.t);seekOnProgress(Number(m.t)||0);onProgress?.(Number(m.t)||0,(m.d as number|null)??null);break;case'seeked':case'pause':keepTime(m.t);if(m.netfly!=='pause')seekOnSeeked(Number(m.t)||0);if(m.netfly==='pause'){pausedRef.current=true;audioCtlRef.current?.pause();}else{pausedRef.current=false;audioCtlRef.current?.seek(Number(m.t)||undefined);}break;case'ended':audioCtlRef.current?.stop();onEnded?.();break;case'error':audioCtlRef.current?.pause();keepTime(m.t);if(pausedRef.current){console.warn('[error] ignoré pendant la pause (stall réseau) — le lecteur n\'est pas réinitialisé');break;}{const cur=list[idxRef.current];if(cur){markDeadVerified(cur.url);console.warn(`[play-fail] source=${cur.label||'Source '+(idxRef.current+1)} url=${cur.url} status=${(m as {code?:string}).code||''} reason=player-media-error`);}}seekOnError();if(viewRef.current==='player')next();break;case'close':onClose();break;}};window.addEventListener('message',onMsg);return()=>window.removeEventListener('message',onMsg);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[]);
+  // CHANTIER 1 : en mode PiP flottant (pipActive), PAS de verrou de scroll ni
+  // d'Escape — la page derrière reste scrollable, la vignette ne se ferme que
+  // par son bouton « Fermer » ou la fin de la vidéo.
+  useEffect(()=>{if(inline||pipActive)return;const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!document.fullscreenElement){if(menu)setMenu(false);else onClose();}};window.addEventListener('keydown',onKey);const prev=document.body.style.overflow;document.body.style.overflow='hidden';
+    // P0-7 (Phase 5.3) : « le truc violet en haut qui réapparaît » — le voile
+    // fenêtré est translucide, l'en-tête de l'app passait au travers au retour
+    // du plein écran. Tant que le lecteur est ouvert, l'en-tête est masqué.
+    document.body.classList.add('pb-open');
+    return()=>{window.removeEventListener('keydown',onKey);document.body.style.overflow=prev;document.body.classList.remove('pb-open');};},[inline,pipActive,onClose,menu]);
+  // P0-REG — ÉTAT DE RECHERCHE RÉEL. cascadeNow lit le registre module des
+  // plugins (synchrone, à chaque rendu — les setState des hooks cascade
+  // déclenchent les rendus). Tant que running=true, AUCUNE carte « Bientôt
+  // disponible » : c'est le mensonge n°1 (modal à t+4,8 s, sources à t+40 s).
+  const cascadeNow=(kind==='live'||kind==='trailer')?null:liveCascadeState(title,kind==='episode'?season:undefined,kind==='episode'?episode:undefined);
+  const cascadeRunning=Boolean(cascadeNow&&cascadeNow.running&&cascadeNow.total>0);
+  const cur=list[idx],windowed=!inline&&!cinema,
+    // P57 P0-2 : une source torrent n'est JAMAIS un « lecteur externe » iframe —
+    // c'était le chemin qui faisait ouvrir uTorrent par l'OS.
+    hosterMode=view==='embed'&&!!cur&&!failed&&!isTorrentUrl(cur.url);
+  useEffect(()=>{if(failed||!cur)setMenu(false);},[failed,cur]);
+  const retry=()=>{clearWatchdog();setFailed(false);playerAlive.current=false;extractTried.current.clear();extractPendingRef.current.clear();setExtractPending(new Set());setNativeLaunched(false);
+    // P57 P0-2 : retry = mêmes gardes que l'init (torrent → natif, embed → sonde).
+    const firstNonTorrent=list.findIndex(s=>!isTorrentUrl(s.url));
+    const firstPlayable=list.findIndex(s=>playable(s.url)&&!isTorrentUrl(s.url));
+    const i0=firstPlayable>=0?firstPlayable:(firstNonTorrent>=0?firstNonTorrent:0);idxRef.current=i0;setIdx(i0);
+    const first=list[i0];
+    if(first&&isTorrentUrl(first.url))void launchDirect(i0);
+    else if(first&&playable(first.url))void launchDirect(i0);
+    else if(first){
+      setViewBoth('probe');
+      void embedUsable(first.url).then((ok)=>{if(ok)setViewBoth('embed');else{markDeadVerified(first.url);nextRef.current();}});
+    }
+    else setFailed(true);};
+  // QA 2026-12 (crashs APK) : en mode natif Android, l'iframe web est masquée
+  // tant qu'ExoPlayer est tenté/actif ; elle ne revient qu'en repli (échec).
+  // P0-3 (mission régression 19/12) : la WebView est TOUJOURS visible — le
+  // lecteur PWA (menus Sources/Audio/sous-titres/qualité) est le chemin par
+  // défaut sur toutes les plateformes, y compris l'APK. Plus jamais masquée
+  // par une Activity ExoPlayer automatique.
+  const iframeVisible=!failed;
+  // Phase 3.5 (Bloc 0) — RÉVEIL du service lecteur (plan Free Railway) :
+  // l'iframe du player (netfly-player) peut mettre 30-60 s à répondre au
+  // démarrage à froid — un cadre vide sans feedback ressemblait à un crash
+  // (bloc 2 : « crash / page blanche » réel). Passé 5 s sans événement load,
+  // un voile honnête « Réveil du service en cours… » s'affiche par-dessus,
+  // retiré dès que l'iframe a chargé. Aucun changement de routage : l'iframe
+  // vit dans le MÊME arbre (ses retries naturels du navigateur continuent).
+  const [frameWaking,setFrameWaking]=useState(false);
+  const frameLoadedRef=useRef(false);
+  const frameWakeTimerRef=useRef<number|null>(null);
+  useEffect(()=>{
+    if(!frameSrc||view!=='player'||!iframeVisible){setFrameWaking(false);return;}
+    frameLoadedRef.current=false;
+    setFrameWaking(false);
+    if(frameWakeTimerRef.current)window.clearTimeout(frameWakeTimerRef.current);
+    frameWakeTimerRef.current=window.setTimeout(()=>{if(!frameLoadedRef.current)setFrameWaking(true);},5000);
+    return()=>{if(frameWakeTimerRef.current)window.clearTimeout(frameWakeTimerRef.current);};
+  },[frameSrc,view,iframeVisible]);
+  const frame=<>{view==='player'&&frameSrc&&iframeVisible&&<iframe key={`${frameSrc}#${nonce}`} ref={ref} src={frameSrc} title={title} className="pb-frame" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="origin" onLoad={()=>{frameLoadedRef.current=true;setFrameWaking(false);}}/>}{frameWaking&&view==='player'&&!failed&&<div className="pb-extract" data-testid="player-waking"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Réveil du service en cours…</h3><p>Le lecteur Netfly démarre après une pause — cela prend quelques secondes, la lecture suit automatiquement.</p></div>}{/* P5.10 B-1.4 : torrent en démarrage — message honnête au lieu d'un écran noir muet (le moteur cherche ses pairs 20-30 s). */}{torrentStarting&&view==='player'&&!failed&&<div className="pb-extract" data-testid="torrent-starting"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Le moteur torrent démarre…</h3><p>Recherche des pairs et des premières pièces — cela peut prendre 20 à 30 secondes. La lecture suivra automatiquement.</p></div>}{view==='player'&&isApk&&nativeBusy&&!nativeLaunched&&!failed&&<div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><p>Lancement du lecteur natif (demande explicite)…</p></div>}{view==='player'&&nativeLaunched&&<div className="pb-extract"><PlayCircle className="pb-fail-ico" strokeWidth={1.6}/><h3>Lecture dans le lecteur natif (demandé explicitement)</h3><p>Vous avez choisi d'ouvrir « {title} » avec ExoPlayer. Les menus Sources/Audio de la PWA restent ici — fermez le lecteur natif ou cette fenêtre pour revenir au lecteur intégré.</p><div className="pb-fail-actions"><button className="glass-button" onClick={onClose}>Fermer</button></div></div>}{view==='extract'&&!failed&&<div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Extraction du flux direct…</h3><p>Les extracteurs transforment le lien hébergeur en flux .m3u8/.mp4 — aucune iframe hébergeur ne sera chargée si l'extraction réussit.</p></div>}{/* BUG 4 : prévol au clic — « Vérification du flux… » pendant la sonde fraîche. */}{view==='probe'&&!failed&&<div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Vérification du flux…</h3><p>Le flux direct est testé avant lancement ; une source muette est contournée automatiquement.</p></div>}{hosterMode&&<iframe key={`embed#${idx}`} src={cur.url} title={`${title} · ${cur.label||'lecteur'}`} className="pb-frame" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="no-referrer"/>}{loading&&!list.length&&!failed&&<div className="pb-extract" data-testid="player-loading"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Recherche des sources…</h3><p>Le catalogue réel résout les liens de cet épisode — la lecture démarre dès la première source disponible.</p><p data-testid="sources-live-counter" className="pb-live-counter">Recherche en cours… {list.length} source{list.length>1?'s':''} trouvée{list.length>1?'s':''}{cascadeNow?` · dépôts ${cascadeNow.done}/${cascadeNow.total}`:''}</p></div>}{/* P0-REG : cascade plugin en cours SANS le lot catalogue (loading=false) — même écran, compteur live. Jamais de modal pendant ce créneau. */}{!loading&&cascadeRunning&&!list.length&&!failed&&viewRef.current==='player'&&<div className="pb-extract" data-testid="player-loading"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Recherche des sources…</h3><p>Les dépôts de plugins interrogent leurs hébergeurs en parallèle — les sources arrivent au fil de l'eau.</p><p data-testid="sources-live-counter" className="pb-live-counter">Recherche en cours… 0 source trouvée{cascadeNow?` · dépôts ${cascadeNow.done}/${cascadeNow.total}`:''}</p></div>}{/* Phase 4 (Bloc 4, 9.1) — le badge permanent « Sources : N » est SUPPRIMÉ :
+il s'affichait en surimpression pendant TOUTE la lecture (« Sources : 1 » en
+Live en permanence — la popup intrusive signalée). Les informations utiles
+restent : compteur de recherche en chargement (sources-live-counter), compteur
+et statuts dans le menu Sources (sources-counter), badge MKV/Torrent par
+source. Les erreurs restent dans les logs console. */}{/* Phase 5.1 (P1-2) — UNE SEULE carte d'échec, au bon moment : le bridge
+n'affiche « Aucune source » que sur un échec DÉFINITIF (failed explicite) ou,
+en VOD, quand la cascade est terminée avec zéro source. En LIVE, l'unique
+source de vérité est le signal du LivePlayer (resolveError/réveil/reprise) —
+la carte dupliquée pendant le waking (constat audit : « Aucune source »
+pendant que la reprise automatique tournait) n'existe plus. */}{(failed||(kind!=='live'&&!cur&&!loading&&!cascadeRunning))&&<div className="pb-fail"><div className="pb-fail-card glass"><CalendarClock className="pb-fail-ico" strokeWidth={1.6}/><h3>{cur?(lastTorrentRef.current?'Le torrent n\u2019a pas démarré':'Aucune source ne répond'):(kind==='live'?'Aucune source ne répond pour le moment':'Bientôt disponible sur Netfly')}</h3><p>{cur?(lastTorrentRef.current?'Le moteur torrent n\u2019a pas reçu de données à temps (peers peu nombreux, connexion lente ou cleartext loopback bloqué par un APK ancien). Réessaie — les torrents peu seedés peuvent prendre 1-2 minutes.':`Les ${list.length} sources de ce titre ne répondent pas pour l'instant. Réessaie dans un moment.`):(kind==='live'?'Les sources de cette chaîne ne répondent pas pour l\'instant. Le serveur a tout essayé — réessaie dans un moment.':'Ce titre n’a pas encore de source sur Netfly.')}</p><div className="pb-fail-actions">{(cur||kind==='live')&&<button className="glass-button glass-gold" onClick={()=>{if(kind==='live'&&onRetry)onRetry();else retry();}} data-testid="pb-retry">Réessayer</button>}<button className="glass-button" onClick={onClose}>Fermer</button></div></div></div>}</>;
+  // BUG 1 (QA réelle 2026-12) : le menu Sources est TOUJOURS accessible (le
+  // bouton ne dépend plus du mode hébergeur) — l'utilisateur peut choisir un
+  // lecteur externe même quand un flux direct joue.
+  const menuOpen=menu&&list.length>1;
+  const directCount=list.filter(s=>playable(s.url)).length;
+  const externalCount=list.length-directCount;
+  // Ordre d'AFFICHAGE uniquement : directs (badge vert) en haut, lecteurs
+  // externes (badge gris) en bas. Les indices d'origine sont conservés pour
+  // go(i) — la source courante et le lecteur interne ne bougent pas.
+  const menuItems=useMemo(()=>list.map((s,i)=>({s,i})).sort((a,b)=>(playable(b.s.url)?1:0)-(playable(a.s.url)?1:0)),[list,playable]);
+  // CI 50334993951 (BUG 4 Black Clover, timeout 10 min) : pendant que le menu
+  // Sources est OUVERT, les extractions/résolutions d'arrière-plan mutent
+  // `list` à chaque résultat : les boutons étaient remontés/re-sortis en
+  // continu (« element is not stable » — Playwright ne pouvait plus cliquer).
+  // FIX : le menu rend un INSTANTANÉ figé capturé à l'ouverture ; les mises à
+  // jour d'extraction s'appliquent à la réouverture du menu. La lecture, le
+  // go(i) et le compteur suivent l'état réel — seul le RENDU du menu ouvert
+  // est stable. key={i} : identité stable même quand une URL est remplacée.
+  const menuItemsRef=useRef(menuItems);
+  menuItemsRef.current=menuItems;
+  const [menuSnapshot,setMenuSnapshot]=useState<Array<{s:BridgeSource;i:number}>>([]);
+  useEffect(()=>{if(menuOpen)setMenuSnapshot(menuItemsRef.current);},[menuOpen]);
+  const menuItemsShown=menuOpen?menuSnapshot:menuItems;
+  const fr=(n:number,singular:string,plural:string)=>`${n} ${n===1?singular:plural}`;
+  // P0-2 (mission régression 19/12) : compteur LIVE pendant la cascade —
+  // « Sources en cours : X/Y plugins » tant que des dépôts n'ont pas répondu,
+  // et « Chargement des sources… » quand aucune source n'est encore arrivée
+  // (plus de placeholder « 1 source » qui faisait croire à une liste définitive).
+  const pluginsPending=pluginProg.total>0?Math.max(0,pluginProg.total-pluginProg.done):0;
+  const counterText=pluginsPending>0
+    ?(list.length?`${fr(list.length,'source','sources')} · Sources en cours : ${pluginProg.done}/${pluginProg.total} plugins`
+                  :`Chargement des sources… (dépôts interrogés : ${pluginProg.done}/${pluginProg.total})`)
+    :(list.length?`${fr(list.length,'source','sources')} (${fr(directCount,'directe','directes')}, ${fr(externalCount,'externe','externes')})`:'');
+  // Libellé nettoyé : le statut est porté par le badge, pas par le texte.
+  const menuLabel=(s:BridgeSource,fallback:string)=>{const parts=(s.label||fallback).split('·').map(p=>p.trim()).filter(p=>p&&!/^(flux direct|flux extrait|lecteur externe|lecteur)$/i.test(p)&&!/^(\d{3,4})p$/i.test(p));return parts.join(' · ')||fallback;};
+  const resLabel=(s:BridgeSource)=>{const h=heightOf(s);return h?`${h}p · `:'';};
+  const sourceMenu=menuOpen&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setMenu(false);}}/><div className="pb-srcmenu glass" role="menu" data-testid="sources-menu" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Sources</h4>{counterText&&<div className="pb-srccount" data-testid="sources-counter">{counterText}</div>}{pluginsPending>0&&<div className="pb-srcprog" data-testid="sources-progress" role="progressbar" aria-label="Chargement des sources" aria-valuemin={0} aria-valuemax={pluginProg.total} aria-valuenow={pluginProg.done}><div className="pb-srcprog-bar" style={{width:`${Math.round(100*pluginProg.done/Math.max(1,pluginProg.total))}%`}}/></div>}{menuItemsShown.map(({s,i})=>{const direct=playable(s.url);const mkvOnly=mkvBlocked(s.url);const isMkv=isMkvSource(s.url);const isTorrent=typeof isTorrentUrl==='function'&&isTorrentUrl(s.url);return <button key={i} type="button" role="menuitem" data-testid="source-item" data-source-kind={mkvOnly||isMkv?'mkv':isTorrent?'torrent':direct?'direct':'external'} aria-disabled={mkvOnly||undefined} className={i===idx?'on':''} onMouseDown={e=>e.preventDefault()} onClick={()=>{if(mkvOnly){setMkvModal(true);}else if(isMkv&&isApk){setMenu(false);nativeAskOpen(s);}else{go(i);}}}><span>{menuLabel(s,`Source ${i+1}`)}<small>{resLabel(s)}<span className={isTorrent?'pb-badge pb-badge-torrent':direct?'pb-badge pb-badge-direct':'pb-badge pb-badge-external'} data-testid="source-badge">{mkvOnly?'MKV — utilisez l\'app native':isMkv?'MKV · lecteur natif (facultatif)':isTorrent?(isApk||isNativeShell()?'Torrent':'Torrent · app native requise'):direct?'Flux direct':'Lecteur externe'}</span></small></span>{i===idx&&<Check className="h-4 w-4" strokeWidth={2.2}/>}</button>;})}</div></>;
+  // CHANTIER 14 : modal MKV — format non lisible par le navigateur (H.265/AV1,
+  // AC3/EAC3/DTS…), lisible par mpv (EXE) et ExoPlayer (APK).
+  const mkvModalEl=mkvModal&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setMkvModal(false);}}/><div className="pb-srcmenu glass" role="dialog" aria-modal="true" aria-label="Application native requise" data-testid="mkv-modal" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Ce format nécessite l'application native</h4><p className="pb-audio-hint">Cette source est au format MKV/WebM (codecs H.265, AV1, AC3/DTS…) que le navigateur ne décode pas. L'application Netfly (Windows / Android) la lit en HD via mpv ou ExoPlayer.</p><div style={{display:'flex',gap:12,alignItems:'center',marginTop:8}}><a href={APK_URL} download data-testid="mkv-modal-apk" style={{textDecoration:'underline',color:'var(--gold-bright,#e8b64c)'}}>Obtenir l'application (APK)</a><button type="button" data-testid="mkv-modal-close" onClick={()=>setMkvModal(false)}>Fermer</button></div></div></>;
+  // P0-3 : modal « Lire dans le lecteur natif ? » — DEMANDE EXPLICITE (opt-in).
+  // « Continuer dans la PWA » (Annuler) = la lecture reste dans la WebView.
+  const nativeAskEl=nativeAsk&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setNativeAsk(null);}}/><div className="pb-srcmenu glass" role="dialog" aria-modal="true" aria-label="Lire dans le lecteur natif ?" data-testid="native-ask-modal" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Lire dans le lecteur natif ?</h4><p className="pb-audio-hint">Cette piste MKV/H.265 peut être lue par ExoPlayer hors de la WebView. Par défaut, la lecture reste DANS Netfly (menus Sources, Audio et sous-titres disponibles). Annuler = rester dans le lecteur intégré.</p><div style={{display:'flex',gap:12,alignItems:'center',marginTop:8,flexWrap:'wrap'}}><button type="button" className="glass-button glass-gold" data-testid="native-ask-go" onClick={nativeAskGo}>Ouvrir avec le lecteur natif</button><button type="button" data-testid="native-ask-cancel" onClick={()=>setNativeAsk(null)}>Continuer dans la PWA</button></div></div></>;
+  // Feature C : un torrent n'est PAS lisible dans un navigateur (aucun moteur
+  // BitTorrent) — modal « Utilisez l'app native », jamais de saut silencieux.
+  const torrentAskEl=torrentNativeAsk&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setTorrentNativeAsk(null);}}/><div className="pb-srcmenu glass" role="dialog" aria-modal="true" aria-label="Utilisez l'app native" data-testid="torrent-native-modal" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Disponible dans l'app Netfly</h4><p className="pb-audio-hint">Lecture en streaming et téléchargement de « {torrentNativeAsk} » sont disponibles dans l'app Netfly.</p><div className="pb-fail-actions"><a className="glass-button glass-gold" href={APK_URL} download data-testid="torrent-native-apk">Obtenir l'app Android</a><button type="button" className="glass-button" data-testid="torrent-native-cancel" onClick={()=>setTorrentNativeAsk(null)}>Fermer</button></div></div></>;
+  // CHANTIER 5 (QA 2026-12) : panneau Audio — piste courante, ajout d'une
+  // piste externe (VO vidéo + VF mixée), volumes séparés, synchro ±30 s.
+  const audioTracks=audioPanel?audioTrackCandidates(list,idxRef.current):[];
+  const audioPanelEl=audioPanel&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setAudioPanel(false);}}/><div className="pb-srcmenu glass pb-audiomenu" role="dialog" aria-label="Mixage audio" data-testid="audio-panel" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Audio</h4><div className="pb-srccount" data-testid="audio-current">Piste courante : {cur?.label||'Source'}{cur?.lang?` · ${langLabel(cur.lang)}`:''}</div>{!audioMix&&<p className="pb-audio-hint">Ajouter une piste externe — la vidéo reste en VO, la piste choisie est mixée par-dessus :</p>}{audioTracks.map((c)=>{const busy=audioBusy===c.label;return <button key={`${c.url}-${c.sourceIndex}`} type="button" role="menuitem" data-testid="audio-track-candidate" className="pb-audio-row" disabled={!!audioBusy} onMouseDown={e=>e.preventDefault()} onClick={()=>void pickAudioTrack(c)}><span>{c.label}<small>{c.kind==='direct-mp4'?'MP4 · lisible tel quel':'piste audio extraite côté serveur (FFmpeg)'}</small></span>{busy?<Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.75}/>:<Headphones className="h-4 w-4" strokeWidth={1.75}/>}</button>;})}{audioBusy&&<div className="pb-audio-busy" data-testid="audio-extracting" role="status"><Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.75}/> Extraction audio de « {audioBusy} » : <b data-testid="audio-extract-pct">{audioProg.pct}%</b> — le son démarre dès les premières données<div className="pb-audioprog" data-testid="audio-extract-bar"><div className="pb-audioprog-bar" style={{width:`${audioProg.pct}%`}}/></div><small data-testid="audio-extract-bytes">{audioProg.mb} Mo reçus du résolveur (streaming)</small></div>}{audioMsg&&<p className="pb-audio-error" role="alert">{audioMsg}</p>}{audioMix&&<div className="pb-audio-mix" data-testid="audio-mix-box"><div className="pb-audio-track" data-testid="audio-mix-track">Piste mixée : {audioMix.label}</div><label className="pb-audio-slider">Volume VO (vidéo)<input type="range" min={0} max={1} step={0.05} value={voVolume} data-testid="audio-vol-vo" onChange={e=>setVoVolume(Number(e.target.value))}/><span>{Math.round(voVolume*100)}%</span></label><label className="pb-audio-slider">Volume VF (mix)<input type="range" min={0} max={1} step={0.05} value={audioMix.volume} data-testid="audio-vol-vf" onChange={e=>setAudioMix(m=>m?{...m,volume:Number(e.target.value)}:m)}/><span>{Math.round(audioMix.volume*100)}%</span></label><label className="pb-audio-slider">Synchronisation<input type="range" min={-30} max={30} step={0.5} value={audioMix.offset} data-testid="audio-sync" onChange={e=>setAudioMix(m=>m?{...m,offset:clampOffset(Number(e.target.value))}:m)}/><span data-testid="audio-sync-value">{audioMix.offset>0?'+':''}{audioMix.offset.toFixed(1)} s</span></label><button type="button" className="pb-audio-remove" data-testid="audio-mix-remove" onClick={()=>{audioCtlRef.current?.stop();}}>Retirer la piste mixée</button></div>}</div></>;
+  if(inline)return <div className="pb-inline" data-no-immersive><div className="pb-shell">{frame}</div></div>;
+  // PHASE 2.2 (QA réelle 2026-12) — le badge « Qualité réelle » est PERMANENT :
+  // rendu en mode fenêtre (pied) ET en mode cinéma (incrustation sur la scène).
+  // Il se met à jour à chaque `source-resolution` du player (changement de
+  // niveau HLS compris) — pas juste à un instant T.
+  const qualityBadge=<p className={(cinema?'pb-qbadge ':'')+'pb-meta-src'} data-testid="real-quality">Qualité réelle : {snapHeight(realHeight)}p</p>;
+  const floatMode=pipActive===true;
+  const toggleDesc=()=>{setDescOpen(v=>{try{localStorage.setItem('netfly_pip_desc_v1',v?'0':'1');}catch{/* ignore */}return !v;});};
+  const legacyPip=!floatMode&&pip;
+  const metaBody=<>{(descOpen||!floatMode)&&sub&&<p className="pb-meta-sub">{sub}</p>}{(descOpen||!floatMode)&&description&&<p className="pb-meta-desc">{description}</p>}{(descOpen||!floatMode)&&list.length>0&&<p className="pb-meta-src" data-testid="sources-counter-meta">{counterText} · {cur?menuLabel(cur,'Source'):'Source'}{hosterMode?' · lecteur externe':(cur?(isTorrentUrl(cur.url)?' · torrent (moteur natif)':playable(cur.url)?' · flux direct':' · lecteur externe'):' · flux direct')}</p>}{(descOpen||!floatMode)&&realHeight>0&&qualityBadge}{(descOpen||!floatMode)&&nativeDropped>0&&<p className="pb-meta-src pb-native-note" data-testid="native-required" style={{color:'var(--gold-bright,#e8b64c)'}}>App native requise : {nativeDropped} source(s) torrent — <a href={APK_URL} download style={{textDecoration:'underline'}}>Obtenir l'application</a></p>}</>;
+  return <div className={(cinema?'pb-backdrop pb-cinema':floatMode?'pb-backdrop pb-float-host':legacyPip?'pb-backdrop pb-pip-backdrop':'pb-backdrop pb-windowed')} data-testid="player-bridge" data-no-immersive onPointerDownCapture={onNativePipDrag} onClick={e=>{if(windowed&&e.target===e.currentTarget)onClose();}}><div className={floatMode?'pb-window pb-pip pb-pip-drag':legacyPip?'pb-window pb-pip':'pb-window'} data-testid={floatMode?'pip-float':undefined} style={floatMode?pipStyle:undefined} {...(floatMode&&pipDrag?pipDrag:{})}><div className="pb-stage">{frame}{cinema&&realHeight>0&&qualityBadge}{sourceMenu}{audioPanelEl}{mkvModalEl}{nativeAskEl}{torrentAskEl}<audio ref={audioElRef} data-netfly-audio="mix" data-testid="audio-mix-el" preload="auto" hidden></audio><div className="pb-winbar">{list.length>1&&<button type="button" className="glass-button pb-srcbtn" aria-label="Changer de source" aria-haspopup="menu" aria-expanded={menuOpen} onMouseDown={e=>e.preventDefault()} onClick={e=>{e.stopPropagation();setMenu(v=>!v);}}><ListVideo className="h-4 w-4" strokeWidth={1.75}/><span>Sources</span></button>}{!floatMode&&<button type="button" className="glass-button glass-round" aria-label="Mixage audio VO/VF" aria-haspopup="dialog" aria-expanded={audioPanel} data-testid="audio-btn" onMouseDown={e=>e.preventDefault()} onClick={e=>{e.stopPropagation();setAudioPanel(v=>!v);}}><Headphones className="h-4 w-4" strokeWidth={1.75}/></button>}{!floatMode&&<button type="button" className="glass-button glass-round" aria-label={cinema?'Réduire':'Mode cinéma'} onClick={()=>{void toggleCinema();}}>{cinema?<Minimize2 className="h-4 w-4" strokeWidth={1.75}/>:<Maximize2 className="h-4 w-4" strokeWidth={1.75}/>}</button>}<button type="button" className="glass-button glass-round" aria-label={floatMode?'Agrandir le lecteur':'Mode PiP'} aria-pressed={floatMode||pip} onClick={()=>{void togglePip();}}><PictureInPicture2 className="h-4 w-4" strokeWidth={1.75}/></button><button type="button" className="glass-button glass-round" aria-label="Fermer" onClick={()=>{if(pip)void togglePip();if(document.fullscreenElement){const fs=document as Document&{exitFullscreen?:()=>Promise<void>};void fs.exitFullscreen?.().catch(()=>{});}void setShellFullscreen(false).catch(()=>{});onClose();}}><X className="h-4 w-4" strokeWidth={1.75}/></button></div></div>{windowed&&<div className={'pb-meta'+(floatMode&&!descOpen?' pb-meta-collapsed':'')}>{poster&&<img className="pb-meta-poster" src={poster} alt="" loading="lazy"/>}<div className="pb-meta-txt"><div className="pb-meta-titlerow"><h3>{title}</h3>{floatMode&&<button type="button" className="pb-meta-collapse" data-testid="pip-desc-toggle" aria-expanded={descOpen} aria-label={descOpen?'Replier la description':'Déplier la description'} title={descOpen?'Replier la description':'Déplier la description'} onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();toggleDesc();}}>{descOpen?<ChevronUp className="h-4 w-4" strokeWidth={1.75}/>:<ChevronDown className="h-4 w-4" strokeWidth={1.75}/>}</button>}</div>{metaBody}</div></div>}</div></div>;
+}
