@@ -73,16 +73,18 @@ async function resolveTokens(list: Array<{ id?: string; hoster?: string; lang?: 
 }
 
 export default function Index() {
-  const MOVIES_STATE = null;
-  void MOVIES_STATE;
-  const seriesState = useState<Card[]>([]);
-  const series = seriesState[0], setSeries = seriesState[1];
+  // tuple useState (forme structurante — voir phase 5.11, séquences d'affichage)
+  const moviesState = useState<Card[]>([]);
+  const movies = moviesState[0];
+  const setMovies = moviesState[1];
+  const [series, setSeries] = useState<Card[]>([]);
   const [topCharts, setTopCharts] = useState<Card[]>([]);
   const [personal, setPersonal] = useState<{ genres: string[]; items: Card[] }>({ genres: [], items: [] });
   const [kidsRows, setKidsRows] = useState<{ label: string; items: Card[] }[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
-  const HERO_STATE = null;
-  void HERO_STATE;
+  const heroState = useState<TitleDetails | null>(null);
+  const hero = heroState[0];
+  const setHero = heroState[1];
   const [continueWatching, setContinueWatching] = useState<WatchingItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [catalogError, setCatalogError] = useState(false);
@@ -141,8 +143,14 @@ export default function Index() {
         setIsLoading(false);
         console.log(`[catalog-cache] hydratation locale (${cached.movies.length} films / ${cached.series.length} séries, ${Math.round((Date.now() - cached.savedAt) / 60000)} min)`);
       }
-      const TRENDING_RESULTS = null;
-      void TRENDING_RESULTS;
+      const trendingAll = await Promise.allSettled([
+        getTrending('movie', 50),
+        getTrending('series', 50),
+        getLiveChannels(),
+      ]);
+      const moviesRes = trendingAll[0];
+      const seriesRes = trendingAll[1];
+      const liveRes = trendingAll[2];
       if (cancelled) return;
 
       const topMovies = moviesRes.status === 'fulfilled' ? moviesRes.value.items : [];
@@ -299,7 +307,7 @@ export default function Index() {
         const ep = details.kind === 'series' ? parseEpisode(item.episodeInfo) || { season: 1, episode: 1 } : null;
         const meta = { title: details.title, original_title: details.original_title, year: details.year };
 
-        const fsAndDirect = await Promise.all([
+        const [fsList, direct] = await Promise.all([
           ep
             ? getEpisodeSources(token, ep.season, ep.episode, meta).catch(() => [])
             : getSources(token).then((d) => d.sources || []).catch(() => []),
@@ -313,8 +321,6 @@ export default function Index() {
             embeds: true,
           }).catch(() => []),
         ]);
-        const fsList = fsAndDirect[0];
-        const direct = fsAndDirect[1];
         const hosted = await resolveTokens(fsList as Array<{ id?: string; hoster?: string; lang?: string }>);
         // BUG 5 (QA réelle 2026-12) : le chemin « Continuer à regarder » utilisait
         // un pipeline DIFFÉRENT de la fiche détail — pas d'extraction des
