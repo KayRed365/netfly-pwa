@@ -73,13 +73,13 @@ async function resolveTokens(list: Array<{ id?: string; hoster?: string; lang?: 
 }
 
 export default function Index() {
-  const [movies, setMovies] = useState<Card[]>([]);
+  const ovies, setMovies] = useState<Card[]>([]);
   const [series, setSeries] = useState<Card[]>([]);
   const [topCharts, setTopCharts] = useState<Card[]>([]);
   const [personal, setPersonal] = useState<{ genres: string[]; items: Card[] }>({ genres: [], items: [] });
   const [kidsRows, setKidsRows] = useState<{ label: string; items: Card[] }[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
-  const [hero, setHero] = useState<TitleDetails | null>(null);
+  const ero, setHero] = useState<TitleDetails | null>(null);
   const [continueWatching, setContinueWatching] = useState<WatchingItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [catalogError, setCatalogError] = useState(false);
@@ -87,6 +87,8 @@ export default function Index() {
   // est affiché : bannière « Démarrage du serveur… » au-dessus des rangées
   // servies par le cache (jamais de skeletons vides en cas de cold start).
   const [coldStart, setColdStart] = useState(false);
+  // P0-6 (5.11) : re-tentatives auto bornées pendant un cold start réel.
+  const coldRetriesRef = useRef(0);
   // Phase 3.1 : les cartes « Chaînes TV » ouvrent la FICHE de détail live
   // (parité Films/Séries) — plus de pop-up direct depuis l'accueil.
   const navigate = useNavigate();
@@ -122,16 +124,21 @@ export default function Index() {
       // dernier catalogue de la session précédente existe, il est affiché
       // tout de suite (isLoading=false) pendant que le serveur se réveille.
       // Le fetch frais ci-dessous remplace les rangées dès sa réponse.
+      // P0-6 (5.11) : PLUS AUCUN setColdStart(true) ici — la bannière « serveur
+      // en démarrage » ne s'affiche JAMAIS avant le premier fetch. Le simple
+      // fait d'hydrater depuis le cache n'est pas une preuve que le serveur
+      // est down : c'était le message prématuré vu à chaque ouverture
+      // (capture 8). La bannière ne peut venir que d'un échec RÉEL du fetch
+      // frais (branche en aval), et le wording est pro.
       const cached = readCatalogCache();
       if (cached && cached.movies.length) {
         setMovies(cached.movies as Card[]);
         setSeries(cached.series as Card[]);
         setContinueWatching(getContinueWatching());
         setIsLoading(false);
-        setColdStart(true);
         console.log(`[catalog-cache] hydratation locale (${cached.movies.length} films / ${cached.series.length} séries, ${Math.round((Date.now() - cached.savedAt) / 60000)} min)`);
       }
-      const [moviesRes, seriesRes, liveRes] = await Promise.allSettled([
+      const oviesRes, seriesRes, liveRes] = await Promise.allSettled([
         getTrending('movie', 50),
         getTrending('series', 50),
         getLiveChannels(),
@@ -146,16 +153,28 @@ export default function Index() {
       // P5.10 B-5 : échec total du fetch frais — si le cache local tourne,
       // on le CONSERVE (pas d'écrasement par []) et la bannière de démarrage
       // reste ; sinon comportement historique (bandeau indisponible).
+      // P5.10 B-5 + P0-6 (5.11) : échec total du fetch frais — si le cache
+      // local tourne, on le CONSERVE et SEULEMENT LÀ la bannière honnête
+      // s'affiche (jamais avant le fetch : message prématuré supprimé), avec
+      // wording pro et re-tentatives AUTOMATIQUES BORNÉES (3 × 12 s — la
+      // bannière promettait « rafraîchissement automatique » sans jamais
+      // le faire).
       if (topMovies.length === 0 && topSeries.length === 0) {
         if (cached && cached.movies.length) {
           setMovies(cached.movies as Card[]);
           setSeries(cached.series as Card[]);
           setColdStart(true);
+          if (coldRetriesRef.current < 3) {
+            coldRetriesRef.current += 1;
+            const delay = coldRetriesRef.current * 4000; // 12 s, 16 s, 20 s
+            window.setTimeout(() => { if (!cancelled) setReloadTick((t) => t + 1); }, delay);
+          }
         } else {
           setCatalogError(true);
         }
       } else {
         writeCatalogCache(topMovies, topSeries);
+        coldRetriesRef.current = 0;
         setColdStart(false);
       }
       // MISSION P8 (QA 2026-12-18) : l'amont trending a des hoquets transitoires
@@ -458,7 +477,7 @@ export default function Index() {
         {coldStart && !isLoading && (
           <div className="page-x mb-6">
             <div className="surface-panel flex flex-wrap items-center justify-between gap-3 p-4 text-[var(--fs-meta)] text-muted-foreground" data-testid="cold-start-banner">
-              <span>Démarrage du serveur en cours… les rangées ci-dessous viennent de ta dernière session — rafraîchissement automatique dans quelques secondes.</span>
+              <span>Connexion en cours… le service Netfly se réveille (30-90 s). Les rangées affichent ta dernière session en attendant.</span>
               <button
                 type="button"
                 className="glass-button glass-gold shrink-0"
