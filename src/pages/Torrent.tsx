@@ -7,7 +7,7 @@ import { toast } from 'sonner';
 import { APK_URL } from '@/lib/native-download';
 import { isNativeShell } from '@/lib/native-shell';
 import { isDirectStream } from '@/lib/native-sources';
-import { isTorrentUrl, resolveTorrentStream } from '@/lib/native-torrent';
+import { isTorrentUrl, resolveTorrentStream, prepareTorrentPlay } from '@/lib/native-torrent';
 import {
   listMyTorrents,
   saveMyTorrent,
@@ -18,7 +18,7 @@ import {
   type MyTorrent,
 } from '@/lib/my-torrents';
 import {
-  downloadsList, downloadsDelete, downloadStart, downloadStatus, playOffline,
+  downloadsList, downloadsDelete, downloadsDeleteDetailed, downloadStart, downloadStatus, playOffline,
   torrentStatus, torrentPause, torrentResume, torrentFiles, torrentStreamUrl,
   downloadPause, downloadResume,
   type DownloadEntry, type DownloadStatus, type TorrentStatus, type TorrentFileInfo,
@@ -312,19 +312,36 @@ export default function Torrent() {
       return;
     }
     setWatchBusy(url);
-    const got = await resolveTorrentStream(url, label);
+    // Lot 1.1 L1.1 — une LECTURE ne crée JAMAIS un téléchargement permanent :
+    // torrent_prepare (session PLAY, cache temporaire) et non torrent_add.
+    const outcome = await prepareTorrentPlay(url, { title: label || 'Torrent' });
     setWatchBusy('');
-    if (got) {
+    if (outcome && outcome.status === 'ready') {
       try {
-        sessionStorage.setItem('netfly_native_stream', got.streamUrl);
+        sessionStorage.setItem('netfly_native_stream', outcome.stream_url);
         sessionStorage.setItem('netfly_native_stream_title', label || 'Torrent');
-        window.dispatchEvent(new CustomEvent('netfly:torrent-ready', { detail: { streamUrl: got.streamUrl, title: label } }));
+        window.dispatchEvent(new CustomEvent('netfly:torrent-ready', { detail: { streamUrl: outcome.stream_url, title: label } }));
       } catch { /* ignore */ }
-      setPlaying({ url: got.streamUrl, title: label || 'Torrent' });
+      setPlaying({ url: outcome.stream_url, title: label || 'Torrent' });
       return;
     }
+    if (outcome && (outcome.status === 'ambiguous' || outcome.status === 'not_found')) {
+      // Lot 1.1 L1.2/L1.3 — jamais un choix silencieux du premier fichier :
+      // les candidats du moteur sont exposés honnêtement.
+      const names = outcome.candidates.map((c) => `• ${c.name}`).join('\n');
+      setError(`${outcome.message}${names ? `\n\nFichiers vidéo disponibles :\n${names}` : ''}`);
+      toast.error('Torrent ambigu — sélectionnez le fichier depuis le lecteur du titre.');
+      return;
+    }
+    if (outcome && outcome.status === 'conflict') {
+      // Lot 1.1 L1.1 — collision PLAY/DOWNLOAD explicite (type + propriétaire).
+      setError(outcome.message);
+      toast.warning(outcome.message.slice(0, 140));
+      return;
+    }
+    const msg = outcome && outcome.status === 'error' ? outcome.message : 'moteur indisponible';
     // P0-4 : PLUS JAMAIS d'échec silencieux (pare-feu, lien mort, moteur busy).
-    setError('Torrent indisponible pour le moment. Si Windows a demandé d\u2019autoriser Netfly dans le pare-feu, accepte « Réseaux privés » puis réessaie.');
+    setError(`Torrent indisponible (${msg.slice(0, 120)}). Si Windows a demandé d\u2019autoriser Netfly dans le pare-feu, accepte « Réseaux privés » puis réessaie.`);
     toast.error('Torrent indisponible pour le moment. Réessaie dans un instant.');
   }
 
@@ -790,7 +807,15 @@ export default function Torrent() {
                       setDlBusy(d.path);
                       // P5.10 B-2 : une entrée TORRENT (path « torrent:<id> »)
                       // retire l'entrée du registre shell, pas un fichier disque.
-                      await downloadsDelete(isTorrentEntry ? d.path : d.name);
+                      // Lot 1.1 L1.5 : si l'arrêt du torrent échoue, le moteur
+                      // CONSERVE l'entrée et renvoie une erreur exploitable —
+                      // l'entrée reste VISIBLE dans la liste (jamais masquée).
+                      const res = await downloadsDeleteDetailed(isTorrentEntry ? d.path : d.name);
+                      if (res && !res.ok) {
+                        toast.error(res.error || 'Suppression impossible — le torrent est encore actif. Réessaie dans un instant.');
+                      } else if (res === null) {
+                        toast.error('Suppression impossible : application native requise.');
+                      }
                       await refreshDownloads();
                       setDlBusy('');
                     }} data-testid="download-delete">

@@ -28,7 +28,14 @@ import { seekOnProgress, seekOnSeeked, seekOnSeekStart, seekOnSkipRequested, see
 import '@/styles/player-bridge.css';
 import '@/styles/player-live.css';
 import { APK_URL } from '@/lib/native-download';
-import { resolveTorrentStream, isTorrentUrl } from '@/lib/native-torrent';
+// Lot 1.1 — flux PLAY strict : préparation via torrent_prepare (matching
+// strict d'épisode, candidats structurés), session à cycle de vie indépendant
+// (heartbeat + stop), sélection manuelle des candidats. AUCUN torrent_add
+// depuis le lecteur : une lecture PLAY ne crée jamais de téléchargement
+// permanent (L1.1).
+import { isTorrentUrl, prepareTorrentPlay, torrentPlayHeartbeat, torrentPlayStop, type TorrentPrepareOutcome } from '@/lib/native-torrent';
+import { createTorrentPlayController, type TorrentPlayController, type TorrentPlayRequest } from '@/lib/torrent-play';
+import TorrentFilePicker, { type PickerOutcome } from '@/components/player/TorrentFilePicker';
 import { isNativeShell } from '@/lib/native-shell';
 // P5.10 B-1.1 — le flux loopback du moteur torrent (127.0.0.1:<port>/torrents/…)
 // est un flux DIRECT. La copie locale d'isDirectStream ne le reconnaissait pas
@@ -297,6 +304,19 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // player + écran noir 0:00/0:00). Overlay honnête + watchdog dédié 45 s.
   const [torrentStarting,setTorrentStarting]=useState(false);
   const lastTorrentRef=useRef(false);
+  // Lot 1.1 — contrôleur de session PLAY (porté par CETTE instance de
+  // lecteur) : préparation stricte, heartbeat, stop propre au démontage.
+  const torrentCtlRef=useRef<TorrentPlayController|null>(null);
+  if(!torrentCtlRef.current){
+    torrentCtlRef.current=createTorrentPlayController({prepare:prepareTorrentPlay,heartbeat:torrentPlayHeartbeat,stop:torrentPlayStop});
+  }
+  // Lot 1.1 L1.2 — candidats à sélectionner (ambiguous/not_found du moteur) :
+  // la sélection d'un fichier re-prépare avec le fileIndex choisi.
+  const [torrentPicker,setTorrentPicker]=useState<{req:TorrentPlayRequest;outcome:PickerOutcome;label:string;candidate:BridgeSource;startIdx:number}|null>(null);
+  const [torrentPickBusy,setTorrentPickBusy]=useState(false);
+  // L1.7 : au démontage, on arrête UNIQUEMENT la session PLAY de cette
+  // instance (son play_id) — jamais une session d'un autre lecteur.
+  useEffect(()=>()=>{void torrentCtlRef.current?.destroy();},[]);
   // Feature C (mission Phase 2) : torrents Stremio (Torrentio/MediaFusion/
   // Comet) ajoutés APPEND-ONLY au menu Sources — jamais de doublon d'URL, le
   // badge violet « Torrent » est déjà rendu par le menu (CHANTIER 15).
@@ -718,6 +738,60 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       else console.warn('[native-player] lancement natif refusé — la lecture continue dans la PWA');
     });
   },[title]);
+  // Lot 1.1 — lance la lecture d'une session PLAY PRÊTE (facteur commun du
+  // chemin automatique et de la sélection manuelle). AUCUNE création de
+  // téléchargement : c'est la session PLAY du moteur qui est servie.
+  const torrentPlayReady=useCallback((candidate:BridgeSource,o:Extract<TorrentPrepareOutcome,{status:'ready'}>,startIdx:number)=>{
+    logDiag('torrent','torrent_prepare → ok',{ playId: o.play_id, file: o.file_index, name: o.file_name, streamUrl: o.stream_url.slice(0, 60) });
+    // P57 P0-2 (26/12) — LE TORRENT JOUE IMMÉDIATEMENT (comportement
+    // conservé) : le flux loopback est lancé directement, sans dépendre du
+    // flush React.
+    setExtracted(prev=>({...prev,[candidate.url]:{...candidate,url:o.stream_url,label:o.torrent_name?`${o.torrent_name} · Torrent`:candidate.label}}));
+    markAlive(o.stream_url);
+    idxRef.current=startIdx;setIdx(startIdx);setFailed(false);setMenu(false);
+    clearWatchdog();
+    playerAlive.current=false;setPlayerIdx(startIdx);
+    setFrameSrc(buildPlayerUrl({src:o.stream_url,title,sub:sub||(o.torrent_name?`${o.torrent_name} · Torrent`:title),kind:playerKind,t:lastT.current,titleToken:skipToken,season:skipToken?season:undefined,episode:skipToken?episode:undefined,hasNext:!!(skipToken&&hasNext&&onNextEpisode)}));
+    setNonce(n=>n+1);
+    setViewBoth('player');
+    // P5.10 B-1.4 : le moteur torrent a le droit à 45 s (métadonnées +
+    // premières pièces) avant la carte d'échec — les 15 s standard tuaient
+    // la lecture pendant le démarrage réel du moteur librqbit.
+    lastTorrentRef.current=true;setTorrentStarting(true);
+    watchdog.current=window.setTimeout(()=>{console.warn('[torrent] start-timeout 45 s — première image jamais reçue');nextRef.current();},45_000);
+    // Sonde diagnostic : le loopback répond-il DEPUIS la page ? Sur APK,
+    // échec ici + écran 0:00/0:00 = cleartext bloqué par l'OS (manifeste
+    // sans usesCleartextTraffic) ; sur EXE = moteur arrêté ou pare-feu.
+    void (async()=>{try{const r=await fetch(o.stream_url,{headers:{Range:'bytes=0-1'},signal:AbortSignal.timeout(6000)});console.log(`[torrent] sonde loopback → HTTP ${r.status} (${r.status===206?'Range 206 OK':'sans Range'})`);}catch(err){console.warn('[torrent] sonde loopback INJOIGNABLE depuis la page — cleartext Android bloqué ou moteur arrêté :',String(err));}})();
+    console.log(`[torrent] source « ${candidate.label||'Torrent'} » streamée par le moteur natif → ${o.stream_url}`);
+  },[title,sub,playerKind,skipToken,season,episode,hasNext,onNextEpisode]);
+  // Lot 1.1 L1.2 — sélection manuelle d'un fichier candidat : re-préparation
+  // avec le fileIndex choisi (validation STRICTE côté moteur).
+  const torrentPickerPick=useCallback(async(fileIndex:number)=>{
+    const picker=torrentPickerRef.current;if(!picker)return;
+    setTorrentPickBusy(true);
+    try{
+      const outcome=await torrentCtlRef.current?.choose(fileIndex);
+      if(outcome&&outcome.status==='ready'){
+        setTorrentPicker(null);
+        torrentPlayReady(picker.candidate,outcome,picker.startIdx);
+      } else if(outcome&&(outcome.status==='ambiguous'||outcome.status==='not_found')){
+        setTorrentPicker({...picker,outcome});
+        toast.warning(outcome.message);
+      } else if(outcome&&outcome.status==='conflict'){
+        // L1.1 : refus explicite, jamais masqué.
+        setTorrentPicker(null);
+        toast.warning(outcome.message);
+      } else {
+        const msg=outcome&&outcome.status==='error'?outcome.message:'préparation indisponible';
+        setTorrentPicker(null);
+        toast.error(`Torrent indisponible : ${msg.slice(0,140)}`);
+      }
+    } finally {
+      setTorrentPickBusy(false);
+    }
+  },[torrentPlayReady]);
+  const torrentPickerRef=useRef<{req:TorrentPlayRequest;outcome:PickerOutcome;label:string;candidate:BridgeSource;startIdx:number}|null>(null);torrentPickerRef.current=torrentPicker;
   // Démarre la lecture directe de la source i (après prévol OK). Lit la liste
   // FRAÎCHE via listRef : une URL re-extraite remplace la périmée avant le
   // lancement effectif.
@@ -742,49 +816,45 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     // Range). Hors natif, les torrents ne sont même pas dans la liste.
     const torrentCandidate=listRef.current[startI];
     if(torrentCandidate&&isTorrentUrl(torrentCandidate.url)){
-      // P0-1 Fix 1.2 (5.11) : chaque étape du démarrage torrent est journalisée
-      // dans le buffer in-app (Paramètres → Logs / carte d'échec → Copier les
-      // logs) — diagnostic SANS ADB ni PowerShell.
-      logDiag('torrent', 'invoke torrent_add → pending', { source: torrentCandidate.url.slice(0, 80) });
-      const got=await resolveTorrentStream(torrentCandidate.url,title);
-      if(got){
-        logDiag('torrent', 'invoke torrent_add → ok', { infoHash: got.infoHash, streamUrl: got.streamUrl.slice(0, 60) });
-        // P57 P0-2 (26/12) — LE TORRENT JOUE IMMÉDIATEMENT. L'ancien code se
-        // contentait de setExtracted puis retombait dans la boucle while qui
-        // relisait listRef.current[i] AVANT le flush React (l'URL y était
-        // encore le magnet) : playable(magnet)=false → startDirect posait un
-        // frameSrc vide → écran noir, et le repli « extIdx » pouvait finir en
-        // iframe magnet = POPUP uTorrent (captures utilisateur 5.7). Désormais
-        // le flux loopback est lancé DIRECTEMENT ici, sans dépendre du flush.
-        setExtracted(prev=>({...prev,[torrentCandidate.url]:{...torrentCandidate,url:got.streamUrl,label:got.name?`${got.name} · Torrent`:torrentCandidate.label}}));
-        markAlive(got.streamUrl);
-        skipped.add(startI);
-        idxRef.current=startI;setIdx(startI);setFailed(false);setMenu(false);
-        clearWatchdog();
-        playerAlive.current=false;setPlayerIdx(startI);
-        setFrameSrc(buildPlayerUrl({src:got.streamUrl,title,sub:sub||(got.name?`${got.name} · Torrent`:title),kind:playerKind,t:lastT.current,titleToken:skipToken,season:skipToken?season:undefined,episode:skipToken?episode:undefined,hasNext:!!(skipToken&&hasNext&&onNextEpisode)}));
-        setNonce(n=>n+1);
-        setViewBoth('player');
-        // P5.10 B-1.4 : le moteur torrent a le droit à 45 s (métadonnées +
-        // premières pièces) avant la carte d'échec — les 15 s standard tuaient
-        // la lecture pendant le démarrage réel du moteur librqbit.
-        lastTorrentRef.current=true;setTorrentStarting(true);
-        watchdog.current=window.setTimeout(()=>{console.warn('[torrent] start-timeout 45 s — première image jamais reçue');nextRef.current();},45_000);
-        // Sonde diagnostic : le loopback répond-il DEPUIS la page ? Sur APK,
-        // échec ici + écran 0:00/0:00 = cleartext bloqué par l'OS (manifeste
-        // sans usesCleartextTraffic) ; sur EXE = moteur arrêté ou pare-feu.
-        void (async()=>{try{const r=await fetch(got.streamUrl,{headers:{Range:'bytes=0-1'},signal:AbortSignal.timeout(6000)});console.log(`[torrent] sonde loopback → HTTP ${r.status} (${r.status===206?'Range 206 OK':'sans Range'})`);}catch(err){console.warn('[torrent] sonde loopback INJOIGNABLE depuis la page — cleartext Android bloqué ou moteur arrêté :',String(err));}})();
-        console.log(`[torrent] source « ${torrentCandidate.label||'Torrent'} » streamée par le moteur natif → ${got.streamUrl}`);
+      // Lot 1.1 — flux PLAY STRICT (L1.1) : torrent_prepare, JAMAIS torrent_add
+      // (une lecture PLAY ne crée pas de téléchargement permanent). Chaque
+      // étape est journalisée (P0-1 Fix 1.2 : diagnostic sans ADB).
+      const req:TorrentPlayRequest={source:torrentCandidate.url,title,season:skipToken?season:undefined,episode:skipToken?episode:undefined};
+      logDiag('torrent','torrent_prepare → pending',{ source: torrentCandidate.url.slice(0, 80), season: req.season ?? null, episode: req.episode ?? null });
+      const outcome=torrentCtlRef.current?await torrentCtlRef.current.start(req):null;
+      if(outcome&&outcome.status==='ready'){
+        torrentPlayReady(torrentCandidate,outcome,startI);
         return;
-      } else if (!isNativeShell()&&!isAndroidShell()) {
+      }
+      if(outcome&&(outcome.status==='ambiguous'||outcome.status==='not_found')){
+        // L1.2/L1.3 : sélection utilisateur OBLIGATOIRE — jamais de choix
+        // silencieux du premier candidat.
+        logDiag('torrent',`torrent_prepare → ${outcome.status}`,{ message: outcome.message.slice(0,140), candidates: outcome.candidates.length });
+        setTorrentPicker({req,outcome,label:torrentCandidate.label||title,candidate:torrentCandidate,startIdx:startI});
+        setViewBoth('player');
+        return;
+      }
+      if(outcome&&outcome.status==='conflict'){
+        // L1.1 : collision PLAY/DOWNLOAD identifiée (type + propriétaire) —
+        // affichée, jamais masquée ; on passe à la source suivante.
+        logDiag('torrent','torrent_prepare → conflit',{ owner: outcome.owner, message: outcome.message.slice(0,160) });
+        toast.warning(outcome.message);
+        lastTorrentRef.current=false;setTorrentStarting(false);
+        let j=startI+1;
+        while(j<listRef.current.length&&(!playable(listRef.current[j].url)||isTorrentUrl(listRef.current[j].url)))j++;
+        if(j<listRef.current.length){i=j;}else{setFailed(true);setViewBoth('player');return;}
+      } else if(!isNativeShell()&&!isAndroidShell()){
         // Feature C : la PWA navigateur n'a PAS de moteur torrent — modal
         // « Utilisez l'app native » (jamais de saut silencieux vers la suivante).
         setTorrentNativeAsk(torrentCandidate.label||'Torrent');
         setViewBoth('player');
         return;
       } else {
-        logDiag('torrent', 'invoke torrent_add → échec', { source: torrentCandidate.url.slice(0, 80), native: isNativeShell() });
-        console.warn(`[torrent] résolution impossible pour « ${torrentCandidate.label||'Torrent'} » — bascule vers la source suivante`);
+        // Erreur moteur (source invalide, timeout, trop de sessions…) :
+        // code PLAY_ERROR_* journalisé — jamais masqué.
+        const msg=outcome&&outcome.status==='error'?outcome.message:'torrent_prepare indisponible';
+        logDiag('torrent','torrent_prepare → échec',{ message: msg.slice(0,160), native: isNativeShell() });
+        console.warn(`[torrent] préparation impossible pour « ${torrentCandidate.label||'Torrent'} » : ${msg} — bascule vers la source suivante`);
         lastTorrentRef.current=false;setTorrentStarting(false);
         let j=startI+1;
         while(j<listRef.current.length&&(!playable(listRef.current[j].url)||isTorrentUrl(listRef.current[j].url)))j++;
@@ -1209,6 +1279,9 @@ ADB, exigé par la mission). */}{showFail&&<div className="pb-fail"><div classNa
   // Feature C : un torrent n'est PAS lisible dans un navigateur (aucun moteur
   // BitTorrent) — modal « Utilisez l'app native », jamais de saut silencieux.
   const torrentAskEl=torrentNativeAsk&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setTorrentNativeAsk(null);}}/><div className="pb-srcmenu glass" role="dialog" aria-modal="true" aria-label="Utilisez l'app native" data-testid="torrent-native-modal" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Disponible dans l'app Netfly</h4><p className="pb-audio-hint">Lecture en streaming et téléchargement de « {torrentNativeAsk} » sont disponibles dans l'app Netfly.</p><div className="pb-fail-actions"><a className="glass-button glass-gold" href={APK_URL} download data-testid="torrent-native-apk">Obtenir l'app Android</a><button type="button" className="glass-button" data-testid="torrent-native-cancel" onClick={()=>setTorrentNativeAsk(null)}>Fermer</button></div></div></>;
+  // Lot 1.1 L1.2 — sélection manuelle d'un fichier torrent (candidats du
+  // moteur). Annuler = passer à la source suivante (action explicite).
+  const torrentPickerEl=torrentPicker&&<TorrentFilePicker outcome={torrentPicker.outcome} label={torrentPicker.label} busy={torrentPickBusy} onPick={(i)=>void torrentPickerPick(i)} onCancel={()=>{setTorrentPicker(null);void torrentCtlRef.current?.cancel();nextRef.current();}} />;
   // CHANTIER 5 (QA 2026-12) : panneau Audio — piste courante, ajout d'une
   // piste externe (VO vidéo + VF mixée), volumes séparés, synchro ±30 s.
   const audioTracks=audioPanel?audioTrackCandidates(list,idxRef.current):[];
@@ -1223,5 +1296,5 @@ ADB, exigé par la mission). */}{showFail&&<div className="pb-fail"><div classNa
   const toggleDesc=()=>{setDescOpen(v=>{try{localStorage.setItem('netfly_pip_desc_v1',v?'0':'1');}catch{/* ignore */}return !v;});};
   const legacyPip=!floatMode&&pip;
   const metaBody=<>{(descOpen||!floatMode)&&sub&&<p className="pb-meta-sub">{sub}</p>}{(descOpen||!floatMode)&&description&&<p className="pb-meta-desc">{description}</p>}{(descOpen||!floatMode)&&list.length>0&&<p className="pb-meta-src" data-testid="sources-counter-meta">{counterText} · {cur?menuLabel(cur,'Source'):'Source'}{hosterMode?' · lecteur externe':(cur?(isTorrentUrl(cur.url)?' · torrent (moteur natif)':playable(cur.url)?' · flux direct':' · lecteur externe'):' · flux direct')}</p>}{(descOpen||!floatMode)&&realHeight>0&&qualityBadge}{(descOpen||!floatMode)&&nativeDropped>0&&<p className="pb-meta-src pb-native-note" data-testid="native-required" style={{color:'var(--gold-bright,#e8b64c)'}}>App native requise : {nativeDropped} source(s) torrent — <a href={APK_URL} download style={{textDecoration:'underline'}}>Obtenir l'application</a></p>}</>;
-  return <div className={(cinema?'pb-backdrop pb-cinema':floatMode?'pb-backdrop pb-float-host':legacyPip?'pb-backdrop pb-pip-backdrop':'pb-backdrop pb-windowed')} data-testid="player-bridge" data-no-immersive onPointerDownCapture={onNativePipDrag} onClick={e=>{if(windowed&&e.target===e.currentTarget)onClose();}}><div className={floatMode?'pb-window pb-pip pb-pip-drag':legacyPip?'pb-window pb-pip':'pb-window'} data-testid={floatMode?'pip-float':undefined} style={floatMode?pipStyle:undefined} {...(floatMode&&pipDrag?pipDrag:{})}><div className="pb-stage">{frame}{cinema&&realHeight>0&&qualityBadge}{sourceMenu}{audioPanelEl}{mkvModalEl}{nativeAskEl}{torrentAskEl}<audio ref={audioElRef} data-netfly-audio="mix" data-testid="audio-mix-el" preload="auto" hidden></audio><div className="pb-winbar">{list.length>1&&<button type="button" className="glass-button pb-srcbtn" aria-label="Changer de source" aria-haspopup="menu" aria-expanded={menuOpen} onMouseDown={e=>e.preventDefault()} onClick={e=>{e.stopPropagation();setMenu(v=>!v);}}><ListVideo className="h-4 w-4" strokeWidth={1.75}/><span>Sources</span></button>}{!floatMode&&<button type="button" className="glass-button glass-round" aria-label="Mixage audio VO/VF" aria-haspopup="dialog" aria-expanded={audioPanel} data-testid="audio-btn" onMouseDown={e=>e.preventDefault()} onClick={e=>{e.stopPropagation();setAudioPanel(v=>!v);}}><Headphones className="h-4 w-4" strokeWidth={1.75}/></button>}{!floatMode&&<button type="button" className="glass-button glass-round" aria-label={cinema?'Réduire':'Mode cinéma'} onClick={()=>{void toggleCinema();}}>{cinema?<Minimize2 className="h-4 w-4" strokeWidth={1.75}/>:<Maximize2 className="h-4 w-4" strokeWidth={1.75}/>}</button>}<button type="button" className="glass-button glass-round" aria-label={floatMode?'Agrandir le lecteur':'Mode PiP'} aria-pressed={floatMode||pip} onClick={()=>{void togglePip();}}><PictureInPicture2 className="h-4 w-4" strokeWidth={1.75}/></button><button type="button" className="glass-button glass-round" aria-label="Fermer" onClick={()=>{if(pip)void togglePip();if(document.fullscreenElement){const fs=document as Document&{exitFullscreen?:()=>Promise<void>};void fs.exitFullscreen?.().catch(()=>{});}void setShellFullscreen(false).catch(()=>{});onClose();}}><X className="h-4 w-4" strokeWidth={1.75}/></button></div></div>{windowed&&<div className={'pb-meta'+(floatMode&&!descOpen?' pb-meta-collapsed':'')}>{poster&&<img className="pb-meta-poster" src={poster} alt="" loading="lazy"/>}<div className="pb-meta-txt"><div className="pb-meta-titlerow"><h3>{title}</h3>{floatMode&&<button type="button" className="pb-meta-collapse" data-testid="pip-desc-toggle" aria-expanded={descOpen} aria-label={descOpen?'Replier la description':'Déplier la description'} title={descOpen?'Replier la description':'Déplier la description'} onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();toggleDesc();}}>{descOpen?<ChevronUp className="h-4 w-4" strokeWidth={1.75}/>:<ChevronDown className="h-4 w-4" strokeWidth={1.75}/>}</button>}</div>{metaBody}</div></div>}</div></div>;
+  return <div className={(cinema?'pb-backdrop pb-cinema':floatMode?'pb-backdrop pb-float-host':legacyPip?'pb-backdrop pb-pip-backdrop':'pb-backdrop pb-windowed')} data-testid="player-bridge" data-no-immersive onPointerDownCapture={onNativePipDrag} onClick={e=>{if(windowed&&e.target===e.currentTarget)onClose();}}><div className={floatMode?'pb-window pb-pip pb-pip-drag':legacyPip?'pb-window pb-pip':'pb-window'} data-testid={floatMode?'pip-float':undefined} style={floatMode?pipStyle:undefined} {...(floatMode&&pipDrag?pipDrag:{})}><div className="pb-stage">{frame}{cinema&&realHeight>0&&qualityBadge}{sourceMenu}{audioPanelEl}{mkvModalEl}{nativeAskEl}{torrentAskEl}{torrentPickerEl}<audio ref={audioElRef} data-netfly-audio="mix" data-testid="audio-mix-el" preload="auto" hidden></audio><div className="pb-winbar">{list.length>1&&<button type="button" className="glass-button pb-srcbtn" aria-label="Changer de source" aria-haspopup="menu" aria-expanded={menuOpen} onMouseDown={e=>e.preventDefault()} onClick={e=>{e.stopPropagation();setMenu(v=>!v);}}><ListVideo className="h-4 w-4" strokeWidth={1.75}/><span>Sources</span></button>}{!floatMode&&<button type="button" className="glass-button glass-round" aria-label="Mixage audio VO/VF" aria-haspopup="dialog" aria-expanded={audioPanel} data-testid="audio-btn" onMouseDown={e=>e.preventDefault()} onClick={e=>{e.stopPropagation();setAudioPanel(v=>!v);}}><Headphones className="h-4 w-4" strokeWidth={1.75}/></button>}{!floatMode&&<button type="button" className="glass-button glass-round" aria-label={cinema?'Réduire':'Mode cinéma'} onClick={()=>{void toggleCinema();}}>{cinema?<Minimize2 className="h-4 w-4" strokeWidth={1.75}/>:<Maximize2 className="h-4 w-4" strokeWidth={1.75}/>}</button>}<button type="button" className="glass-button glass-round" aria-label={floatMode?'Agrandir le lecteur':'Mode PiP'} aria-pressed={floatMode||pip} onClick={()=>{void togglePip();}}><PictureInPicture2 className="h-4 w-4" strokeWidth={1.75}/></button><button type="button" className="glass-button glass-round" aria-label="Fermer" onClick={()=>{if(pip)void togglePip();if(document.fullscreenElement){const fs=document as Document&{exitFullscreen?:()=>Promise<void>};void fs.exitFullscreen?.().catch(()=>{});}void setShellFullscreen(false).catch(()=>{});onClose();}}><X className="h-4 w-4" strokeWidth={1.75}/></button></div></div>{windowed&&<div className={'pb-meta'+(floatMode&&!descOpen?' pb-meta-collapsed':'')}>{poster&&<img className="pb-meta-poster" src={poster} alt="" loading="lazy"/>}<div className="pb-meta-txt"><div className="pb-meta-titlerow"><h3>{title}</h3>{floatMode&&<button type="button" className="pb-meta-collapse" data-testid="pip-desc-toggle" aria-expanded={descOpen} aria-label={descOpen?'Replier la description':'Déplier la description'} title={descOpen?'Replier la description':'Déplier la description'} onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();toggleDesc();}}>{descOpen?<ChevronUp className="h-4 w-4" strokeWidth={1.75}/>:<ChevronDown className="h-4 w-4" strokeWidth={1.75}/>}</button>}</div>{metaBody}</div></div>}</div></div>;
 }

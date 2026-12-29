@@ -73,6 +73,27 @@ export async function downloadsDelete(name: string): Promise<boolean | null> {
   }
 }
 
+/** Lot 1.1 L1.5 — suppression avec ERREUR EXPLOITABLE : le moteur conserve
+ *  l'entrée si l'arrêt du torrent a échoué (session toujours active visible)
+ *  et renvoie un message précis. `null` hors shell natif. */
+export interface DeleteResult {
+  ok: boolean;
+  /** Message du moteur (DOWNLOAD_DELETE_STOP_FAILED, PLAY_OWNED…) si échec. */
+  error?: string;
+}
+export async function downloadsDeleteDetailed(name: string): Promise<DeleteResult | null> {
+  const t = tauri();
+  if (!t?.core?.invoke) return null;
+  try {
+    const ok = await t.core.invoke<boolean>('downloads_delete', { name });
+    return { ok };
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e);
+    console.warn('[downloads] suppression refusée par le moteur', error);
+    return { ok: false, error };
+  }
+}
+
 /** P56 (P1-3) — progression réelle d'un téléchargement HTTP, ou `null` (hors
  *  shell natif OU téléchargement inconnu — ex. fichier torrent hors HTTP). */
 export async function downloadStatus(name: string): Promise<DownloadStatus | null> {
