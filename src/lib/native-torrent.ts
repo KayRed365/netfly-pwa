@@ -91,3 +91,107 @@ export async function resolveTorrentStream(url: string, title?: string): Promise
     return null;
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Lot 1.1 — flux PLAY (préparation stricte) vs DOWNLOAD (permanents)   */
+/*                                                                      */
+/* L1.2/L1.3/L1.4 : `torrent_prepare` (moteur Rust) renvoie une réponse  */
+/* STRUCTURÉE — jamais un fichier choisi arbitrairement :                */
+/*   · ready     : flux prêt (fichier unique correspondant),             */
+/*   · ambiguous : plusieurs candidats → sélection utilisateur OBLIG.    */
+/*   · not_found : aucun fichier au titre compatible → candidats vidéo   */
+/*                 proposés pour sélection manuelle (jamais de fallback).*/
+/*   · conflict  : PLAY/DOWNLOAD en collision → refus explicite.         */
+/* Une session PLAY : cycle de vie indépendant (heartbeat + stop),       */
+/* cache PlayCache — elle ne crée JAMAIS d'entrée dans Téléchargements.  */
+/* ------------------------------------------------------------------ */
+
+export interface TorrentCandidate {
+  index: number;
+  name: string;
+  size_bytes: number;
+}
+
+export type TorrentPrepareOutcome =
+  | {
+      status: 'ready';
+      play_id: string;
+      torrent_id: string;
+      stream_url: string;
+      file_index: number;
+      file_name: string;
+      torrent_name?: string | null;
+      already_active?: boolean;
+    }
+  | { status: 'ambiguous'; candidates: TorrentCandidate[]; message: string }
+  | { status: 'not_found'; candidates: TorrentCandidate[]; message: string }
+  | { status: 'conflict'; owner: string; message: string }
+  /** Erreur moteur (source invalide, timeout métadonnées, trop de sessions…) —
+   *  jamais masquée : le message porte le code PLAY_ERROR_* du moteur. */
+  | { status: 'error'; message: string };
+
+export interface PrepareOptions {
+  title: string;
+  season?: number;
+  episode?: number;
+  /** L1.2 : sélection manuelle (index validé strictement côté moteur). */
+  fileIndex?: number;
+}
+
+/** Prépare une lecture PLAY via `torrent_prepare` (shell natif uniquement). */
+export async function prepareTorrentPlay(
+  source: string,
+  opts: PrepareOptions,
+): Promise<TorrentPrepareOutcome | null> {
+  const target = String(source || '').trim();
+  if (!isTorrentUrl(target)) return null;
+  const t = tauri();
+  if (!t?.core?.invoke) return null;
+  try {
+    const res = await t.core.invoke<TorrentPrepareOutcome>('torrent_prepare', {
+      source: target,
+      title: opts.title || 'Torrent',
+      season: opts.season ?? null,
+      episode: opts.episode ?? null,
+      fileIndex: opts.fileIndex ?? null,
+    });
+    if (!res || typeof res.status !== 'string') return null;
+    console.log(
+      `[torrent] prepare « ${opts.title || 'torrent'} » → ${res.status}${
+        res.status === 'ready' ? ` (file ${res.file_index}, play ${res.play_id.slice(0, 24)}…)` : ''
+      }`,
+    );
+    return res;
+  } catch (error) {
+    // L1.4 : jamais masquer une erreur moteur — code PLAY_ERROR_* conservé.
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn('[torrent] prepare en échec', message);
+    return { status: 'error', message };
+  }
+}
+
+/** L1.7 : signe de vie de la session PLAY (toutes les 10 s côté lecteur). */
+export async function torrentPlayHeartbeat(playId: string): Promise<boolean> {
+  const t = tauri();
+  if (!t?.core?.invoke) return false;
+  try {
+    return await t.core.invoke<boolean>('torrent_play_heartbeat', { playId });
+  } catch (e) {
+    console.warn('[torrent] heartbeat refusé (session arrêtée ?)', e);
+    return false;
+  }
+}
+
+/** L1.7 : arrête UNIQUEMENT la session PLAY de ce lecteur (play_id inconnu
+ *  → no-op côté moteur : une ancienne instance ne peut pas tuer une session
+ *  nouvelle). Les téléchargements permanents ne sont jamais touchés. */
+export async function torrentPlayStop(playId: string): Promise<boolean> {
+  const t = tauri();
+  if (!t?.core?.invoke) return false;
+  try {
+    return await t.core.invoke<boolean>('torrent_play_stop', { playId });
+  } catch (e) {
+    console.warn('[torrent] stop impossible', e);
+    return false;
+  }
+}
