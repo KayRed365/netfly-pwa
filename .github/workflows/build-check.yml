@@ -39,6 +39,9 @@ jobs:
       - name: Unit tests (vitest)
         run: npx vitest run
 
+      - name: P0 episode-selection regression tests
+        run: node --experimental-strip-types --test tests/p0-episode-selection.test.mjs
+
       - name: Typecheck (informatif)
         continue-on-error: true
         run: npx tsc --noEmit -p tsconfig.app.json
