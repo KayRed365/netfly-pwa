@@ -338,9 +338,8 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     const ctrl=new AbortController();
     (async()=>{
       const kindOuter=kind==='episode'?'series':'movie';
-      const imdb=await resolveImdbId(title,{kind:kindOuter});
-      if(!imdb||ctrl.signal.aborted)return;
-      const streams=await stremioStreams({imdbId:imdb.imdbId,kind:kindOuter,season,episode});
+      const streams=await stremioStreams({token:titleToken,kind:kindOuter,season,episode});
+      if(ctrl.signal.aborted)return;
       if(ctrl.signal.aborted||!streams.length)return;
       console.log(`[stremio] ${streams.length} torrent(s) ajoutés au menu Sources (${title})`);
       setStremioSources(streams.slice(0,12).map((s:StremioTorrent)=>({
