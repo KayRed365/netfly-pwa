@@ -40,6 +40,7 @@ import type { PlayOption } from '@/lib/play-options';
 
 type TauriWindow = Window & {
   __TAURI__?: { core?: { invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T> } };
+  __TAURI_INTERNALS__?: unknown;
 };
 
 function tauri(): TauriWindow['__TAURI__'] | null {
@@ -106,6 +107,8 @@ export interface DownloadModalProps {
   /** P1-9 (Phase 5.5) : le jeton de la fiche permet de charger les sources
    *  torrent réelles (Stremio/Torrentio) EN PLUS des sources HLS du lecteur. */
   token?: string;
+  /** Runtime metadata is supplied by older title-detail callers; not required for torrent file selection. */
+  runtimeMinutes?: number;
   season?: number | null;
   episode?: number | null;
   subtitleLangs?: string[];
