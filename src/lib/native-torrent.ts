@@ -111,6 +111,13 @@ export async function resolveTorrentStream(
         fileIndices: [fileIndex],
       });
       if (!launch?.id) return null;
+      // AlreadyManaged can ignore AddTorrentOptions; re-apply the one-file
+      // allowlist so an earlier all-files task cannot keep downloading a pack.
+      const restricted = await t.core!.invoke<boolean>('torrent_update_files', {
+        id: launch.id,
+        fileIndices: [fileIndex],
+      });
+      if (restricted !== true) return null;
       const streamUrl = await t.core!.invoke<string>('torrent_stream_url', {
         id: launch.id,
         fileIndex,
