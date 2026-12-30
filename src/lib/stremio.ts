@@ -32,8 +32,8 @@ const BFF = '';
 const STREMIO_CACHE_TTL = 60 * 60 * 1000;
 const stremioCache = new Map<string, { at: number; list: StremioTorrent[] }>();
 
-function stremioCacheKey(o: { imdbId: string; kind: 'movie' | 'series'; season?: number; episode?: number }): string {
-  return `${o.imdbId}|${o.kind}|${o.season ?? 1}x${o.episode ?? 1}`;
+function stremioCacheKey(o: { imdbId?: string; token?: string; kind: 'movie' | 'series'; season?: number; episode?: number }): string {
+  return `${o.token ? `token:${o.token}` : `imdb:${o.imdbId || ''}`}|${o.kind}|${o.season ?? 1}x${o.episode ?? 1}`;
 }
 
 export async function resolveImdbId(
@@ -56,7 +56,8 @@ export async function resolveImdbId(
 }
 
 export async function stremioStreams(opts: {
-  imdbId: string;
+  imdbId?: string;
+  token?: string;
   kind: 'movie' | 'series';
   season?: number;
   episode?: number;
@@ -67,12 +68,14 @@ export async function stremioStreams(opts: {
     console.log(`[stremio] cache module HIT : ${hit.list.length} torrent(s) (${ck})`);
     return hit.list;
   }
+  if (!opts.token && !opts.imdbId) return [];
   const q = new URLSearchParams({
-    imdb: opts.imdbId,
     type: opts.kind === 'series' ? 'series' : 'movie',
     season: String(opts.season ?? 1),
     episode: String(opts.episode ?? 1),
   });
+  if (opts.token) q.set('token', opts.token);
+  else q.set('imdb', opts.imdbId!);
   try {
     const r = await fetch(`${BFF}/stremio-streams?${q.toString()}`, { signal: AbortSignal.timeout(30_000) });
     if (!r.ok) return [];
