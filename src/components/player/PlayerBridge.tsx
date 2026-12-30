@@ -746,7 +746,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       // dans le buffer in-app (Paramètres → Logs / carte d'échec → Copier les
       // logs) — diagnostic SANS ADB ni PowerShell.
       logDiag('torrent', 'invoke torrent_add → pending', { source: torrentCandidate.url.slice(0, 80) });
-      const got=await resolveTorrentStream(torrentCandidate.url,title);
+      const got=await resolveTorrentStream(torrentCandidate.url,title,{kind:kind==='episode'?'series':'movie',season,episode});
       if(got){
         logDiag('torrent', 'invoke torrent_add → ok', { infoHash: got.infoHash, streamUrl: got.streamUrl.slice(0, 60) });
         // P57 P0-2 (26/12) — LE TORRENT JOUE IMMÉDIATEMENT. L'ancien code se
