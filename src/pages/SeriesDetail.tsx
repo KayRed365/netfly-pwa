@@ -182,10 +182,16 @@ export default function SeriesDetail() {
         setStreamCache((c) => ({ ...c, [key]: data }));
         return data;
       })
-      .catch(() => episode);
+      .catch((error) => {
+        // Ne jamais transformer un échec réseau en résultat « valide » :
+        // sinon le .catch() du demandeur ne voit jamais l'erreur et la
+        // promesse rejetée reste mémorisée, empêchant toute nouvelle tentative.
+        if (streamPromises.current.get(key) === pending) {
+          streamPromises.current.delete(key);
+        }
+        throw error;
+      });
     streamPromises.current.set(key, pending);
-    // Un échec (réseau momentané) doit pouvoir être retenté : on efface.
-    pending.catch(() => streamPromises.current.delete(key));
     return pending;
   };
 
