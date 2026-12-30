@@ -64,8 +64,15 @@ export function selectTorrentVideoFile(
     const matches = videos.filter((f) => patterns.some((re) => re.test(f.name)));
     return matches.length === 1 ? matches[0].index : null;
   }
-  // Movies: a single video is unambiguous. For multi-video torrents, choose
-  // the largest video only when there is no season/episode-like pack.
+  // A generic/manual torrent entry has no episode coordinates. Never guess
+  // inside a season pack, even when one episode happens to be much larger.
+  if (videos.some((f) =>
+    /(?:^|[^a-z0-9])s\d{1,2}[ ._-]*e\d{1,2}(?:[^0-9]|$)/i.test(f.name) ||
+    /(?:^|[^0-9])\d{1,2}x\d{1,2}(?:[^0-9]|$)/i.test(f.name) ||
+    /season[ ._-]*\d{1,2}.*episode[ ._-]*\d{1,2}/i.test(f.name)
+  )) return null;
+  // Movies: a single video is unambiguous. For a multi-file movie torrent,
+  // choose the clearly dominant main video; otherwise refuse ambiguity.
   if (videos.length === 1) return videos[0].index;
   const ranked = [...videos].sort((a, b) => b.size_bytes - a.size_bytes);
   if (ranked.length > 1 && ranked[0].size_bytes > ranked[1].size_bytes * 1.5) return ranked[0].index;
