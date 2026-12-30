@@ -41,7 +41,7 @@ import { isLoopbackStream } from '@/lib/native-sources-pure';
 // SILENCIEUSEMENT mortes : l'effect référence resolveImdbId/stremioStreams/
 // StremioTorrent/torrentLabel qui n'étaient PAS importés (ReferenceError
 // avalée par le .catch). L'import manquant est rétabli.
-import { resolveImdbId, stremioStreams, torrentLabel, type StremioTorrent } from '@/lib/stremio';
+import { stremioStreams, torrentLabel, type StremioTorrent } from '@/lib/stremio';
 // P0-REG (mission 19/12) : état SYNCHRONE de la cascade plugin (registre
 // module). Lu au rendu : si la recherche est encore en cours, la carte
 // « Bientôt disponible » est INTERDITE — c'est elle qui mentait sur Vikings
