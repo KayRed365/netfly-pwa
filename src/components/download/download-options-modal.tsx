@@ -40,6 +40,7 @@ import type { PlayOption } from '@/lib/play-options';
 
 type TauriWindow = Window & {
   __TAURI__?: { core?: { invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T> } };
+  __TAURI_INTERNALS__?: unknown;
 };
 
 function tauri(): TauriWindow['__TAURI__'] | null {
@@ -106,6 +107,8 @@ export interface DownloadModalProps {
   /** P1-9 (Phase 5.5) : le jeton de la fiche permet de charger les sources
    *  torrent réelles (Stremio/Torrentio) EN PLUS des sources HLS du lecteur. */
   token?: string;
+  /** Runtime metadata is supplied by older title-detail callers; not required for torrent file selection. */
+  runtimeMinutes?: number;
   season?: number | null;
   episode?: number | null;
   subtitleLangs?: string[];
@@ -124,6 +127,17 @@ interface StremioStream {
   lang?: string;
 }
 
+interface TorrentPreviewFile {
+  index: number;
+  name: string;
+  size_bytes: number;
+}
+interface TorrentPreviewState {
+  source: string;
+  name?: string | null;
+  files: TorrentPreviewFile[];
+}
+
 export default function DownloadOptionsModal({
   open, title, subtitle, token, season, episode, subtitleLangs, getOptions, onClose,
 }: DownloadModalProps) {
@@ -136,6 +150,8 @@ export default function DownloadOptionsModal({
   const [mixSel, setMixSel] = useState<string>('original');
   const [srcIdx, setSrcIdx] = useState(0);
   const [starting, setStarting] = useState(false);
+  const [torrentPreview, setTorrentPreview] = useState<TorrentPreviewState | null>(null);
+  const [selectedTorrentFiles, setSelectedTorrentFiles] = useState<number[]>([]);
   const native = useMemo(() => isNative(), []);
   const navigate = useNavigate();
   // Le getter est capté par ref : le parent peut re-rendre pendant l'ouverture
@@ -151,6 +167,8 @@ export default function DownloadOptionsModal({
     setQSel('all');
     setLangSel('all');
     setSrcIdx(0);
+    setTorrentPreview(null);
+    setSelectedTorrentFiles([]);
     let finished = false;
     // P0-4 Fix timeout : AbortController MANUEL (universel) au lieu d'
     // AbortSignal.timeout (Chrome 103+, absent des vieilles WebView Android —
@@ -242,6 +260,11 @@ export default function DownloadOptionsModal({
   const picked = filtered[srcIdx] ?? filtered[0];
   const isPickedHls = picked ? typeOf(picked) === 'hls' : false;
 
+  useEffect(() => {
+    setTorrentPreview(null);
+    setSelectedTorrentFiles([]);
+  }, [picked?.url]);
+
   // P1-10 (Phase 5.5) : taille EXACTE par requête HEAD (Content-Length) pour
   // les fichiers directs — torrents et HLS : « Taille inconnue » honnête.
   const [exactBytes, setExactBytes] = useState<number | null>(null);
@@ -278,7 +301,23 @@ export default function DownloadOptionsModal({
     console.log('[download] start', { kind, url: picked.url.slice(0, 120), title });
     try {
       if (kind === 'torrent') {
-        await t.core.invoke('torrent_add', { source: picked.url });
+        // Phase P0 : inspecter les fichiers avec librqbit list_only AVANT
+        // d'ajouter le torrent. Aucun téléchargement global par défaut.
+        if (!torrentPreview || torrentPreview.source !== picked.url) {
+          const preview = await t.core.invoke<TorrentPreviewState>('torrent_preview', { source: picked.url });
+          if (!preview.files?.length) throw new Error('aucun fichier lisible trouvé dans ce torrent');
+          setTorrentPreview({ ...preview, source: picked.url });
+          setSelectedTorrentFiles([preview.files[0].index]);
+          toast.info('Choisis les épisodes/fichiers à télécharger.');
+          return;
+        }
+        if (selectedTorrentFiles.length === 0) {
+          throw new Error('sélectionne au moins un fichier avant de télécharger');
+        }
+        await t.core.invoke('torrent_add', {
+          source: picked.url,
+          fileIndices: selectedTorrentFiles,
+        });
       } else if (kind === 'hls') {
         // P0-4 Fix 4.3 : le HLS EST téléchargeable en natif — manifeste +
         // segments concaténés en .ts lisible pendant et après l'écriture.
@@ -425,6 +464,46 @@ export default function DownloadOptionsModal({
               </div>
             </div>
 
+            {picked && typeOf(picked) === 'torrent' && torrentPreview?.source === picked.url && (
+              <section className="rounded-xl border border-white/10 bg-white/5 p-3" data-testid="torrent-file-selection">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-white/60">
+                    Fichiers du torrent ({torrentPreview.files.length})
+                  </p>
+                  <button
+                    type="button"
+                    className="text-xs underline"
+                    onClick={() => setSelectedTorrentFiles(torrentPreview.files.map((file) => file.index))}
+                  >
+                    Tout sélectionner
+                  </button>
+                </div>
+                <div className="max-h-48 space-y-2 overflow-auto">
+                  {torrentPreview.files.map((file) => (
+                    <label key={file.index} className="flex cursor-pointer items-start gap-2 text-xs">
+                      <input
+                        type="checkbox"
+                        checked={selectedTorrentFiles.includes(file.index)}
+                        onChange={(event) => setSelectedTorrentFiles((current) =>
+                          event.target.checked
+                            ? [...current, file.index]
+                            : current.filter((index) => index !== file.index)
+                        )}
+                        data-testid={`torrent-file-${file.index}`}
+                      />
+                      <span className="min-w-0 flex-1 break-words">{file.name}</span>
+                      <span className="shrink-0 text-white/40">
+                        {file.size_bytes > 0 ? `${(file.size_bytes / (1024 * 1024)).toFixed(0)} Mo` : ''}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                <p className="mt-2 text-[11px] text-white/40">
+                  Seuls les fichiers cochés seront téléchargés.
+                </p>
+              </section>
+            )}
+
             <div className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/60">
               <p>
                 {picked && typeOf(picked) === 'torrent'
@@ -447,7 +526,9 @@ export default function DownloadOptionsModal({
               data-testid="download-modal-start"
             >
               {starting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" strokeWidth={1.75} />}
-              Télécharger
+              {picked && typeOf(picked) === 'torrent'
+                ? torrentPreview?.source === picked.url ? 'Télécharger la sélection' : 'Choisir les fichiers'
+                : 'Télécharger'}
             </button>
             {!native && (
               <p className="text-center text-xs text-white/50">

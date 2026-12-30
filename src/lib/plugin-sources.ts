@@ -97,17 +97,20 @@ function matchResult(results: PluginSearchResult[], titleNorm: string): PluginSe
 }
 
 /** Épisode demandé (saison/épisode) dans la liste renvoyée par /plugin-load. */
-function pickEpisode(episodes: Array<{ season?: string | number; episode?: string | number; data?: string }>, season?: number, episode?: number): string | null {
+export function pickEpisode(episodes: Array<{ season?: string | number; episode?: string | number; data?: string }>, season?: number, episode?: number): string | null {
   const list = episodes || [];
-  if (season && episode) {
+  // Une demande explicite SxEy doit correspondre EXACTEMENT. Ne jamais
+  // retomber sur le premier épisode : cela peut lancer un mauvais contenu.
+  if (season != null && episode != null) {
     const hit = list.find((e) => Number(e.season) === Number(season) && Number(e.episode) === Number(episode));
-    if (hit?.data) return hit.data;
+    return hit?.data || null;
   }
-  if (!season && episode) {
+  if (episode != null) {
     const hit = list.find((e) => Number(e.episode) === Number(episode));
-    if (hit?.data) return hit.data;
+    return hit?.data || null;
   }
-  return list.length ? (list[0].data || null) : null;
+  // Sans numéro d'épisode, aucun choix arbitraire n'est sûr.
+  return null;
 }
 
 /** Ordre de mission (QA 2026-12) : Senpai Stream (GramFlix) d'abord, Movix
@@ -237,7 +240,9 @@ async function pluginSourcesForRepo(
     const load = await getJson<PluginLoadResponse>(
       `/plugin-load?${qs({ plugin: c.pluginUrl, data: hit.url, title: opts.title })}`, LOAD_TIMEOUT_MS);
     if (!load?.ok) return;
-    const data = load.playableData || pickEpisode(load.episodes || [], opts.season, opts.episode);
+    const data = opts.season != null && opts.episode != null
+      ? pickEpisode(load.episodes || [], opts.season, opts.episode)
+      : load.playableData || pickEpisode(load.episodes || [], opts.season, opts.episode);
     if (!data) return;
     const links = await getJson<PluginLinksResponse>(
       `/plugin-links?${qs({ plugin: c.pluginUrl, data, title: opts.title })}`, LINKS_TIMEOUT_MS);
