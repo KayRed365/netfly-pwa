@@ -2,6 +2,7 @@
 import { readActive, settingsOf } from '@/lib/profiles';
 
 // Embedded player: Cloudflare origin only. HLS manifests/segments remain direct from the provider.
+// Player iframe query parameters must survive Cloudflare Assets canonicalization.
 export const PLAYER_URL=((import.meta.env.VITE_PLAYER_URL as string|undefined)||'https://netfly-player.netflyapp.workers.dev').replace(/\/+$/,'');
 export const PLAYER_ORIGIN=(()=>{try{return new URL(PLAYER_URL).origin}catch{return''}})();
 export type BridgeKind='movie'|'episode'|'live'|'trailer'; export interface BridgeSource{url:string;label?:string;lang?:string;quality?:string;referer?:string;
