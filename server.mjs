@@ -2548,6 +2548,34 @@ async function northliveResolveStream(slug, playerUrlHint, { preferVariant = '',
       reason: x.status === 'fulfilled' ? (x.value.ok ? undefined : (x.value.reason || 'échec')) : String((x.reason && x.reason.message) || 'échec').slice(0, 90),
     }));
     for (const t of tried) if (!t.ok) console.warn(`[live] northlive variant ${t.slug} injoignable (${t.reason})`);
+    // Render egress is not a reliable validator for provider CDN URLs: some
+    // Northlive nodes return 401/403 to the server-side TLS probe even though
+    // the signed play_url can still be opened directly by the viewer's browser.
+    // In that specific case, return the signed URL without fetching any media
+    // bytes here. The browser/player talks directly to the provider; no HLS
+    // manifest, segment, or logo is relayed through Render.
+    const onlyServerForbidden = tried.length > 0 && tried.every((t) => /m3u8 HTTP (?:401|403)/i.test(String(t.reason || '')));
+    if (onlyServerForbidden) {
+      const fallbackSlug = preferVariant || primary || list[0] || slug;
+      const fallback = await nlPlayVariant(token, fallbackSlug, { validate: false, quick });
+      if (fallback.ok && fallback.url) {
+        const variant = variants.find((v) => v.slug === fallbackSlug);
+        const v = {
+          ok: true,
+          url: fallback.url,
+          upstream_url: fallback.url,
+          referer_required: true,
+          expires_at: new Date(Date.now() + 90_000).toISOString(),
+          active_variant: fallbackSlug,
+          sources: [{ slug: fallbackSlug, label: variant?.label || fallbackSlug, ok: true, unverified: true }],
+          media_proxy_disabled: true,
+          unverified: true,
+        };
+        liveStreamCache.set(cacheKey, { t: Date.now(), v });
+        console.warn(`[live] ${slug} : sidecar Render 401/403 — URL signée directe transmise au lecteur, sans relais média`);
+        return v;
+      }
+    }
     return { ...fail(tried.length ? `aucun variant ne répond (${tried.map((t) => `${t.slug}: ${t.reason || 'ok'}`).join('; ')})` : 'aucun variant'), sources: tried };
   } catch (e) {
     return fail(String(e && e.message).slice(0, 120));
