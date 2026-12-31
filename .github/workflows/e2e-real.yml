@@ -1,19 +1,19 @@
 name: e2e-real
 
-# Tests E2E RÉELS contre la production Railway — zéro mock, zéro « Preuve QA ».
+# Tests E2E RÉELS contre la production Cloudflare + Render — zéro mock, zéro « Preuve QA ».
 # Règle absolue (mission QA 2026-12) : vraie prod, vrai catalogue, vrais comptes.
 # Un test impossible à exécuter contre la prod se marque « skipped » avec une
 # justification explicite (visible dans la synthèse du job) — jamais remplacé
 # par un mock.
 #
 # Déclencheurs :
-#  - push sur main (après déploiement Railway du nouveau build) ;
+#  - push sur la branche QA Cloudflare après déploiement Render/Workers ;
 #  - passage nocturne (le catalogue/amont réel peut dériver dans la journée) ;
 #  - à la demande (workflow_dispatch).
 
 on:
   push:
-    branches: [main]
+    branches: [main, qa/cloudflare-e2e-android-2026-12-31]
   schedule:
     - cron: '30 3 * * *'
   workflow_dispatch:
@@ -27,11 +27,11 @@ concurrency:
 
 jobs:
   real-prod:
-    name: E2E réels — prod Railway (sources, flux directs, profils, 16+, sous-titres, PFP, mots-clés Enfant)
+    name: E2E Android Pixel 7 — prod Cloudflare + Render (sources, flux directs, profils, 16+, sous-titres, PFP, mots-clés Enfant)
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 40
     env:
-      PWA_BASE_URL: https://netfly-pwa-temp-production.up.railway.app
+      PWA_BASE_URL: https://netfly.call0ff0007.workers.dev
     steps:
       - uses: actions/checkout@v4
 
@@ -47,21 +47,21 @@ jobs:
 
       # Après un push main, Railway redéploie : on attend que la prod soit
       # saine (le test ne doit jamais juger un build à moitié déployé).
-      - name: Attendre la prod (health, 4 min max)
+      - name: Attendre Cloudflare + BFF (health, 4 min max)
         run: |
           for i in $(seq 1 24); do
             code=$(curl -s -o /tmp/health.json -m 15 -w '%{http_code}' "$PWA_BASE_URL/health" || true)
             if [ "$code" = "200" ] && grep -q '"status":"ok"' /tmp/health.json 2>/dev/null; then
-              echo "Prod saine après ${i}0 s : $(cat /tmp/health.json)"
+              echo "Prod Cloudflare saine après ${i}0 s : $(cat /tmp/health.json)"
               sleep 20
               exit 0
             fi
             sleep 10
           done
-          echo "Prod injoignable après 4 min : les tests seront SKIPPÉS avec justification (aucun mock)."
+          echo "Cloudflare injoignable après 4 min : les tests seront SKIPPÉS avec justification (aucun mock)."
 
-      - name: E2E réels (aucun mock — skips justifiés si l'amont est indisponible)
-        run: npx playwright test --config playwright.prod.config.ts
+      - name: E2E Android Pixel 7 (aucun mock — skips justifiés si l'amont est indisponible)
+        run: npx playwright test --config playwright.prod.config.ts --project=android
 
       - name: Synthèse (passés / échoués / skippés justifiés)
         if: always()
