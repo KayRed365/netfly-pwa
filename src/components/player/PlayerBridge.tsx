@@ -742,6 +742,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     // est résolue PAR LE MOTEUR librqbit AVANT lancement (stream loopback 206
     // Range). Hors natif, les torrents ne sont même pas dans la liste.
     const torrentCandidate=listRef.current[startI];
+    if(!torrentCandidate||!isTorrentUrl(torrentCandidate.url))void stopTorrentPlay();
     if(torrentCandidate&&isTorrentUrl(torrentCandidate.url)){
       // P0-1 Fix 1.2 (5.11) : chaque étape du démarrage torrent est journalisée
       // dans le buffer in-app (Paramètres → Logs / carte d'échec → Copier les
