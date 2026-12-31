@@ -2093,7 +2093,25 @@ async function buildLiveCatalog() {
               await new Promise((res) => setTimeout(res, attempt === 1 ? 2000 : 8000));
               return nlFetchPage(page, attempt + 1);
             }
-            console.warn(`[live] northlive page ${page} HTTP ${r.status}`);
+            // Diagnostic Northlive (sans secret) : le corps et les en-têtes d'erreur
+            // distinguent une clé rejetée d'un refus réseau/IP côté fournisseur.
+            let diagnostic = '';
+            try {
+              const rawError = await r.clone().text();
+              let safeError = '';
+              try {
+                const parsed = JSON.parse(rawError);
+                const fields = ['error', 'message', 'detail', 'code', 'status']
+                  .filter((k) => parsed && typeof parsed[k] === 'string' || typeof parsed?.[k] === 'number')
+                  .map((k) => `${k}=${String(parsed[k]).slice(0, 100)}`);
+                safeError = fields.join(' ');
+              } catch {
+                safeError = rawError.replace(NORTHLIVE_API_KEY, '[REDACTED]').replace(/api_key=[^&\\s]+/gi, 'api_key=[REDACTED]').slice(0, 120);
+              }
+              diagnostic = ` ct=${r.headers.get('content-type') || '-'} server=${r.headers.get('server') || '-'} www-auth=${r.headers.get('www-authenticate') || '-'} cf-ray=${r.headers.get('cf-ray') || '-'} body=${safeError.replace(/[\\r\\n]+/g, ' ').slice(0, 180)}`;
+            } catch {}
+            console.warn(`[live] northlive page ${page} HTTP ${r.status}${diagnostic}`);
+            return null;
             return null;
           }
           const j = await r.json();
