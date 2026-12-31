@@ -147,6 +147,18 @@ jobs:
           if (!result.ok || !url) throw new Error('DANZ 1: aucune source lisible retournée');
           NODE
 
+      - name: Downloads natifs — vérifier APK R2 et EXE GitHub
+        run: |
+          set -euo pipefail
+          APK_URL="https://netfly.netflyapp.workers.dev/download/android/netfly-latest-arm64.apk"
+          EXE_URL="https://github.com/KayRed365/netfly-native/releases/download/native-latest/Netfly-latest-x64-setup.exe"
+          APK_STATUS="$(curl -sS -L -r 0-0 -o /dev/null -w '%{http_code}' "$APK_URL")"
+          EXE_STATUS="$(curl -sS -L -I -o /dev/null -w '%{http_code}' "$EXE_URL")"
+          echo "APK download endpoint HTTP: $APK_STATUS"
+          echo "EXE download endpoint HTTP: $EXE_STATUS"
+          [[ "$APK_STATUS" == "200" || "$APK_STATUS" == "206" ]]
+          [[ "$EXE_STATUS" == "200" ]]
+
       - name: Browser playback test — real live HLS in Cloudflare Player
         env:
           PLAYER_URL: https://netfly-player.netflyapp.workers.dev
