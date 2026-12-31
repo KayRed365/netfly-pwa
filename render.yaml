@@ -79,3 +79,27 @@ services:
         generateValue: true
       - key: RESOLVER_MAX_CONCURRENT
         value: "2"
+
+  - type: web
+    name: player-netfly-cf
+    runtime: node
+    repo: https://github.com/KayRed365/Player-netfly
+    branch: deploy/cloudflare-direct-media-2026-12-31
+    region: frankfurt
+    plan: free
+    buildCommand: npm ci
+    startCommand: node server.js
+    healthCheckPath: /health
+    envVars:
+      - key: API_BASE
+        value: https://onyx-tv-6khy.onrender.com
+      - key: API_KEY
+        sync: false
+      - key: PUBLIC_API_BASE
+        value: https://netfly-player.call0ff0007.workers.dev
+      - key: EMBED_ORIGINS
+        value: https://netfly.call0ff0007.workers.dev,https://netfly-player.call0ff0007.workers.dev,https://netfly-pwa-temp-production.up.railway.app
+      - key: NODE_VERSION
+        value: "22.12.0"
+      - key: UPSTREAM_TIMEOUT_MS
+        value: "25000"
