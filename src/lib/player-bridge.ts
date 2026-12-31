@@ -72,7 +72,7 @@ export function buildPlayerUrl(p:{src:string;title?:string;sub?:string;t?:number
   // PHASE 2.1 : police des sous-titres choisie dans /settings/sous-titres
   // (le lecteur l'applique s'il la connaît, sinon il l'ignore sans erreur).
   if(s.subFont)q.set('sfont',String(s.subFont));
-  return `${PLAYER_URL}/?${q}`
+  return `${PLAYER_URL}/player?${q}`
 }
 export type PlayerMessage={netfly:string;[key:string]:unknown}; export type HostMessage={netfly:string;[key:string]:unknown};
 export function isPlayerMessage(e:MessageEvent):e is MessageEvent<PlayerMessage>{return!!PLAYER_ORIGIN&&e.origin===PLAYER_ORIGIN&&!!e.data&&typeof e.data==='object'&&typeof(e.data as {netfly?:unknown}).netfly==='string'}
