@@ -80,6 +80,8 @@ services:
         value: "0"
       - key: LIVE_DIRECT_SEGMENTS
         value: "1"
+      - key: ALLOWED_ORIGINS
+        value: "https://netfly.call0ff0007.workers.dev,https://netfly-player.call0ff0007.workers.dev"
 
   - type: web
     name: netfly-bff-cf2
