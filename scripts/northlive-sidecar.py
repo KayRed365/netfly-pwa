@@ -78,6 +78,14 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     # ---- routes ----
+    def do_HEAD(self):
+        # Health/keepalive probes are metadata-only.
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
     def do_GET(self):
         parsed = urllib.parse.urlsplit(self.path)
         q = urllib.parse.parse_qs(parsed.query)
