@@ -23,13 +23,8 @@ export interface SkipIds{titleToken?:string;imdb?:string;mal?:string|number;anim
  * Sans referer : URL inchangée — le comportement P0 validé (Black Clover)
  * reste bit-à-bit identique.
  */
-export function proxyMediaUrl(src: string, referer?: string): string {
-  if (!referer || !/^https?:\/\//i.test(referer) || !/^https?:\/\//i.test(src)) return src;
-  try {
-    if (/\.m3u8(\?|#|$)/i.test(src)) {
-      return `${window.location.origin}/vstream?url=${encodeURIComponent(src)}`;
-    }
-  } catch {/* origine indisponible (SSR/tests) */}
+/** Keep media URLs on their origin. Netfly must never relay video bytes. */
+export function proxyMediaUrl(src: string, _referer?: string): string {
   return src;
 }
 export function buildPlayerUrl(p:{src:string;title?:string;sub?:string;t?:number;kind?:BridgeKind}&SkipIds){
@@ -42,26 +37,11 @@ export function buildPlayerUrl(p:{src:string;title?:string;sub?:string;t?:number
   // d'origine (Range natif, moov frontal). Live TV inclus (les playlists
   // media ne sont pas cachées côté serveur : aucun impact live).
   let src=p.src;
-  try{
-    // Phase 3.3 (Bloc A) — le lecteur vit sur une AUTRE origine (iframe) : une
-    // URL relative (« /vstream?url=… » renvoyée par la résolution Live) y serait
-    // résolue contre l'origine du PLAYER (qui n'a pas de route /vstream → il
-    // répond sa page HTML et hls.js échoue). Toute source relative est donc
-    // reconstruite contre l'origine de la PWA AVANT d'être passée à l'iframe.
-    if(src.startsWith('/')) src=new URL(src, window.location.origin).toString();
-    // Phase 3.3 (Bloc A) — proxyfier aussi les flux NORTHLIVE : leur URL amont
-    // (node*.northlive.lol/api/tv_proxy.php?tok=…&pt=…) ne finit PAS par .m3u8
-    // mais SERT un manifeste HLS — et refuse toute lecture directe navigateur
-    // (empreinte TLS + Referer exigés : testé réel, 403 sans le sidecar BFF).
-    const isNorthliveSrc = (() => { try { return /(^|\.)northlive\.lol$/i.test(new URL(src).hostname); } catch { return false; } })();
-    if(/^https?:\/\/[^\s]+\.m3u8(\?|#|$)/i.test(src) || isNorthliveSrc){
-      // Suffixe .m3u8 : le lecteur Netfly ne charge HLS.js que si l'URL
-      // contient « .m3u8 » — sinon il tente le lecteur natif MP4 et reste
-      // bloqué sur un manifeste HLS (cause racine « aucune source Northlive
-      // ne joue », testé réel 24/12). /vstream.m3u8 = même handler BFF.
-      src=`${window.location.origin}/vstream.m3u8?url=${encodeURIComponent(src)}`;
-    }
-  }catch{/* origine indisponible (SSR/tests) : URL d'origine */}
+  try {
+    // Resolve relative source URLs against the PWA origin, but never rewrite
+    // HLS manifests or media segments to a Netfly proxy.
+    if (src.startsWith('/')) src = new URL(src, window.location.origin).toString();
+  } catch { /* SSR/tests: preserve the original source */ }
   const q=new URLSearchParams({embed:'player',src,kind:p.kind==='trailer'?'movie':(p.kind||'movie')});
   if(p.title)q.set('title',p.title);if(p.sub)q.set('sub',p.sub);if(p.t&&p.t>5)q.set('t',String(Math.floor(p.t)));if(p.titleToken){q.set('skip','1');q.set('subs','1')}if(p.imdb)q.set('imdb',p.imdb);if(p.mal){q.set('mal',String(p.mal));if(p.anime!==false)q.set('anime','1')}if(p.season)q.set('season',String(p.season));if(p.episode)q.set('episode',String(p.episode));if(p.hasNext)q.set('next','1');
   // Réglages du profil actif : uniquement des préférences non sensibles dans l'URL.
