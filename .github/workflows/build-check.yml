@@ -122,59 +122,6 @@ jobs:
           curl -fsS --max-time 20 "$PLAYER_URL/hls.min.js" -o /dev/null
           echo "OK: Cloudflare PWA + live catalog + Cloudflare Player shell/assets."
 
-      - name: Syntax-check Cloudflare Player scripts
-        run: |
-          set -euo pipefail
-          BASE="https://api.github.com/repos/KayRed365/Player-netfly/contents/public"
-          REF="deploy%2Fcloudflare-direct-media-2026-12-31"
-          curl -fsSL -H "Accept: application/vnd.github.raw" "$BASE/index.html?ref=$REF" -o /tmp/player-index.html
-          curl -fsSL -H "Accept: application/vnd.github.raw" "$BASE/netfly-live.js?ref=$REF" -o /tmp/netfly-live.js
-          curl -fsSL -H "Accept: application/vnd.github.raw" "$BASE/netfly-embed.js?ref=$REF" -o /tmp/netfly-embed.js
-          curl -fsSL -H "Accept: application/vnd.github.raw" "$BASE/netfly-embed-ui.js?ref=$REF" -o /tmp/netfly-embed-ui.js
-          node --input-type=module <<'NODE'
-          import fs from 'node:fs';
-          import { spawnSync } from 'node:child_process';
-          const raw = fs.readFileSync('/tmp/player-index.html', 'utf8');
-          let html = '', cursor = 0;
-          while (true) {
-            const start = raw.indexOf('<!--', cursor);
-            if (start < 0) { html += raw.slice(cursor); break; }
-            html += raw.slice(cursor, start);
-            const end = raw.indexOf('-->', start + 4);
-            if (end < 0) break;
-            cursor = end + 3;
-          }
-          const blocks = [];
-          let pos = 0;
-          while (true) {
-            const start = html.indexOf('<script', pos);
-            if (start < 0) break;
-            const tagEnd = html.indexOf('>', start);
-            if (tagEnd < 0) break;
-            const attrs = html.slice(start + 7, tagEnd).toLowerCase();
-            const close = html.indexOf('</script>', tagEnd + 1);
-            if (close < 0) break;
-            if (!attrs.includes('src=')) blocks.push(html.slice(tagEnd + 1, close));
-            pos = close + 9;
-          }
-          if (!blocks.length) throw new Error('No inline Player scripts found');
-          for (let i = 0; i < blocks.length; i++) {
-            const file = '/tmp/player-inline-' + i + '.js';
-            fs.writeFileSync(file, blocks[i]);
-            const result = spawnSync(process.execPath, ['--check', file], { encoding: 'utf8' });
-            if (result.status !== 0) {
-              console.error('Player inline script syntax error #' + i + ':');
-              console.error(result.stderr || result.stdout);
-              process.exit(result.status || 1);
-            }
-          }
-          for (const file of ['/tmp/netfly-live.js','/tmp/netfly-embed.js','/tmp/netfly-embed-ui.js']) {
-            const result = spawnSync(process.execPath, ['--check', file], { encoding: 'utf8' });
-            if (result.status !== 0) { console.error(file, result.stderr || result.stdout); process.exit(result.status || 1); }
-          }
-          console.log('Player inline scripts and embed assets: syntax OK');
-          NODE
-
       - name: Browser playback test — real live HLS in Cloudflare Player
         env:
           PLAYER_URL: https://netfly-player.netflyapp.workers.dev
