@@ -218,20 +218,8 @@ export default function TitleDetail() {
             detail: { season: sn, episode: epNum, count: options.length },
           }));
         } catch { /* environnement sans événements (tests SSR) */ }
-        // PHASE A v2 : préchauffage VIDÉO via le proxy /vstream (cache
-        // serveur). Le meilleur flux direct HLS est placé en cache serveur
-        // (master + playlist + 2 premiers segments) pendant que l'utilisateur
-        // lit la fiche — au clic, la première image arrive en ~4-6 s sur Fast
-        // 3G au lieu de ~14 s. Fire-and-forget : aucun impact si le serveur
-        // ou l'hébergeur est lent.
-        const best = options.find((o) => /^https?:\/\/[^\s]+\.m3u8(\?|#|$)/i.test(o.url || ''));
-        if (best?.url && typeof window !== 'undefined') {
-          try {
-            void fetch(`${window.location.origin}/vstream?warm=1&url=${encodeURIComponent(best.url)}`, {
-              signal: AbortSignal.timeout(25_000),
-            }).catch(() => undefined);
-          } catch { /* ignore */ }
-        }
+        // Media delivery is direct from the source or from an authorized R2
+        // object. Never prefetch HLS playlists/segments through Netfly servers.
       })
       .catch(() => undefined);
     // Un échec (réseau momentané) doit pouvoir être retenté : on efface.
