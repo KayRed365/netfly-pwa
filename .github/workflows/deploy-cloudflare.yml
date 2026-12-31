@@ -1,0 +1,60 @@
+name: Deploy Cloudflare PWA Worker
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-pwa-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build and deploy netfly Worker + static assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CLOUDFLARE_ACCOUNT_ID: 73c26826d8d548710fc204fc1b123649
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install and build production PWA
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Verify Cloudflare token is configured
+        shell: bash
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "::error::Add the CLOUDFLARE_API_TOKEN repository secret with Workers Scripts:Edit permission."
+            exit 1
+          fi
+
+      - name: Deploy Worker and static assets
+        run: npx --yes wrangler@4 deploy --config wrangler.jsonc
+
+      - name: Verify deployed Worker health
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 12); do
+            code="$(curl -sS -o /tmp/netfly-health.json -w '%{http_code}' --max-time 15 https://netfly.netflyapp.workers.dev/health || true)"
+            if [ "$code" = "200" ] && grep -q '"status":"ok"' /tmp/netfly-health.json; then
+              cat /tmp/netfly-health.json
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Cloudflare PWA health check failed after deploy."
+          cat /tmp/netfly-health.json || true
+          exit 1
