@@ -88,19 +88,13 @@ function fetchUpstreamBounded(url, init = {}, ttfbMs = 20_000) {
 async function proxyPfp(res, subPath) {
   const cors = { 'Access-Control-Allow-Origin': '*' };
   if (!PFP_PATH_RE.test(subPath)) return send(res, 404, 'Not found', { 'Content-Type': 'text/plain', ...cors });
-  try {
-    const { promise } = fetchUpstreamBounded(PFP_UPSTREAM + subPath, { redirect: 'follow' }, 15_000);
-    const upstream = await promise;
-    if (!upstream.ok || !upstream.body) {
-      return send(res, upstream.status === 404 ? 404 : 502, 'pfp upstream ' + upstream.status, { 'Content-Type': 'text/plain', ...cors });
-    }
-    const body = Buffer.from(await upstream.arrayBuffer());
-    const type = subPath.endsWith('.json') ? 'application/json' : upstream.headers.get('content-type') || 'image/png';
-    const cache = subPath.endsWith('.json') ? 'public, max-age=1800' : 'public, max-age=604800, immutable';
-    send(res, 200, body, { 'Content-Type': type, 'Cache-Control': cache, ...cors });
-  } catch {
-    send(res, 502, 'pfp proxy error', { 'Content-Type': 'text/plain', ...cors });
-  }
+  // Redirect to the public R2 object. Render must not relay avatar/logo bytes.
+  res.writeHead(302, {
+    Location: PFP_UPSTREAM + subPath,
+    'Cache-Control': subPath.endsWith('.json') ? 'public, max-age=1800' : 'public, max-age=604800, immutable',
+    ...cors,
+  });
+  return res.end();
 }
 // =======================================================================
 
@@ -4068,44 +4062,22 @@ function logoCachePut(url, buf, type) {
   logoCache.set(url, { t: Date.now(), buf, type });
 }
 async function handleLiveLogo(req, res, u) {
-  const q = u.searchParams;
-  const raw = q.get('u') || '';
-  const w = Math.max(32, Math.min(256, Number(q.get('w')) || 96));
-  const cors = { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=604800, immutable' };
+  const raw = u.searchParams.get('u') || '';
   let target;
   try { target = new URL(raw); } catch { return send(res, 400, 'url invalide', { 'Content-Type': 'text/plain' }); }
-  if (target.protocol !== 'https:' || !/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/i.test(target.hostname) || /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/i.test(target.hostname)) {
+  if (target.protocol !== 'https:' ||
+      !/^[a-z0-9][a-z0-9.-]*\\.[a-z]{2,}$/i.test(target.hostname) ||
+      /^(localhost|127\\.|10\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.|169\\.254\\.)/i.test(target.hostname)) {
     return send(res, 400, 'hôte logo non autorisé', { 'Content-Type': 'text/plain' });
   }
-  const key = `${target.toString()}@${w}`;
-  const hit = logoCache.get(key);
-  if (hit && Date.now() - hit.t < LOGO_TTL) {
-    res.writeHead(200, { ...cors, 'Content-Type': hit.type, 'Content-Length': hit.buf.length });
-    return res.end(hit.buf);
-  }
-  try {
-    const isTlsHost = /(^|\.)mewdew\.tv$/i.test(target.hostname) || /(^|\.)northlive\.lol$/i.test(target.hostname);
-    const r = isTlsHost
-      ? await nlMediaFetch(target.toString(), { referer: 'northlive.lol', timeoutMs: 15_000 })
-      : await fetch(target.toString(), { headers: { 'User-Agent': NORTHLIVE_UA, Accept: 'image/*,*/*' }, signal: AbortSignal.timeout(15_000), redirect: 'follow' });
-    if (!r.ok) return send(res, r.status === 404 ? 404 : 502, 'logo indisponible', { 'Content-Type': 'text/plain', ...cors });
-    const ctRaw = r.headers.get('content-type') || '';
-    if (!/^image\//i.test(ctRaw) && !/octet-stream/i.test(ctRaw)) return send(res, 502, 'réponse non-image', { 'Content-Type': 'text/plain', ...cors });
-    let buf = Buffer.from(await r.arrayBuffer());
-    let type = /^image\//i.test(ctRaw) ? ctRaw.split(';')[0] : 'image/png';
-    const sharp = await sharpOnce();
-    if (sharp && buf.length > 4096) {
-      try {
-        buf = await sharp(buf).resize({ width: w, height: w * 2, fit: 'inside', withoutEnlargement: true }).webp({ quality: 82 }).toBuffer();
-        type = 'image/webp';
-      } catch { /* image exotique : octets originaux */ }
-    }
-    logoCachePut(key, buf, type);
-    res.writeHead(200, { ...cors, 'Content-Type': type, 'Content-Length': buf.length });
-    return res.end(buf);
-  } catch (e) {
-    return send(res, 502, `logo échec (${String(e && e.message).slice(0, 60)})`, { 'Content-Type': 'text/plain', ...cors });
-  }
+  // Channel logos are loaded from their own HTTPS origin; do not proxy or cache
+  // image bytes on Render. Browser image rendering does not require CORS.
+  res.writeHead(302, {
+    Location: target.toString(),
+    'Cache-Control': 'public, max-age=300',
+    'Access-Control-Allow-Origin': '*',
+  });
+  return res.end();
 }
 
 async function handleLiveStatus(req, res) {
@@ -4258,7 +4230,13 @@ http.createServer((req, res) => {
   // sur un manifeste HLS). Les flux Northlive proxyfis y passent donc par CE
   // chemin (même handler, même cache) ; l'ancien /vstream reste servi (VOD,
   // warm, clients existants).
-  if (pathname === '/vstream' || pathname === '/vstream.m3u8') return void handleVStream(req, res);
+  // Video manifests and segments are never relayed by this service.
+  if (pathname === '/vstream' || pathname === '/vstream.m3u8') {
+    return send(res, 410, JSON.stringify({ error: 'media_proxy_disabled', message: 'Use the original media source or an authorized R2 object.' }), {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+    });
+  }
   if (pathname === '/stremio-streams') return void handleStremioStreams(req, res);
   if (pathname === '/imdb-suggest') return void handleImdbSuggest(req, res);
   // P56 (P2-1) — rapport de crash client : l'ErrorBoundary POST ses erreurs
