@@ -66,6 +66,29 @@ export default {
       return fetch(new Request(upstream, { method: request.method, headers, body: request.body, redirect: "manual" }));
     }
 
-    return env.ASSETS.fetch(request);
+    // Serve the current PWA shell from the freshly built BFF distribution.
+    // Cloudflare still owns media/logo delivery; only app HTML/static code may
+    // fall back to Render. Hashed static files stay edge-served when present.
+    if (path === "/" || path === "/index.html") {
+      if (!env.BFF_ORIGIN) return new Response("BFF_ORIGIN is not configured", { status: 503 });
+      const upstream = new URL(path + url.search, env.BFF_ORIGIN);
+      const headers = new Headers(request.headers);
+      headers.set("X-Forwarded-Host", url.host);
+      headers.set("X-Forwarded-Proto", "https");
+      headers.set("Cache-Control", "no-cache");
+      const response = await fetch(new Request(upstream, { method: "GET", headers, redirect: "manual" }));
+      const out = new Headers(response.headers);
+      out.set("Cache-Control", "no-store");
+      return new Response(response.body, { status: response.status, statusText: response.statusText, headers: out });
+    }
+
+    const asset = await env.ASSETS.fetch(request);
+    if (asset.status !== 404) return asset;
+    if (!env.BFF_ORIGIN) return asset;
+    const upstream = new URL(path + url.search, env.BFF_ORIGIN);
+    const headers = new Headers(request.headers);
+    headers.set("X-Forwarded-Host", url.host);
+    headers.set("X-Forwarded-Proto", "https");
+    return fetch(new Request(upstream, { method: request.method, headers, body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body, redirect: "manual" }));
   }
 };
