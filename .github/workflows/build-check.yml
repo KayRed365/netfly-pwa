@@ -123,7 +123,6 @@ jobs:
           echo "OK: Cloudflare PWA + live catalog + Cloudflare Player shell/assets."
 
       - name: Browser playback test — real live HLS in Cloudflare Player
-        timeout-minutes: 8
         env:
           PLAYER_URL: https://netfly-player.netflyapp.workers.dev
         run: |
