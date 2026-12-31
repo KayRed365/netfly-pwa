@@ -173,6 +173,13 @@ jobs:
           import { chromium } from 'playwright';
           import fs from 'node:fs';
           const live = JSON.parse(fs.readFileSync('/tmp/netfly-live-stream.json', 'utf8'));
+          // Live URLs are signed and expire after 90 seconds. Resolve again
+          // immediately before playback; never reuse the smoke-test token.
+          const freshResponse = await fetch(process.env.PLAYER_URL + '/api/v2/live/stream/' + encodeURIComponent(live.slug), { signal: AbortSignal.timeout(45000) });
+          const fresh = await freshResponse.json();
+          if (!freshResponse.ok || fresh.ok !== true || !fresh.url) throw new Error('Fresh live resolver failed: HTTP ' + freshResponse.status + ' ' + (fresh.reason || fresh.error || 'no URL'));
+          live.url = fresh.url;
+          console.log('Fresh live URL issued for', live.name, 'via', fresh.active_source?.slug || fresh.source || 'resolver');
           const browser = await chromium.launch({ headless: true, args: ['--autoplay-policy=no-user-gesture-required'] });
           const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
           const errors = [];
