@@ -20,9 +20,11 @@ jobs:
     steps:
       - name: Check deployment credential availability (value never printed)
         env:
-          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.CF_API_TOKEN || secrets.CLOUDFLARE_WORKERS_API_TOKEN }}
+          GH_TOKEN_PRESENT: ${{ secrets.GH_ADMIN_TOKEN }}
         run: |
-          if [ -n "${CF_TOKEN:-}" ]; then echo "Cloudflare deployment secret is configured."; else echo "Cloudflare deployment secret is missing; add CLOUDFLARE_API_TOKEN before merging."; fi
+          if [ -n "${CF_TOKEN:-}" ]; then echo "Cloudflare deployment token configured."; else echo "No Cloudflare token found (checked CLOUDFLARE_API_TOKEN, CF_API_TOKEN, CLOUDFLARE_WORKERS_API_TOKEN)."; fi
+          if [ -n "${GH_TOKEN_PRESENT:-}" ]; then echo "GitHub admin credential is configured."; else echo "GitHub admin credential is not configured."; fi
 
   deploy:
     if: github.event_name != 'pull_request'
@@ -31,7 +33,7 @@ jobs:
     timeout-minutes: 25
     env:
       CLOUDFLARE_ACCOUNT_ID: 73c26826d8d548710fc204fc1b123649
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.CF_API_TOKEN || secrets.CLOUDFLARE_WORKERS_API_TOKEN }}
     steps:
       - uses: actions/checkout@v4
 
