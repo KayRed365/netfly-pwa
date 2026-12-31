@@ -141,19 +141,20 @@ class Handler(BaseHTTPRequestHandler):
                                              "status": r.status_code,
                                              "body_head": head.decode("utf8", "ignore")})
             ctype = (r.headers.get("content-type") or "").lower()
+            iterator = r.iter_content(chunk_size=64 * 1024)
             if not any(x in ctype for x in (
                 "mpegurl", "m3u", "text/plain", "text/html", "application/json"
             )):
                 # Certains nœuds annoncent le manifeste comme octet-stream :
                 # on n'autorise ce cas que si le début du corps est #EXTM3U.
-                first = next(r.iter_content(chunk_size=64 * 1024), b"")
+                first = next(iterator, b"")
                 if b"#EXTM3U" not in first[:512]:
                     return self._send_json(410, {"ok": False, "error": "media_proxy_disabled"})
                 chunks = [first]
             else:
                 chunks = []
             total = sum(len(x) for x in chunks)
-            for chunk in r.iter_content(chunk_size=64 * 1024):
+            for chunk in iterator:
                 if not chunk:
                     continue
                 total += len(chunk)
