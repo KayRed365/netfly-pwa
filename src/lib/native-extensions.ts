@@ -175,7 +175,8 @@ export interface InstallProgress {
 
 // Empty means all plugin languages; source preference is applied at ranking time.
 const LANGS: string[] = [];
-const TYPES = ['Movie', 'TvSeries', 'Anime'];
+// Empty means all media categories (including live/Other); filter at ranking time.
+const TYPES: string[] = [];
 
 export const nativeExt = {
   installed: () => invoke<InstalledPlugin[]>('repo_installed_plugins'),
