@@ -2465,7 +2465,7 @@ async function nlPlayVariant(token, variantSlug, { validate = true, attempts = 2
       const head = m3u8buf.subarray(0, 512).toString('utf8');
       if (!/#EXTM3U/.test(head)) {
         const contentType = r.headers?.get?.('content-type') || 'unknown';
-        const htmlTitle = /<title[^>]*>([^<]*)<\\/title>/i.exec(head)?.[1]?.trim().slice(0, 60) || '';
+        const htmlTitle = /<title[^>]*>([^<]*)<\/title>/i.exec(head)?.[1]?.trim().slice(0, 60) || '';
         const hint = htmlTitle ? ': ' + htmlTitle : '';
         last = { ok: false, url, reason: 'réponse non-m3u8 (' + contentType + hint + ')' };
         continue;
