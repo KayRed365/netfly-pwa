@@ -428,7 +428,7 @@ export async function skipIfUpstreamDead(
 export async function fastArmSources(
   opts: { season: number; episode: number; title: string; original?: string | null; year?: number | null },
 ): Promise<{ ok: boolean; count: number; detail: string }> {
-  const PLAYER_URL = 'https://netfly-player-production.up.railway.app';
+  const PLAYER_URL = 'https://netfly-player.netflyapp.workers.dev';
   const variants = [opts.title, ...(opts.original ? [opts.original] : [])];
   const norm = (x: string) => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   try {
