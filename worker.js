@@ -69,7 +69,7 @@ export default {
     // Serve the current PWA shell from the freshly built BFF distribution.
     // Cloudflare still owns media/logo delivery; only app HTML/static code may
     // fall back to Render. Hashed static files stay edge-served when present.
-    if (path === "/" || path === "/index.html") {
+    if (path === "/" || path === "/index.html" || path === "/sw.js" || path === "/manifest.webmanifest") {
       if (!env.BFF_ORIGIN) return new Response("BFF_ORIGIN is not configured", { status: 503 });
       const upstream = new URL(path + url.search, env.BFF_ORIGIN);
       const headers = new Headers(request.headers);
