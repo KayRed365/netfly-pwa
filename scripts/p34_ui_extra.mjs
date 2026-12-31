@@ -1,5 +1,5 @@
 import { chromium } from 'playwright';
-const BASE = process.argv[2] || 'https://netfly-pwa-temp-production.up.railway.app';
+const BASE = process.argv[2] || 'https://netfly.netflyapp.workers.dev';
 const OUT = '/tmp/p34-ui-prod';
 const browser = await chromium.launch({ headless: true, args: ['--autoplay-policy=no-user-gesture-required'] });
 const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
