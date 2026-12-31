@@ -2079,9 +2079,17 @@ async function buildLiveCatalog() {
       };
       const nlFetchPage = async (page, attempt = 1) => {
         try {
-          const r = await fetch(`${NORTHLIVE_API}?route=tv&api_key=${encodeURIComponent(NORTHLIVE_API_KEY)}&page=${page}&per_page=50`, {
-            headers: nlHeaders, signal: AbortSignal.timeout(15_000),
-          });
+          const queryUrl = `${NORTHLIVE_API}?route=tv&api_key=${encodeURIComponent(NORTHLIVE_API_KEY)}&page=${page}&per_page=50`;
+          const requestOptions = { headers: nlHeaders, signal: AbortSignal.timeout(15_000) };
+          let r = await fetch(queryUrl, requestOptions);
+          // Some Northlive deployments accept the same credential as Bearer
+          // even when the query-key form is rejected. Retry once, without
+          // placing the credential in the URL a second time.
+          if (r.status === 401) {
+            const bearerHeaders = { ...nlHeaders, Authorization: `Bearer ${NORTHLIVE_API_KEY}` };
+            const bearerUrl = `${NORTHLIVE_API}?route=tv&page=${page}&per_page=50`;
+            r = await fetch(bearerUrl, { headers: bearerHeaders, signal: AbortSignal.timeout(15_000) });
+          }
           // Phase 3.4 — 5xx transitoire réel (24/12 : page 1 → HTTP 500 alors
           // que la même URL répond 200 via curl 10 s plus tard) : UNE reprise
           // après 2 s avant d'abandonner la page.
@@ -2106,7 +2114,7 @@ async function buildLiveCatalog() {
                   .map((k) => `${k}=${String(parsed[k]).slice(0, 100)}`);
                 safeError = fields.join(' ');
               } catch {
-                safeError = rawError.replace(NORTHLIVE_API_KEY, '[REDACTED]').replace(/api_key=[^&\\s]+/gi, 'api_key=[REDACTED]').slice(0, 120);
+                safeError = rawError.replace(NORTHLIVE_API_KEY, '[REDACTED]').replace(/api_key=[^&\s]+/gi, 'api_key=[REDACTED]').slice(0, 120);
               }
               diagnostic = ` ct=${r.headers.get('content-type') || '-'} server=${r.headers.get('server') || '-'} www-auth=${r.headers.get('www-authenticate') || '-'} cf-ray=${r.headers.get('cf-ray') || '-'} body=${safeError.replace(/[\\r\\n]+/g, ' ').slice(0, 180)}`;
             } catch {}
