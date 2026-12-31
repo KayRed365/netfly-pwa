@@ -3026,51 +3026,73 @@ const SPORTSDB_KEY = (process.env.SPORTSDB_KEY || '123').trim();
 // pour mesurer si la clé publique 123 est rate-limitée en prod (>100/j ?).
 const sportsdbStats = { day: '', calls: 0, errors: 0, last_status: null, last_ms: null };
 const sportsdbCache = new Map(); // url → { t, data } (réponses réelles)
+const sportsdbInflight = new Map(); // URL → Promise partagée (évite les doublons concurrents)
 const SPORTSDB_CACHE_TTL = 10 * 60_000;
 const SPORTSDB_STALE_TTL = 90 * 60_000;
+// Clé publique « 123 » : espacement global pour éviter les 429 à froid après
+// un redémarrage Render. Les pipelines hot-events et recaps partagent la file.
+const SPORTSDB_MIN_INTERVAL_MS = 1_200;
+let sportsdbQueue = Promise.resolve();
+let sportsdbLastStart = 0;
 function sportsdbStamp() {
   const d = new Date().toISOString().slice(0, 10);
   if (sportsdbStats.day !== d) { sportsdbStats.day = d; sportsdbStats.calls = 0; sportsdbStats.errors = 0; }
 }
+function enqueueSportsDb(task) {
+  const run = sportsdbQueue.then(async () => {
+    const wait = SPORTSDB_MIN_INTERVAL_MS - (Date.now() - sportsdbLastStart);
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    sportsdbLastStart = Date.now();
+    return task();
+  });
+  // Une erreur isolée ne doit jamais casser la file pour les appels suivants.
+  sportsdbQueue = run.catch(() => null);
+  return run;
+}
 async function fetchSportsDb(url, timeoutMs = 12_000) {
-  // Phase 5.1 (P1-4) — cache partagé + stale-while-error : eventsday est
-  // appelé par DEUX pipelines (hot-events toutes les ~10 min + recaps toutes
-  // les 30 min) avec les MÊMES URL — sans partage, ~40 appels/30 min ont
-  // déclenché des 429 RÉELS le 25/12 (compteur : last_status=429) et les
-  // récaps perdaient tous leurs événements TheSportsDB. Cache 10 min (zéro
-  // appel) puis, sur 429/échec, serve de la dernière valeur RÉELLE reçue
-  // (< 90 min) — jamais une donnée inventée, uniquement des données déjà
-  // reçues de la source.
+  // Cache partagé + stale-while-error : même URL demandée par plusieurs
+  // pipelines = une seule requête réelle, même après un redémarrage à froid.
   const cached = sportsdbCache.get(url);
   if (cached && Date.now() - cached.t < SPORTSDB_CACHE_TTL) return cached.data;
-  const t0 = Date.now();
-  sportsdbStamp();
-  let status = 0;
-  let data = null;
-  try {
-    const r = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': NORTHLIVE_UA }, signal: AbortSignal.timeout(timeoutMs) });
-    status = r.status;
-    if (r.ok) data = await r.json();
-  } catch { status = 0; }
-  finally {
-    const ms = Date.now() - t0;
-    sportsdbStats.calls += 1;
-    sportsdbStats.last_status = status;
-    sportsdbStats.last_ms = ms;
-    if (!status || status >= 400) sportsdbStats.errors += 1;
-    const kind = url.includes('eventshighlights') ? 'eventshighlights' : url.includes('eventsday') ? 'eventsday' : 'autre';
-    console.log(`[thesportsdb] HTTP ${status || 'échec'} en ${ms} ms clé=${SPORTSDB_KEY} · ${kind} (jour : ${sportsdbStats.calls} appels, ${sportsdbStats.errors} erreurs)`);
-  }
-  if (data) {
-    sportsdbCache.set(url, { t: Date.now(), data });
-    if (sportsdbCache.size > 60) for (const k of [...sportsdbCache.keys()].slice(0, 20)) sportsdbCache.delete(k);
-    return data;
-  }
-  if (cached && Date.now() - cached.t < SPORTSDB_STALE_TTL) {
-    console.warn(`[thesportsdb] HTTP ${status} — serve de la valeur réelle en cache (${Math.round((Date.now() - cached.t) / 60_000)} min) pendant le rate-limit`);
-    return cached.data;
-  }
-  return null;
+  const pending = sportsdbInflight.get(url);
+  if (pending) return pending;
+  const task = enqueueSportsDb(async () => {
+    // Une requête identique a pu remplir le cache pendant l'attente dans la file.
+    const fresh = sportsdbCache.get(url);
+    if (fresh && Date.now() - fresh.t < SPORTSDB_CACHE_TTL) return fresh.data;
+    const fallback = fresh || cached || null;
+    const t0 = Date.now();
+    sportsdbStamp();
+    let status = 0;
+    let data = null;
+    try {
+      const r = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': NORTHLIVE_UA }, signal: AbortSignal.timeout(timeoutMs) });
+      status = r.status;
+      if (r.ok) data = await r.json();
+    } catch { status = 0; }
+    finally {
+      const ms = Date.now() - t0;
+      sportsdbStats.calls += 1;
+      sportsdbStats.last_status = status;
+      sportsdbStats.last_ms = ms;
+      if (!status || status >= 400) sportsdbStats.errors += 1;
+      const kind = url.includes('eventshighlights') ? 'eventshighlights' : url.includes('eventsday') ? 'eventsday' : 'autre';
+      console.log(`[thesportsdb] HTTP ${status || 'échec'} en ${ms} ms clé=${SPORTSDB_KEY} · ${kind} (jour : ${sportsdbStats.calls} appels, ${sportsdbStats.errors} erreurs)`);
+    }
+    if (data) {
+      sportsdbCache.set(url, { t: Date.now(), data });
+      if (sportsdbCache.size > 60) for (const k of [...sportsdbCache.keys()].slice(0, 20)) sportsdbCache.delete(k);
+      return data;
+    }
+    if (fallback && Date.now() - fallback.t < SPORTSDB_STALE_TTL) {
+      console.warn(`[thesportsdb] HTTP ${status} — sert une valeur réelle en cache (${Math.round((Date.now() - fallback.t) / 60_000)} min) pendant le rate-limit`);
+      return fallback.data;
+    }
+    return null;
+  });
+  sportsdbInflight.set(url, task);
+  try { return await task; }
+  finally { if (sportsdbInflight.get(url) === task) sportsdbInflight.delete(url); }
 }
 
 // --- Phase 5.1 (P1-1a) — vidéos récap RÉELLES ------------------------------
