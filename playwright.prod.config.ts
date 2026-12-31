@@ -1,7 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 
 /**
- * Tests E2E RÉELS contre la production Railway — AUCUN MOCK.
+ * Tests E2E RÉELS contre la production Cloudflare + Render — AUCUN MOCK.
  *
  * Règle absolue (mission QA 2026-12) : les tests tapent la VRAIE prod avec le
  * VRAI catalogue Netfly et de VRAIS comptes (Supabase réel). Interdiction
@@ -18,7 +18,7 @@ import { defineConfig, devices } from '@playwright/test';
  *
  * Ces tests exécutent le build DÉPLOYÉ : il n'y a ni build ni webServer ici.
  */
-const BASE_URL = process.env.PWA_BASE_URL || 'https://netfly-pwa-temp-production.up.railway.app';
+const BASE_URL = process.env.PWA_BASE_URL || 'https://netfly.call0ff0007.workers.dev';
 
 export default defineConfig({
   testDir: './e2e/real',
