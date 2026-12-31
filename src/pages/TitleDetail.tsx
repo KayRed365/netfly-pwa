@@ -282,6 +282,7 @@ export default function TitleDetail() {
   // finie : le lecteur consomme le registre (et les caches 24 h au-delà).
   useEffect(() => {
     if (!details) return;
+    let cancelled = false;
     const preheat = async () => {
       try {
         const { loadProfileRepos } = await import('@/lib/native-extensions');
@@ -295,19 +296,27 @@ export default function TitleDetail() {
             repos: enabled,
           });
         }
-        preheatStremioStreams(details.title, {
+        const stremio = await preheatStremioStreams(details.title, {
           token,
           year: details.year,
           kind: details.kind === 'series' ? 'series' : 'movie',
           season: seasonNo,
           episode: 1,
         });
+        // Les torrents Stremio sont aussi des sources de lecture pour l'app
+        // native. Les signaler à la fiche dès le préchauffage évite que E1
+        // reste « Bientôt sur Netfly » alors que le player dispose déjà de
+        // dizaines de torrents pour cet épisode.
+        if (!cancelled && details.kind === 'series' && stremio.length > 0) {
+          setPlayableEpisodes((current) => Array.from(new Set([...current, 1])));
+        }
       } catch { /* préchauffage best-effort : jamais bloquant */ }
     };
     const idle = (cb: () => void) =>
       typeof requestIdleCallback === 'function' ? requestIdleCallback(cb, { timeout: 2500 }) : setTimeout(cb, 400);
     const t = idle(() => { void preheat(); });
     return () => {
+      cancelled = true;
       if (typeof cancelIdleCallback === 'function' && typeof t === 'number') cancelIdleCallback(t);
       else clearTimeout(t as unknown as number);
     };
