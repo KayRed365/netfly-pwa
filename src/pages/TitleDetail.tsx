@@ -884,6 +884,12 @@ export default function TitleDetail() {
                 seasonHasLinks={seasonHasLinks}
                 playableEpisodes={playableEpisodes}
                 playingEpisode={playingEpisode}
+                // Ne jamais afficher « Bientôt sur Netfly » pendant que les
+                // probes de saison / extracteurs tournent. Sans ce prop,
+                // EpisodeRow retombait sur son timer de 9 s et affichait un
+                // faux indisponible au premier chargement; le refresh profitait
+                // ensuite du cache et faisait apparaître « Regarder ».
+                probing={episodesLoading || !episodesProbed || !seasonExtractProbed}
                 onPlayEpisode={playEpisode}
                 onDownloadEpisode={(episode) => { setDlEpisode(episode); setDlOpen(true); }}
               />
