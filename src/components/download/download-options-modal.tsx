@@ -328,10 +328,18 @@ export default function DownloadOptionsModal({
         if (selectedTorrentFiles.length === 0) {
           throw new Error('sélectionne au moins un fichier avant de télécharger');
         }
-        await t.core.invoke('torrent_add', {
+        const launch = await t.core.invoke<{ id?: string }>('torrent_add', {
           source: picked.url,
           fileIndices: selectedTorrentFiles,
         });
+        if (!launch?.id) throw new Error('le moteur torrent n’a pas confirmé le téléchargement');
+        // AlreadyManaged peut ignorer only_files : réappliquer la sélection
+        // après l'ajout pour ne jamais laisser un ancien pack télécharger tout.
+        const restricted = await t.core.invoke<boolean>('torrent_update_files', {
+          id: launch.id,
+          fileIndices: selectedTorrentFiles,
+        });
+        if (restricted !== true) throw new Error('impossible de limiter le téléchargement aux fichiers sélectionnés');
       } else if (kind === 'hls') {
         // P0-4 Fix 4.3 : le HLS EST téléchargeable en natif — manifeste +
         // segments concaténés en .ts lisible pendant et après l'écriture.
