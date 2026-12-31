@@ -41,10 +41,7 @@ services:
       - key: ONYX_BASE
         value: https://onyx-tv-cf.onrender.com
       - key: ONYX_KEY
-        fromService:
-          type: web
-          name: onyx-tv-cf
-          envVarKey: API_KEY
+        sync: false
       - key: PYTHON_VERSION
         value: "3.11.0"
       - key: PYTHONUNBUFFERED
