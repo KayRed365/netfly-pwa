@@ -1368,156 +1368,14 @@ function safeRefHost(raw) {
   return /^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/.test(v) && !/\.(local|internal|localhost)$/i.test(v) ? v : null;
 }
 
-/** Fetch amont du préchauffage : côté NORTHLIVE, l'empreinte TLS navigateur
- *  est obligatoire (fetch Node nu = 403 — le warm VOD échouait donc en
- *  silence). `nlFetch` route via le sidecar chrome124. */
-const nlHostRe = /(^|\.)northlive\.lol$/i;
-function warmUpstreamFetch(url, timeoutMs = 20_000) {
-  let host = '';
-  try { host = new URL(url).hostname; } catch { return null; }
-  if (nlHostRe.test(host)) return nlMediaFetch(url, { referer: 'northlive.lol', timeoutMs });
-  return fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect: 'follow' });
-}
-/** Préchauffage : master -> 1re variante -> 4 premiers segments en cache. */
-// Phase 3.4 (Bloc F) — cycle de PRÉCHAUFFE LIVE : le débit réel Railway→nœud
-// mesuré est de 0,7 Mo/s (Boomerang, segments de 12 s / 5,9-8 Mo) — à peine
-// plus vite que la consommation du flux. Le lecteur démarre sur le tampon du
-// préchauffe puis Drague : chaque nouveau fragment arrive trop tard. Ce cycle
-// re-télécharge la playlist toutes les 8 s pendant ~1 min et met en cache le
-// segment suivant AVANT que le lecteur ne le demande — le lecteur lit alors
-// au débit du cache (10 Mo/s mesuré) et son tampon monte au lieu de s'épuiser.
-const vstreamLiveWarmAt = new Map(); // masterUrl -> timestamp du dernier cycle
-function vstreamWarmLiveCycle(masterUrl) {
-  const last = vstreamLiveWarmAt.get(masterUrl) || 0;
-  if (Date.now() - last < 100_000) return; // un cycle actif ou déjà récent
-  vstreamLiveWarmAt.set(masterUrl, Date.now());
-  void (async () => {
-    try {
-      for (let i = 0; i < 7; i++) {
-        try {
-          const r = await warmUpstreamFetch(masterUrl);
-          if (!r || !r.ok) break;
-          const text = await r.text();
-          if (!text.includes('#EXTM3U')) break;
-          const base = new URL(masterUrl);
-          const segs = text.split('\n').map((l) => l.trim())
-            .filter((l) => l && !l.startsWith('#')).slice(0, 2);
-          await Promise.all(segs.map(async (seg) => {
-            const su = (/^https?:\/\//i.test(seg) ? seg : (() => { try { return new URL(seg, base).toString(); } catch { return seg; } })());
-            // Un lecteur récupère déjà CE segment : le tee-cache le stockera,
-            // on n'ouvre PAS une 2e connexion (origines limitées par IP).
-            if (vstreamFetchActive(su)) return;
-            try {
-              const sr = await warmUpstreamFetch(su);
-              if (sr && sr.ok) {
-                const buf = Buffer.from(await sr.arrayBuffer());
-                vstreamCachePut(su, buf, vstreamTypeOf(su, sr.headers.get('content-type')));
-              }
-            } catch { /* segment indisponible : le lecteur le re-demandera */ }
-          }));
-        } catch { break; }
-        await new Promise((res) => setTimeout(res, 8000));
-      }
-    } finally {
-      vstreamLiveWarmAt.delete(masterUrl);
-    }
-  })();
-}
-
-function vstreamWarm(masterUrl, origin) {
-  void (async () => {
-    try {
-      const r = await warmUpstreamFetch(masterUrl);
-      if (!r || !r.ok) return;
-      const text = await r.text();
-      if (!text.includes('#EXTM3U')) return;
-      // On met en cache la playlist MAITRE DÉJÀ RÉÉCRITE (URI -> /vstream?url=…)
-      // : servir le texte brut donnerait au player des URI relatives hors proxy
-      // (bug constaté au test local : variante « url_0/… » non résoluble).
-      vstreamCachePut(masterUrl, Buffer.from(vstreamRewrite(text, origin, masterUrl)), 'application/vnd.apple.mpegurl');
-      // Si c'est déjà une playlist MEDIA (pas de STREAM-INF), chauffer ses
-      // segments directement.
-      const isMaster = /#EXT-X-STREAM-INF/i.test(text);
-      const base = new URL(masterUrl);
-      const resolveUri = (uri) => (/^https?:\/\//i.test(uri) ? uri : new URL(uri, base).toString());
-      if (isMaster) {
-        // Phase 3.3 (Bloc A) — master multi-variantes (La3 réel : 3 variantes,
-        // nœud lent) : chauffer les SEGMENTS des DEUX PREMIÈRES variantes
-        // (hls.js démarre sur l'une d'elles ; n'approvisionner que la variante
-        // 0 laissait le lecteur sur un nœud froid quand il en choisissait une
-        // autre). Playlists MEDIA jamais cachées (live-safe : elles tournent).
-        const lines = text.split('\n');
-        const variantUrls = [];
-        for (let i = 0; i < lines.length; i++) {
-          if (/^#EXT-X-STREAM-INF/i.test(lines[i].trim())) {
-            const next = (lines[i + 1] || '').trim();
-            if (next && !next.startsWith('#')) {
-              const bw = Number(/BANDWIDTH=(\d+)/.exec(lines[i])?.[1] || 0);
-              variantUrls.push({ url: resolveUri(next), bw });
-            }
-          }
-        }
-        // hls.js démarre (ABR, estimation 1,2 Mb/s) sur une variante HAUTE :
-        // chauffer les DEUX PLUS HAUTES bandes passantes, pas les premières
-        // de la liste (La3 réel : la 984 kb/s listée en DERNIER était celle
-        // choisie — les fragments restaient froids).
-        variantUrls.sort((a, b) => b.bw - a.bw);
-        let warmed = 0;
-        // Phase 3.4 (Bloc F) — les DEUX variantes chaudes en PARALLÈLE (l'ordre
-        // séquentiel doublait le délai) et 6 segments par variante (les nœuds
-        // lents servent des fragments de 6-8 Mo à ~7 s : 4 segments ne
-        // couvraient pas l'ABR + la reprise du live edge).
-        await Promise.all(variantUrls.slice(0, 2).map(async ({ url: vu }) => {
-          try {
-            // Playlist variante : rechargée par le cycle live — ne pas la
-            // double-fetcher si un lecteur la charge en ce moment.
-            if (vstreamFetchActive(vu)) return;
-            const vr = await warmUpstreamFetch(vu);
-            if (!vr || !vr.ok) return;
-            const vtext = await vr.text();
-            if (!vtext.includes('#EXTM3U')) return;
-            const segLines = vtext.split('\n').map((l) => l.trim())
-              .filter((l) => l && !l.startsWith('#')).slice(0, 6);
-            await Promise.all(segLines.map(async (seg) => {
-              const su = resolveUri(seg);
-              if (vstreamFetchActive(su)) return; // lecteur actif sur ce segment
-              try {
-                const sr = await warmUpstreamFetch(su);
-                if (!sr || !sr.ok) return;
-                const buf = Buffer.from(await sr.arrayBuffer());
-                vstreamCachePut(su, buf, vstreamTypeOf(su, sr.headers.get('content-type')));
-                warmed++;
-              } catch { /* segment indisponible : le player le re-demandera */ }
-            }));
-          } catch { /* variante lente : ignorée */ }
-        }));
-        // Phase 3.4 — cycle live sur la variante HAUTE (playlists média 1-2
-        // segments par rechargement chez Northlive : le lecteur doit trouver
-        // chaque nouveau segment déjà en cache, voir vstreamWarmLiveCycle).
-        if (variantUrls.length) vstreamWarmLiveCycle(variantUrls[0].url);
-        console.log(`[vstream] warmed master + ${warmed} segment(s) : ${masterUrl.slice(0, 90)}`);
-      } else {
-        const segLines = text.split('\n').map((l) => l.trim())
-          .filter((l) => l && !l.startsWith('#')).slice(0, 4);
-        for (const seg of segLines) {
-          const su = resolveUri(seg);
-          if (vstreamFetchActive(su)) continue; // lecteur actif sur ce segment
-          try {
-            const sr = await warmUpstreamFetch(su);
-            if (!sr || !sr.ok) continue;
-            const buf = Buffer.from(await sr.arrayBuffer());
-            vstreamCachePut(su, buf, vstreamTypeOf(su, sr.headers.get('content-type')));
-          } catch { /* ignore */ }
-        }
-        console.log(`[vstream] warmed media playlist + ${segLines.length} segment(s) : ${masterUrl.slice(0, 90)}`);
-        // Phase 3.4 — playlist MÉDIA directe (Northlive tv_proxy) : cycle live.
-        vstreamWarmLiveCycle(masterUrl);
-      }
-    } catch (e) {
-      console.log(`[vstream] warm échec : ${String(e && e.message).slice(0, 120)}`);
-    }
-  })();
-}
+/**
+ * Render est strictement control-plane : aucun préchauffage média, aucun
+ * téléchargement/cache de segment. Les flux sont lus directement à l'origine.
+ * Les fonctions restent définies pour compatibilité avec les anciens appels,
+ * mais sont volontairement inertes.
+ */
+function vstreamWarmLiveCycle() { return; }
+function vstreamWarm() { return; }
 
 // === Feature C (mission Phase 2) — agrégateur Stremio HTTP/JSON ==========
 // GET /stremio-streams?token=<nf_…>&season=1&episode=2   (ou &imdb=tt…&type=series|movie)
@@ -2554,41 +2412,6 @@ function nlExtractVariants(html) {
 // Cas KALTURA (La3 réel) : la « playlist » du tv_proxy est un MASTER avec des
 // variants imbriqués (index-s32/s44/s33.m3u8) — on descend d'un niveau avant
 // de chercher un vrai segment média.
-async function nlValidateFirstSegment(playlistUrl, m3u8Text, depth = 0) {
-  try {
-    const base = new URL(playlistUrl);
-    const lines = m3u8Text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
-    if (!lines.length) return { ok: false, reason: 'playlist sans segment' };
-    const isMaster = /#EXT-X-STREAM-INF/i.test(m3u8Text) || /\.m3u8(\?|$)/i.test(lines[0]);
-    if (isMaster && depth < 2) {
-      // Master (ou variant imbriqué) : sonder la première playlist enfant.
-      let child;
-      try { child = /^https?:\/\//i.test(lines[0]) ? lines[0] : new URL(lines[0], base).toString(); }
-      catch { return { ok: false, reason: 'variant illisible' }; }
-      const r = await nlMediaFetch(child, { referer: 'northlive.lol', timeoutMs: 20_000, headers: { Accept: '*/*' } });
-      if (!r.ok) return { ok: false, reason: `variant HTTP ${r.status}` };
-      const childText = await r.text();
-      if (!/#EXTM3U/.test(childText)) return { ok: false, reason: 'variant non-m3u8' };
-      const sub = await nlValidateFirstSegment(child, childText, depth + 1);
-      // Le segment validé est déjà mis en cache par l'appel récursif.
-      return sub;
-    }
-    const segUrl = /^https?:\/\//i.test(lines[0]) ? lines[0] : new URL(lines[0], base).toString();
-    const r = await nlMediaFetch(segUrl, { referer: 'northlive.lol', timeoutMs: 30_000, headers: { Accept: '*/*' } });
-    if (!r.ok) return { ok: false, reason: `segment HTTP ${r.status}` };
-    const clen = Number(r.headers.get('content-length') || 0);
-    const buf = Buffer.from(await r.arrayBuffer());
-    if (buf.length < 64 * 1024) return { ok: false, reason: `segment trop court (${Math.round(buf.length / 1024)} Ko — nœud tronqué)` };
-    if (clen > 0 && buf.length < clen) return { ok: false, reason: `segment tronqué (${Math.round(buf.length / 1e6)} Mo sur ${Math.round(clen / 1e6)} Mo)` };
-    vstreamCachePut(segUrl, buf, vstreamTypeOf(segUrl, r.headers.get('content-type')));
-    return { ok: true, bytes: buf.length, segUrl };
-  } catch (e) {
-    // Une coupure en pleine lecture arrive ICI (arrayBuffer rejette) — c'est
-    // exactement le nœud défectueux qu'on veut écarter.
-    return { ok: false, reason: `segment coupé : ${String(e && e.message).slice(0, 70)}` };
-  }
-}
-
 async function nlPlayVariant(token, variantSlug, { validate = true, attempts = 2, quick = false } = {}) {
   const post = (route, body) => fetch(`${NORTHLIVE_API}?route=${route}`, {
     method: 'POST',
@@ -2615,22 +2438,8 @@ async function nlPlayVariant(token, variantSlug, { validate = true, attempts = 2
       const m3u8buf = Buffer.from(await r.arrayBuffer());
       const head = m3u8buf.subarray(0, 512).toString('utf8');
       if (!/#EXTM3U/.test(head)) { last = { ok: false, url, reason: 'réponse non-m3u8' }; continue; }
-      // Phase 3.4 (Bloc E/F) — VALIDATION SEGMENT : node4 réel 24/12 répond
-      // 200 + #EXTM3U mais RESET chaque segment à ~1,4 Mo (curl h2 « stream
-      // reset PROTOCOL_ERROR », h1.1 « bytes missing ») — la validation du
-      // seul manifeste le laissait gagner face à node2 (segments complets) et
-      // le lecteur mourait. On télécharge le PREMIER segment de la playlist :
-      // s'il est tronqué (content-length connu ≠ taille reçue, ou coupure
-      // sans fin propre), la variante est déclarée malsaine et la suivante
-      // prend le relais. Le segment validé est mis en cache (double usage
-      // validation + préchauffe).
-      // Phase 3.5 (Bloc 1) — mode `quick` (sonde CTA hero) : le MANIFESTE seul
-      // suffit à établir la joignabilité — pas de téléchargement de segment
-      // (la lecture réelle refait la validation complète au clic).
-      if (!quick) {
-        const segProbe = await nlValidateFirstSegment(url, m3u8buf.toString('utf8'));
-        if (!segProbe.ok) { last = { ok: false, url, reason: segProbe.reason }; continue; }
-      }
+      // Manifest-only validation. No segment fetch or Render-side media cache.
+      // The player requests all segments directly from the provider origin.
       return { ok: true, url, reason: '' };
     } catch (e) {
       last = { ok: false, url, reason: String(e && e.message).slice(0, 90) };
@@ -2690,8 +2499,7 @@ async function northliveResolveStream(slug, playerUrlHint, { preferVariant = '',
         const entry = liveStreamCache.get(cacheKey);
         if (entry && entry.v && entry.v.ok) entry.v.sources = triedFull.filter((t) => t.ok).concat(triedFull.filter((t) => !t.ok).map((t) => ({ ...t, ok: false })));
       });
-      const proxied = `/vstream?url=${encodeURIComponent(winner.url)}&ref=northlive.lol`;
-      const v = { ok: true, url: proxied, upstream_url: null, referer_required: true, expires_at: new Date(Date.now() + 90_000).toISOString(), active_variant: winner.slug, sources: [winner] };
+      const v = { ok: true, url: winner.url, upstream_url: winner.url, referer_required: true, expires_at: new Date(Date.now() + 90_000).toISOString(), active_variant: winner.slug, sources: [winner], media_proxy_disabled: true };
       liveStreamCache.set(cacheKey, { t: Date.now(), v });
       // Phase 3.3 (Bloc A) — PRÉCHAUFFE du flux résolu (comme la VOD) : le
       // master + les premiers segments entrent dans le cache /vstream via
@@ -2703,7 +2511,7 @@ async function northliveResolveStream(slug, playerUrlHint, { preferVariant = '',
       // un master mis en cache avec des URLs https://127.0.0.1:8321 en local
       // — ERR_SSL_PROTOCOL_ERROR du lecteur ; en prod https partout, l'origine
       // correcte reste neutre). Même logique que handleVStream.
-      vstreamWarm(winner.url, `${(req?.socket?.encrypted || req?.headers?.['x-forwarded-proto'] === 'https') ? 'https' : 'http'}://${req?.headers?.host || 'netfly.local'}`);
+      // No Render-side warm-up: direct source URL is returned to the player.
       return v;
     }
     const all = await Promise.allSettled(tagged);
