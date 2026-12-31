@@ -13,7 +13,7 @@ import { test, expect } from '@playwright/test';
  * flux externe est indisponible, les tests sont sautés (pas de faux rouge).
  */
 
-const PLAYER = process.env.PLAYER_BASE || 'https://netfly-player-production.up.railway.app';
+const PLAYER = process.env.PLAYER_BASE || 'https://netfly-player.netflyapp.workers.dev';
 const STREAM = 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8';
 const URL = `${PLAYER}/?embed=player&src=${encodeURIComponent(STREAM)}&kind=movie&title=QA%20Menus`;
 
