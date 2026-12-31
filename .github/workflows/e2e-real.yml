@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 75
     env:
-      PWA_BASE_URL: https://netfly-pwa-temp-production.up.railway.app
+      PWA_BASE_URL: https://netfly.netflyapp.workers.dev
     steps:
       - uses: actions/checkout@v4
 
