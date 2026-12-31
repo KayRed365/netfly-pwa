@@ -14,7 +14,7 @@ Règle absolue (mission QA 2026-12) :
 ## Lancer
 
 ```bash
-PWA_BASE_URL=https://netfly-pwa-temp-production.up.railway.app \
+PWA_BASE_URL=https://netfly.netflyapp.workers.dev \
   npx playwright test --config playwright.prod.config.ts
 ```
 

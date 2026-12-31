@@ -15,7 +15,7 @@
 import crypto from 'node:crypto';
 import { test, type Frame, type Page } from '@playwright/test';
 
-export const PWA_URL = (process.env.PWA_BASE_URL || 'https://netfly-pwa-temp-production.up.railway.app').replace(/\/+$/, '');
+export const PWA_URL = (process.env.PWA_BASE_URL || 'https://netfly.netflyapp.workers.dev').replace(/\/+$/, '');
 
 const USERNAME_PREFIX = 'ci_real_';
 
@@ -428,7 +428,7 @@ export async function skipIfUpstreamDead(
 export async function fastArmSources(
   opts: { season: number; episode: number; title: string; original?: string | null; year?: number | null },
 ): Promise<{ ok: boolean; count: number; detail: string }> {
-  const PLAYER_URL = 'https://netfly-player-production.up.railway.app';
+  const PLAYER_URL = 'https://netfly-player.netflyapp.workers.dev';
   const variants = [opts.title, ...(opts.original ? [opts.original] : [])];
   const norm = (x: string) => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   try {

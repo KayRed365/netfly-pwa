@@ -19,7 +19,7 @@ const SLUG = process.argv[3] || 'nl-disney-xd-b';
 const OUT = process.argv[4] || '/tmp/p33-e2e';
 fs.mkdirSync(OUT, { recursive: true });
 
-const PLAYLIST_HOSTS = new Set(['netfly-pwa-temp-production.up.railway.app', new URL(BASE).host]);
+const PLAYLIST_HOSTS = new Set(['netfly.netflyapp.workers.dev', new URL(BASE).host]);
 
 const result = {
   slug: SLUG, base: BASE, at: new Date().toISOString(),

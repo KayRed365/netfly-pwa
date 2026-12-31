@@ -9,7 +9,7 @@
 import { chromium } from 'playwright';
 import fs from 'node:fs';
 
-const BASE = process.argv[2] || 'https://netfly-pwa-temp-production.up.railway.app';
+const BASE = process.argv[2] || 'https://netfly.netflyapp.workers.dev';
 const OUT = process.argv[3] || '/tmp/p34-ui';
 fs.mkdirSync(OUT, { recursive: true });
 const result = { base: BASE, at: new Date().toISOString(), checks: {}, screenshots: [] };

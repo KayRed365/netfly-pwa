@@ -3555,7 +3555,7 @@ async function handleReady(res) {
   const targets = [
     API_UPSTREAM && API_KEY ? { key: 'amont', url: `${API_UPSTREAM}/health` } : null,
     RESOLVER_JVM_URL ? { key: 'resolver-jvm', url: `${RESOLVER_JVM_URL}/health` } : null,
-    { key: 'player', url: (process.env.PLAYER_PING_URL || 'https://netfly-player-production.up.railway.app') + '/health' },
+    { key: 'player', url: (process.env.PLAYER_PING_URL || 'https://netfly-player.netflyapp.workers.dev') + '/health' },
     process.env.ONYX_UPSTREAM ? { key: 'onyx', url: `${String(process.env.ONYX_UPSTREAM).replace(/\/+$/, '')}/health` } : null,
   ].filter(Boolean);
   await Promise.allSettled(targets.map(async (t) => {
@@ -4359,7 +4359,7 @@ http.createServer((req, res) => {
   const PING_TARGETS = [
     API_UPSTREAM ? { name: 'amont', url: `${API_UPSTREAM}/health` } : null,
     RESOLVER_JVM_URL ? { name: 'resolver-jvm', url: `${RESOLVER_JVM_URL}/health` } : null,
-    { name: 'player', url: (process.env.PLAYER_PING_URL || 'https://netfly-player-production.up.railway.app') + '/health' },
+    { name: 'player', url: (process.env.PLAYER_PING_URL || 'https://netfly-player.netflyapp.workers.dev') + '/health' },
     process.env.ONYX_UPSTREAM ? { name: 'onyx', url: `${String(process.env.ONYX_UPSTREAM).replace(/\/+$/, '')}/health` } : null,
   ].filter(Boolean);
   let lastPingLog = 0;

@@ -308,6 +308,7 @@ export default function TitleDetail() {
           });
         }
         preheatStremioStreams(details.title, {
+          token,
           year: details.year,
           kind: details.kind === 'series' ? 'series' : 'movie',
           season: seasonNo,

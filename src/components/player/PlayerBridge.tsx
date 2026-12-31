@@ -28,7 +28,7 @@ import { seekOnProgress, seekOnSeeked, seekOnSeekStart, seekOnSkipRequested, see
 import '@/styles/player-bridge.css';
 import '@/styles/player-live.css';
 import { APK_URL } from '@/lib/native-download';
-import { resolveTorrentStream, isTorrentUrl } from '@/lib/native-torrent';
+import { resolveTorrentStream, isTorrentUrl, stopTorrentPlay } from '@/lib/native-torrent';
 import { isNativeShell } from '@/lib/native-shell';
 // P5.10 B-1.1 — le flux loopback du moteur torrent (127.0.0.1:<port>/torrents/…)
 // est un flux DIRECT. La copie locale d'isDirectStream ne le reconnaissait pas
@@ -41,7 +41,7 @@ import { isLoopbackStream } from '@/lib/native-sources-pure';
 // SILENCIEUSEMENT mortes : l'effect référence resolveImdbId/stremioStreams/
 // StremioTorrent/torrentLabel qui n'étaient PAS importés (ReferenceError
 // avalée par le .catch). L'import manquant est rétabli.
-import { resolveImdbId, stremioStreams, torrentLabel, type StremioTorrent } from '@/lib/stremio';
+import { stremioStreams, torrentLabel, type StremioTorrent } from '@/lib/stremio';
 // P0-REG (mission 19/12) : état SYNCHRONE de la cascade plugin (registre
 // module). Lu au rendu : si la recherche est encore en cours, la carte
 // « Bientôt disponible » est INTERDITE — c'est elle qui mentait sur Vikings
@@ -173,6 +173,8 @@ type View='player'|'embed'|'extract'|'probe';
 
 export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,description,poster,onClose,onProgress,onEnded,onWatchParty,frameRef,onMessage,inline,onRetry,titleToken,season,episode,hasNext,onNextEpisode,loading,pipActive,pipStyle,pipDrag,onPipToggle,onEnterPip}:Props){
   const ownRef=useRef<HTMLIFrameElement|null>(null),ref=frameRef??ownRef;
+  // Une session PLAY native ne survit jamais à la fermeture du lecteur.
+  useEffect(()=>()=>{void stopTorrentPlay();},[]);
   // CHANTIER 4 (QA 2026-12) : sources issues des plugins .cs3 du profil
   // (profile_repos), exécutées RÉELLEMENT côté serveur (BFF -> résolveur JVM
   // dex2jvm). Append à la FIN de la liste : elles apparaissent dans le menu
@@ -338,9 +340,8 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     const ctrl=new AbortController();
     (async()=>{
       const kindOuter=kind==='episode'?'series':'movie';
-      const imdb=await resolveImdbId(title,{kind:kindOuter});
-      if(!imdb||ctrl.signal.aborted)return;
-      const streams=await stremioStreams({imdbId:imdb.imdbId,kind:kindOuter,season,episode});
+      const streams=await stremioStreams({token:titleToken,kind:kindOuter,season,episode});
+      if(ctrl.signal.aborted)return;
       if(ctrl.signal.aborted||!streams.length)return;
       console.log(`[stremio] ${streams.length} torrent(s) ajoutés au menu Sources (${title})`);
       setStremioSources(streams.slice(0,12).map((s:StremioTorrent)=>({
@@ -741,14 +742,15 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     // est résolue PAR LE MOTEUR librqbit AVANT lancement (stream loopback 206
     // Range). Hors natif, les torrents ne sont même pas dans la liste.
     const torrentCandidate=listRef.current[startI];
+    if(!torrentCandidate||!isTorrentUrl(torrentCandidate.url))void stopTorrentPlay();
     if(torrentCandidate&&isTorrentUrl(torrentCandidate.url)){
       // P0-1 Fix 1.2 (5.11) : chaque étape du démarrage torrent est journalisée
       // dans le buffer in-app (Paramètres → Logs / carte d'échec → Copier les
       // logs) — diagnostic SANS ADB ni PowerShell.
-      logDiag('torrent', 'invoke torrent_add → pending', { source: torrentCandidate.url.slice(0, 80) });
-      const got=await resolveTorrentStream(torrentCandidate.url,title);
+      logDiag('torrent', 'invoke torrent_prepare → pending', { source: torrentCandidate.url.slice(0, 80) });
+      const got=await resolveTorrentStream(torrentCandidate.url,title,{kind:kind==='episode'?'series':'movie',season,episode});
       if(got){
-        logDiag('torrent', 'invoke torrent_add → ok', { infoHash: got.infoHash, streamUrl: got.streamUrl.slice(0, 60) });
+        logDiag('torrent', 'invoke torrent_prepare → ready', { infoHash: got.infoHash, streamUrl: got.streamUrl.slice(0, 60) });
         // P57 P0-2 (26/12) — LE TORRENT JOUE IMMÉDIATEMENT. L'ancien code se
         // contentait de setExtracted puis retombait dans la boucle while qui
         // relisait listRef.current[i] AVANT le flush React (l'URL y était
