@@ -41,7 +41,7 @@ import { isLoopbackStream } from '@/lib/native-sources-pure';
 // SILENCIEUSEMENT mortes : l'effect référence resolveImdbId/stremioStreams/
 // StremioTorrent/torrentLabel qui n'étaient PAS importés (ReferenceError
 // avalée par le .catch). L'import manquant est rétabli.
-import { resolveImdbId, stremioStreams, torrentLabel, type StremioTorrent } from '@/lib/stremio';
+import { stremioStreams, torrentLabel, type StremioTorrent } from '@/lib/stremio';
 // P0-REG (mission 19/12) : état SYNCHRONE de la cascade plugin (registre
 // module). Lu au rendu : si la recherche est encore en cours, la carte
 // « Bientôt disponible » est INTERDITE — c'est elle qui mentait sur Vikings
@@ -338,9 +338,8 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     const ctrl=new AbortController();
     (async()=>{
       const kindOuter=kind==='episode'?'series':'movie';
-      const imdb=await resolveImdbId(title,{kind:kindOuter});
-      if(!imdb||ctrl.signal.aborted)return;
-      const streams=await stremioStreams({imdbId:imdb.imdbId,kind:kindOuter,season,episode});
+      const streams=await stremioStreams({token:titleToken,kind:kindOuter,season,episode});
+      if(ctrl.signal.aborted)return;
       if(ctrl.signal.aborted||!streams.length)return;
       console.log(`[stremio] ${streams.length} torrent(s) ajoutés au menu Sources (${title})`);
       setStremioSources(streams.slice(0,12).map((s:StremioTorrent)=>({
@@ -746,7 +745,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       // dans le buffer in-app (Paramètres → Logs / carte d'échec → Copier les
       // logs) — diagnostic SANS ADB ni PowerShell.
       logDiag('torrent', 'invoke torrent_add → pending', { source: torrentCandidate.url.slice(0, 80) });
-      const got=await resolveTorrentStream(torrentCandidate.url,title);
+      const got=await resolveTorrentStream(torrentCandidate.url,title,{kind:kind==='episode'?'series':'movie',season,episode});
       if(got){
         logDiag('torrent', 'invoke torrent_add → ok', { infoHash: got.infoHash, streamUrl: got.streamUrl.slice(0, 60) });
         // P57 P0-2 (26/12) — LE TORRENT JOUE IMMÉDIATEMENT. L'ancien code se
