@@ -173,7 +173,8 @@ export interface InstallProgress {
   error?: string;
 }
 
-// Empty means all plugin languages; source preference is applied at ranking time.\nconst LANGS: string[] = [];
+// Empty means all plugin languages; source preference is applied at ranking time.
+const LANGS: string[] = [];
 const TYPES = ['Movie', 'TvSeries', 'Anime'];
 
 export const nativeExt = {
@@ -351,8 +352,36 @@ function readableError(e: unknown): string {
  * CHANTIER 2 : plus aucun `.catch(() => [])` — chaque échec est collecté,
  * remonté à l'appelant et affiché à l'écran.
  */
-export async function reconcile(repos: ExtRepo[]): Promise<ReconcileReport> {
-  if (!nativeExtensionsAvailable()) return { installed: 0, removed: 0, failures: [] };
+// The profile hook and the Extensions page can request the same reconcile
+// during startup. Share identical work and serialize different profile/config
+// snapshots so a stale reconcile cannot race a profile switch.
+let reconcileQueue: Promise<void> = Promise.resolve();
+const reconcileInFlight = new Map<string, Promise<ReconcileReport>>();
+
+export function reconcile(repos: ExtRepo[]): Promise<ReconcileReport> {
+  if (!nativeExtensionsAvailable()) {
+    return Promise.resolve({ installed: 0, removed: 0, failures: [] });
+  }
+  const key = JSON.stringify({
+    profile: activeProfileId() ?? 'no-profile',
+    repos: repos
+      .map(({ url, name, enabled }) => ({ url, name, enabled }))
+      .sort((a, b) => a.url.localeCompare(b.url)),
+  });
+  const existing = reconcileInFlight.get(key);
+  if (existing) return existing;
+
+  const run = reconcileQueue.then(() => reconcileNow(repos), () => reconcileNow(repos));
+  reconcileInFlight.set(key, run);
+  reconcileQueue = run.then(() => undefined, () => undefined);
+  run.then(
+    () => { if (reconcileInFlight.get(key) === run) reconcileInFlight.delete(key); },
+    () => { if (reconcileInFlight.get(key) === run) reconcileInFlight.delete(key); },
+  );
+  return run;
+}
+
+async function reconcileNow(repos: ExtRepo[]): Promise<ReconcileReport> {
   let removed = 0;
   const failures: ReconcileReport['failures'] = [];
   for (const r of repos.filter((x) => !x.enabled)) {
