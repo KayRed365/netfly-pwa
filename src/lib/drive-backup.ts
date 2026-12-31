@@ -32,7 +32,7 @@ const RETURN_KEY = 'nf_drive_return';
  * On envoie désormais TOUJOURS cette chaîne, avec le slash final, depuis
  * n'importe quel domaine : la redirection revient sur l'application canonique.
  */
-const REDIRECT_URI = 'https://netfly-pwa-temp-production.up.railway.app/';
+const REDIRECT_URI = 'https://netfly.netflyapp.workers.dev/';
 
 export interface BackupPayload {
   v: 1;
