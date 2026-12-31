@@ -122,6 +122,37 @@ jobs:
           curl -fsS --max-time 20 "$PLAYER_URL/hls.min.js" -o /dev/null
           echo "OK: Cloudflare PWA + live catalog + Cloudflare Player shell/assets."
 
+      - name: Syntax-check Cloudflare Player scripts
+        run: |
+          set -euo pipefail
+          BASE="https://raw.githubusercontent.com/KayRed365/Player-netfly/deploy/cloudflare-direct-media-2026-12-31/public"
+          curl -fsSL "$BASE/index.html" -o /tmp/player-index.html
+          curl -fsSL "$BASE/netfly-live.js" -o /tmp/netfly-live.js
+          curl -fsSL "$BASE/netfly-embed.js" -o /tmp/netfly-embed.js
+          curl -fsSL "$BASE/netfly-embed-ui.js" -o /tmp/netfly-embed-ui.js
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import { spawnSync } from 'node:child_process';
+          const html = fs.readFileSync('/tmp/player-index.html', 'utf8').replace(/<!--[\\s\\S]*?-->/g, '');
+          const blocks = [...html.matchAll(/<script\\b([^>]*)>([\\s\\S]*?)<\\/script>/gi)].filter(m => !/\\bsrc\\s*=/.test(m[1]));
+          if (!blocks.length) throw new Error('No inline Player scripts found');
+          for (let i = 0; i < blocks.length; i++) {
+            const file = '/tmp/player-inline-' + i + '.js';
+            fs.writeFileSync(file, blocks[i][2]);
+            const result = spawnSync(process.execPath, ['--check', file], { encoding: 'utf8' });
+            if (result.status !== 0) {
+              console.error('Player inline script syntax error #' + i + ':');
+              console.error(result.stderr || result.stdout);
+              process.exit(result.status || 1);
+            }
+          }
+          for (const file of ['/tmp/netfly-live.js','/tmp/netfly-embed.js','/tmp/netfly-embed-ui.js']) {
+            const result = spawnSync(process.execPath, ['--check', file], { encoding: 'utf8' });
+            if (result.status !== 0) { console.error(file, result.stderr || result.stdout); process.exit(result.status || 1); }
+          }
+          console.log('Player inline scripts and embed assets: syntax OK');
+          NODE
+
       - name: Browser playback test — real live HLS in Cloudflare Player
         env:
           PLAYER_URL: https://netfly-player.netflyapp.workers.dev
