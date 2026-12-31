@@ -23,7 +23,7 @@ services:
       - key: ONYX_RESOLVE_STREAMS
         value: "1"
       - key: PUBLIC_API_URL
-        value: https://netfly-api-sio0.onrender.com
+        value: https://netfly-api-v2-cf.onrender.com
 
   - type: web
     name: netfly-bff-cf2
@@ -39,10 +39,7 @@ services:
       - key: API_UPSTREAM
         value: https://netfly-api-sio0.onrender.com
       - key: API_KEY
-        fromService:
-          type: web
-          name: netfly-api
-          envVarKey: API_KEY
+        sync: false
       - key: PFP_BASE
         value: https://pub-3ba022b187ce417b91ce25d44f6798fd.r2.dev
       - key: NL_PYTHON
