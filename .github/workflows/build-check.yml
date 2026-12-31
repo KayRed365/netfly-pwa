@@ -136,6 +136,7 @@ jobs:
           const browser = await chromium.launch({ headless: true, args: ['--autoplay-policy=no-user-gesture-required'] });
           const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
           const errors = [];
+          await page.addInitScript(() => { window.__netflyErrors = []; window.addEventListener('error', e => window.__netflyErrors.push({ message: e.message, filename: e.filename, line: e.lineno, column: e.colno, stack: e.error?.stack || '' })); });
           page.on('pageerror', e => errors.push('pageerror: ' + e.name + ': ' + e.message + '\\n' + e.stack));
           page.on('console', m => { if (m.type() === 'error') { const l=m.location(); errors.push('console: ' + m.text().slice(0, 160) + ' @' + l.url + ':' + l.lineNumber + ':' + l.columnNumber); } });
           page.on('requestfailed', r => { try { errors.push(new URL(r.url()).hostname + ': ' + (r.failure()?.errorText || 'failed')); } catch {} });
@@ -153,7 +154,9 @@ jobs:
             console.log('REAL LIVE VIDEO PLAYING:', JSON.stringify(state));
           } catch (e) {
             const state = await page.evaluate(() => { const v = document.querySelector('#v'); return v ? { error: v.error?.code || null, networkState: v.networkState, readyState: v.readyState, paused: v.paused, currentTime: v.currentTime, width: v.videoWidth, height: v.videoHeight } : { videoElement: false }; }).catch(() => ({}));
+            const jsErrors = await page.evaluate(() => window.__netflyErrors || []).catch(() => []);
             console.error('LIVE VIDEO FAILED:', JSON.stringify(state));
+            console.error('JS ERROR EVENTS:', JSON.stringify(jsErrors));
             console.error('PLAYER ERRORS:', errors.slice(0, 12));
             throw e;
           } finally { await browser.close(); }
