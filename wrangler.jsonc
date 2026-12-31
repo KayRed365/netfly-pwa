@@ -17,7 +17,6 @@
       "/extract",
       "/plugin-*",
       "/audio-*",
-      "/audio-stream/*",
       "/stremio-streams",
       "/imdb-suggest",
       "/download/android/*"
