@@ -19,11 +19,70 @@ services:
       - key: FLASK_ENV
         value: production
       - key: ONYX_API_BASE
-        value: https://onyx-tv-6khy.onrender.com
+        value: https://onyx-tv-cf.onrender.com
       - key: ONYX_RESOLVE_STREAMS
         value: "1"
       - key: PUBLIC_API_URL
         value: https://netfly-api-v2-cf.onrender.com
+
+  - type: web
+    name: netfly-api-v2-cf
+    runtime: python
+    repo: https://github.com/KayRed365/Netfly-api_testt
+    branch: deploy/cloudflare-api-v2-2026-12-31
+    region: frankfurt
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --workers 2 --threads 4 --timeout 120
+    healthCheckPath: /ready
+    envVars:
+      - key: API_KEY
+        sync: false
+      - key: ONYX_BASE
+        value: https://onyx-tv-cf.onrender.com
+      - key: ONYX_KEY
+        fromService:
+          type: web
+          name: onyx-tv-cf
+          envVarKey: API_KEY
+      - key: PYTHON_VERSION
+        value: "3.11.0"
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: RATE_LIMIT
+        value: "100 per hour"
+      - key: LOG_LEVEL
+        value: INFO
+      - key: FLASK_ENV
+        value: production
+
+  - type: web
+    name: onyx-tv-cf
+    runtime: node
+    repo: https://github.com/KayRed365/Onyx-tv
+    branch: deploy/render-control-plane-2026-12-31
+    region: frankfurt
+    plan: free
+    buildCommand: npm install --omit=dev --no-audit --no-fund
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: API_KEY
+        fromService:
+          type: web
+          name: netfly-bff-cf2
+          envVarKey: API_KEY
+      - key: ONYX_RESOLVE_KEY
+        fromService:
+          type: web
+          name: netfly-bff-cf2
+          envVarKey: ONYX_RESOLVE_KEY
+      - key: NODE_VERSION
+        value: "22.12.0"
+      - key: ALLOW_RELAY
+        value: "0"
+      - key: LIVE_DIRECT_SEGMENTS
+        value: "1"
 
   - type: web
     name: netfly-bff-cf2
@@ -37,7 +96,7 @@ services:
     healthCheckPath: /health
     envVars:
       - key: API_UPSTREAM
-        value: https://netfly-api-sio0.onrender.com
+        value: https://netfly-api-v2-cf.onrender.com
       - key: API_KEY
         sync: false
       - key: PFP_BASE
@@ -56,7 +115,7 @@ services:
           name: netfly-resolver-jvm
           envVarKey: RESOLVER_KEY
       - key: ONYX_UPSTREAM
-        value: https://onyx-tv-6khy.onrender.com
+        value: https://onyx-tv-cf.onrender.com
       - key: NORTHLIVE_API_KEY
         sync: false
       - key: ONYX_RESOLVE_KEY
@@ -89,7 +148,7 @@ services:
     healthCheckPath: /health
     envVars:
       - key: API_BASE
-        value: https://onyx-tv-6khy.onrender.com
+        value: https://onyx-tv-cf.onrender.com
       - key: API_KEY
         sync: false
       - key: PUBLIC_API_BASE
