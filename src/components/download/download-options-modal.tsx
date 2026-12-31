@@ -136,6 +136,7 @@ interface TorrentPreviewState {
   source: string;
   name?: string | null;
   files: TorrentPreviewFile[];
+  recommended_index?: number | null;
 }
 
 export default function DownloadOptionsModal({
@@ -152,6 +153,7 @@ export default function DownloadOptionsModal({
   const [starting, setStarting] = useState(false);
   const [torrentPreview, setTorrentPreview] = useState<TorrentPreviewState | null>(null);
   const [selectedTorrentFiles, setSelectedTorrentFiles] = useState<number[]>([]);
+  const startLock = useRef(false);
   const native = useMemo(() => isNative(), []);
   const navigate = useNavigate();
   // Le getter est capté par ref : le parent peut re-rendre pendant l'ouverture
@@ -285,7 +287,7 @@ export default function DownloadOptionsModal({
   if (!open) return null;
 
   async function start() {
-    if (!picked) return;
+    if (!picked || startLock.current) return;
     if (!native) {
       toast.error('Disponible dans l\u2019app Netfly.');
       return;
@@ -295,6 +297,7 @@ export default function DownloadOptionsModal({
       toast.error('Disponible dans l\u2019app Netfly.');
       return;
     }
+    startLock.current = true;
     setStarting(true);
     const kind = typeOf(picked);
     logDiag('download', 'start', { kind, url: picked.url.slice(0, 120), title, mix: mixSel });
@@ -304,11 +307,22 @@ export default function DownloadOptionsModal({
         // Phase P0 : inspecter les fichiers avec librqbit list_only AVANT
         // d'ajouter le torrent. Aucun téléchargement global par défaut.
         if (!torrentPreview || torrentPreview.source !== picked.url) {
-          const preview = await t.core.invoke<TorrentPreviewState>('torrent_preview', { source: picked.url });
+          const preview = await t.core.invoke<TorrentPreviewState>('torrent_preview', {
+            source: picked.url,
+            title,
+            season: season ?? null,
+            episode: episode ?? null,
+          });
           if (!preview.files?.length) throw new Error('aucun fichier lisible trouvé dans ce torrent');
           setTorrentPreview({ ...preview, source: picked.url });
-          setSelectedTorrentFiles([preview.files[0].index]);
-          toast.info('Choisis les épisodes/fichiers à télécharger.');
+          setSelectedTorrentFiles(
+            preview.recommended_index != null ? [preview.recommended_index] : [],
+          );
+          toast.info(
+            preview.recommended_index != null
+              ? 'Épisode exact identifié et présélectionné. Vérifie le fichier avant de télécharger.'
+              : 'Aucun fichier unique ne correspond automatiquement. Sélection manuelle obligatoire.',
+          );
           return;
         }
         if (selectedTorrentFiles.length === 0) {
@@ -339,6 +353,7 @@ export default function DownloadOptionsModal({
       logDiag('download', 'échec', { kind, reason });
       console.warn('[download] échec', e);
     } finally {
+      startLock.current = false;
       setStarting(false);
     }
   }
@@ -470,13 +485,6 @@ export default function DownloadOptionsModal({
                   <p className="text-xs font-semibold uppercase tracking-wide text-white/60">
                     Fichiers du torrent ({torrentPreview.files.length})
                   </p>
-                  <button
-                    type="button"
-                    className="text-xs underline"
-                    onClick={() => setSelectedTorrentFiles(torrentPreview.files.map((file) => file.index))}
-                  >
-                    Tout sélectionner
-                  </button>
                 </div>
                 <div className="max-h-48 space-y-2 overflow-auto">
                   {torrentPreview.files.map((file) => (
@@ -484,11 +492,14 @@ export default function DownloadOptionsModal({
                       <input
                         type="checkbox"
                         checked={selectedTorrentFiles.includes(file.index)}
-                        onChange={(event) => setSelectedTorrentFiles((current) =>
-                          event.target.checked
+                        onChange={(event) => setSelectedTorrentFiles((current) => {
+                          if (season != null && episode != null) {
+                            return event.target.checked ? [file.index] : [];
+                          }
+                          return event.target.checked
                             ? [...current, file.index]
-                            : current.filter((index) => index !== file.index)
-                        )}
+                            : current.filter((index) => index !== file.index);
+                        })}
                         data-testid={`torrent-file-${file.index}`}
                       />
                       <span className="min-w-0 flex-1 break-words">{file.name}</span>
@@ -498,8 +509,15 @@ export default function DownloadOptionsModal({
                     </label>
                   ))}
                 </div>
+                {season != null && episode != null && torrentPreview.recommended_index == null && (
+                  <p className="mt-2 text-[11px] text-amber-300/80">
+                    Aucun match exact unique : choisis manuellement un seul fichier pour S{season}E{episode}.
+                  </p>
+                )}
                 <p className="mt-2 text-[11px] text-white/40">
-                  Seuls les fichiers cochés seront téléchargés.
+                  {season != null && episode != null
+                    ? 'Un seul fichier peut être téléchargé pour cet épisode.'
+                    : 'Seuls les fichiers cochés seront téléchargés.'}
                 </p>
               </section>
             )}
