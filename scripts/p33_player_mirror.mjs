@@ -12,7 +12,7 @@ import http from 'node:http';
 import path from 'node:path';
 import vm from 'node:vm';
 
-const PLAYER = 'https://netfly-player-production.up.railway.app';
+const PLAYER = 'https://netfly-player.netflyapp.workers.dev';
 const PORT = Number(process.env.MIRROR_PORT || 8390);
 const cache = new Map();
 
@@ -39,7 +39,7 @@ const seen = new Set();
 async function warm() {
   // Les query params d'embed changent la page servie (le player complet n'est
   // renvoyé qu'avec embed=player) : chauffer AVEC ces paramètres.
-  const { buf } = await fetchAsset('/?embed=player&kind=live&src=');
+  const { buf } = await fetchAsset('/player?embed=player&kind=live&src=');
   const html = buf.toString('utf8');
   for (const p of discoverAssets(html)) {
     if (seen.has(p)) continue;
