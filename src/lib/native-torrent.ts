@@ -127,7 +127,7 @@ export async function resolveTorrentStream(
         });
         return null;
       }
-      if (!outcome.stream_url || !/^https?:\\/\\//i.test(outcome.stream_url) || !outcome.play_id) {
+      if (!outcome.stream_url || !/^https?:\/\//i.test(outcome.stream_url) || !outcome.play_id) {
         console.warn('[torrent] native engine returned an incomplete PLAY session');
         return null;
       }
