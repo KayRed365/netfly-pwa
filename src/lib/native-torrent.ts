@@ -15,9 +15,9 @@ function tauri(): TauriWindow['__TAURI__'] | null {
   return t?.core?.invoke ? t : null;
 }
 
-const MAGNET_RE = /^magnet:\\?xt=urn:(btih|sha1|sha256):/i;
-const TORRENT_FILE_RE = /\\.torrent(\\?|#|$)/i;
-const CUSTOM_SCHEME_RE = /^netfly-torrent:\\/\\//i;
+const MAGNET_RE = /^magnet:\?xt=urn:(btih|sha1|sha256):/i;
+const TORRENT_FILE_RE = /\.torrent(\?|#|$)/i;
+const CUSTOM_SCHEME_RE = /^netfly-torrent:\/\//i;
 
 export function isTorrentUrl(url: string): boolean {
   const u = String(url || '').trim();
