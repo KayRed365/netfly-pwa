@@ -125,11 +125,12 @@ jobs:
       - name: Syntax-check Cloudflare Player scripts
         run: |
           set -euo pipefail
-          BASE="https://raw.githubusercontent.com/KayRed365/Player-netfly/refs/heads/deploy/cloudflare-direct-media-2026-12-31/public"
-          curl -fsSL "$BASE/index.html" -o /tmp/player-index.html
-          curl -fsSL "$BASE/netfly-live.js" -o /tmp/netfly-live.js
-          curl -fsSL "$BASE/netfly-embed.js" -o /tmp/netfly-embed.js
-          curl -fsSL "$BASE/netfly-embed-ui.js" -o /tmp/netfly-embed-ui.js
+          BASE="https://api.github.com/repos/KayRed365/Player-netfly/contents/public"
+          REF="deploy%2Fcloudflare-direct-media-2026-12-31"
+          curl -fsSL -H "Accept: application/vnd.github.raw" "$BASE/index.html?ref=$REF" -o /tmp/player-index.html
+          curl -fsSL -H "Accept: application/vnd.github.raw" "$BASE/netfly-live.js?ref=$REF" -o /tmp/netfly-live.js
+          curl -fsSL -H "Accept: application/vnd.github.raw" "$BASE/netfly-embed.js?ref=$REF" -o /tmp/netfly-embed.js
+          curl -fsSL -H "Accept: application/vnd.github.raw" "$BASE/netfly-embed-ui.js?ref=$REF" -o /tmp/netfly-embed-ui.js
           node --input-type=module <<'NODE'
           import fs from 'node:fs';
           import { spawnSync } from 'node:child_process';
