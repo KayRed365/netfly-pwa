@@ -3,7 +3,7 @@
 Règle absolue (mission QA 2026-12) :
 
 - **Interdiction totale** des mocks, vidéos de preuve et labels « Preuve QA ».
-- Les tests tapent la **vraie prod Railway** avec le **vrai catalogue Netfly** et
+- Les tests tapent la **vraie prod Cloudflare + Render** avec le **vrai catalogue Netfly** et
   de **vrais comptes** (Supabase réel, comptes jetables `ci_real_*`).
 - Les réponses réseau du Player sont au maximum capturées **en passthrough**
   (le trafic réel part et revient inchangé, seule une copie est lue).
@@ -14,7 +14,7 @@ Règle absolue (mission QA 2026-12) :
 ## Lancer
 
 ```bash
-PWA_BASE_URL=https://netfly-pwa-temp-production.up.railway.app \
+PWA_BASE_URL=https://netfly.call0ff0007.workers.dev \
   npx playwright test --config playwright.prod.config.ts
 ```
 
@@ -30,7 +30,7 @@ PWA_BASE_URL=https://netfly-pwa-temp-production.up.railway.app \
 ## CI
 
 `.github/workflows/e2e-real.yml` exécute cette suite contre la prod sur chaque
-push `main` (après déploiement Railway) + un passage nocturne + à la demande.
+push de la branche QA Cloudflare (après déploiement Render/Workers) + un passage nocturne + à la demande.
 Le résumé du job liste les tests passés et les skips avec leur justification.
 
 Les specs sous `e2e/*.spec.ts` (hors `real/`) sont des bancs de composants
