@@ -12,19 +12,6 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: "3.11.0"
-      - key: RESOLVER_JVM_URL
-        value: https://netfly-resolver-jvm.onrender.com
-      - key: RESOLVER_JVM_KEY
-        fromService:
-          type: web
-          name: netfly-resolver-jvm
-          envVarKey: RESOLVER_KEY
-      - key: ONYX_UPSTREAM
-        value: https://onyx-tv-6khy.onrender.com
-      - key: NORTHLIVE_API_KEY
-        sync: false
-      - key: ONYX_RESOLVE_KEY
-        sync: false
       - key: API_KEY
         generateValue: true
       - key: RATE_LIMIT
@@ -64,6 +51,19 @@ services:
         value: "22.12.0"
       - key: PYTHON_VERSION
         value: "3.11.0"
+      - key: RESOLVER_JVM_URL
+        value: https://netfly-resolver-jvm.onrender.com
+      - key: RESOLVER_JVM_KEY
+        fromService:
+          type: web
+          name: netfly-resolver-jvm
+          envVarKey: RESOLVER_KEY
+      - key: ONYX_UPSTREAM
+        value: https://onyx-tv-6khy.onrender.com
+      - key: NORTHLIVE_API_KEY
+        sync: false
+      - key: ONYX_RESOLVE_KEY
+        sync: false
 
   - type: web
     name: netfly-resolver-jvm
