@@ -100,6 +100,10 @@ services:
         value: https://netfly-api-v2-cf.onrender.com
       - key: VITE_PLAYER_URL
         value: https://netfly-player.netflyapp.workers.dev
+      - key: VITE_SUPABASE_URL
+        sync: false
+      - key: VITE_SUPABASE_ANON_KEY
+        sync: false
       - key: API_KEY
         sync: false
       - key: PFP_BASE
