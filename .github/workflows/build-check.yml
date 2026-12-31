@@ -141,7 +141,7 @@ jobs:
           page.on('console', m => { if (m.type() === 'error') { const l=m.location(); errors.push('console: ' + m.text().slice(0, 160) + ' @' + l.url + ':' + l.lineNumber + ':' + l.columnNumber); } });
           page.on('requestfailed', r => { try { errors.push(new URL(r.url()).hostname + ': ' + (r.failure()?.errorText || 'failed')); } catch {} });
           try {
-            const url = process.env.PLAYER_URL + '/?embed=player&kind=live&title=' + encodeURIComponent(live.name) + '&src=' + encodeURIComponent(live.url);
+            const url = process.env.PLAYER_URL + '/player?embed=player&kind=live&title=' + encodeURIComponent(live.name) + '&src=' + encodeURIComponent(live.url);
             const intended = new URL(url);
             console.log('PLAYER REQUEST:', intended.pathname, 'queryKeys=' + [...intended.searchParams.keys()].join(','));
             const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
