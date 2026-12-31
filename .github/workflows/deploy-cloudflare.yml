@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  pull_request:
 
 permissions:
   contents: read
@@ -13,7 +14,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  credentials:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check deployment credential availability (value never printed)
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -n "${CF_TOKEN:-}" ]; then echo "Cloudflare deployment secret is configured."; else echo "Cloudflare deployment secret is missing; add CLOUDFLARE_API_TOKEN before merging."; fi
+
   deploy:
+    if: github.event_name != 'pull_request'
     name: Build and deploy netfly Worker + static assets
     runs-on: ubuntu-latest
     timeout-minutes: 25
