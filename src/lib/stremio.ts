@@ -90,19 +90,18 @@ export async function stremioStreams(opts: {
 
 /** P57 P0-1 — préchauffage stremio : résolution IMDb + streams en
  * arrière-plan depuis la fiche (avant le clic « Regarder »). */
-export function preheatStremioStreams(title: string, opts: { token?: string; year?: number; kind: 'movie' | 'series'; season?: number; episode?: number }): void {
+export async function preheatStremioStreams(title: string, opts: { token?: string; year?: number; kind: 'movie' | 'series'; season?: number; episode?: number }): Promise<StremioTorrent[]> {
   try {
-    void (async () => {
-      if (opts.token) {
-        await stremioStreams({ token: opts.token, kind: opts.kind, season: opts.season, episode: opts.episode });
-        return;
-      }
-      if (!title) return;
-      const imdb = await resolveImdbId(title, { year: opts.year, kind: opts.kind });
-      if (!imdb) return;
-      await stremioStreams({ imdbId: imdb.imdbId, kind: opts.kind, season: opts.season, episode: opts.episode });
-    })().catch(() => { /* silencieux */ });
-  } catch { /* ignore */ }
+    if (opts.token) {
+      return await stremioStreams({ token: opts.token, kind: opts.kind, season: opts.season, episode: opts.episode });
+    }
+    if (!title) return [];
+    const imdb = await resolveImdbId(title, { year: opts.year, kind: opts.kind });
+    if (!imdb) return [];
+    return await stremioStreams({ imdbId: imdb.imdbId, kind: opts.kind, season: opts.season, episode: opts.episode });
+  } catch {
+    return [];
+  }
 }
 
 /** Libellé menu : « Torrentio · 2160p · 👤 2 » — badge violet côté CSS. */
