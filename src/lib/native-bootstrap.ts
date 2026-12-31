@@ -112,7 +112,7 @@ export async function bootstrapNativePlugins(): Promise<void> {
     nlog('error', `${TAG} ${failure.repo} : synchronisation partielle`, failure.error);
   }
 
-  const ready = (await nativeExt.installed()).filter((p) => !!p.installedPath).length;
+  const ready = report.installed;
   const failures = report.failures.length;
   nlog('info', `${TAG} terminé : ${ready} source(s) prête(s), ${failures} dépôt(s) en échec`);
   window.dispatchEvent(new CustomEvent('netfly:extensions-reconciled', { detail: { count: ready, failures } }));
