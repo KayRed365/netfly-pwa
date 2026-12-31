@@ -150,6 +150,7 @@ export default function DownloadOptionsModal({
   const [mixSel, setMixSel] = useState<string>('original');
   const [srcIdx, setSrcIdx] = useState(0);
   const [starting, setStarting] = useState(false);
+  const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
   const [torrentPreview, setTorrentPreview] = useState<TorrentPreviewState | null>(null);
   const [selectedTorrentFiles, setSelectedTorrentFiles] = useState<number[]>([]);
   const native = useMemo(() => isNative(), []);
@@ -169,6 +170,7 @@ export default function DownloadOptionsModal({
     setSrcIdx(0);
     setTorrentPreview(null);
     setSelectedTorrentFiles([]);
+    setDownloadNotice(null);
     let finished = false;
     // P0-4 Fix timeout : AbortController MANUEL (universel) au lieu d'
     // AbortSignal.timeout (Chrome 103+, absent des vieilles WebView Android —
@@ -287,14 +289,19 @@ export default function DownloadOptionsModal({
   async function start() {
     if (!picked) return;
     if (!native) {
+      const message = 'Téléchargement disponible uniquement dans l’app Netfly. Ouvre l’APK pour lancer ce fichier.';
+      setDownloadNotice(message);
       toast.error('Disponible dans l\u2019app Netfly.');
       return;
     }
     const t = tauri();
     if (!t?.core?.invoke) {
+      const message = 'Le pont natif Netfly est indisponible. Mets l’APK à jour puis réessaie.';
+      setDownloadNotice(message);
       toast.error('Disponible dans l\u2019app Netfly.');
       return;
     }
+    setDownloadNotice(null);
     setStarting(true);
     const kind = typeOf(picked);
     logDiag('download', 'start', { kind, url: picked.url.slice(0, 120), title, mix: mixSel });
@@ -335,6 +342,7 @@ export default function DownloadOptionsModal({
     } catch (e) {
       // PLUS AUCUN SILENCE — la raison réelle est affichée.
       const reason = String((e as Error)?.message || e).slice(0, 140);
+      setDownloadNotice(`Échec du téléchargement : ${reason || 'raison inconnue'}`);
       toast.error(`Échec du téléchargement : ${reason || 'raison inconnue'}`);
       logDiag('download', 'échec', { kind, reason });
       console.warn('[download] échec', e);
@@ -518,6 +526,16 @@ export default function DownloadOptionsModal({
               {!native && <p className="mt-1 text-white/40">Le téléchargement tourne dans l&apos;app Netfly (torrent, HLS et directs).</p>}
             </div>
 
+            {downloadNotice && (
+              <p
+                role="status"
+                aria-live="polite"
+                data-testid="download-modal-status"
+                className="rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-center text-xs text-amber-100"
+              >
+                {downloadNotice}
+              </p>
+            )}
             <button
               type="button"
               className="glass-button glass-gold w-full justify-center !py-3.5"
