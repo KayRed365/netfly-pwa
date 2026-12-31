@@ -68,14 +68,11 @@ for (const projet of ['android', 'desktop-chromium'] as const) {
     await expect(start).toBeEnabled();
     await start.click();
 
-    // Réaction visible : toast succès (« lancé », natif) OU erreur honnête
-    // (navigateur : écriture par l'app) — jamais un silence total.
-    await page.waitForSelector('.sonner-toast, [role="alert"], [role="status"]', { timeout: 12_000 });
+    // Réaction visible et propre au clic : en navigateur, statut inline du modal ;
+    // dans l'APK, toast succès/erreur. Jamais un bouton silencieux.
+    const status = page.getByTestId('download-modal-status');
+    await expect(status).toBeVisible({ timeout: 5_000 });
+    await expect(status).toContainText(/app Netfly|APK/i);
     await shot(page, `B5-apres-clic-${projet}.png`);
-    const body = (await page.locator('body').textContent()) || '';
-    expect(
-      /lancé|app Netfly|télécharg/i.test(body),
-      'aucune réaction au clic Télécharger — le bug « dit lancé mais rien ne se passe »/clic mort',
-    ).toBe(true);
   });
 }
