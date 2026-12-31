@@ -24,7 +24,7 @@
     ]
   },
   "vars": {
-    "BFF_ORIGIN": "https://netfly-bff-cf.onrender.com",
+    "BFF_ORIGIN": "https://netfly-bff-cf2.onrender.com",
     "PFP_BASE": "https://pub-3ba022b187ce417b91ce25d44f6798fd.r2.dev",
     "MEDIA_BASE": "https://pub-5bcca5c879a14a0ab62baf6876cf9693.r2.dev"
   },
