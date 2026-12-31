@@ -61,7 +61,7 @@ jobs:
           echo "Cloudflare injoignable après 4 min : les tests seront SKIPPÉS avec justification (aucun mock)."
 
       - name: E2E Android Pixel 7 — smoke critique (torrents, lecture, live, profils)
-        run: npx playwright test --config playwright.prod.config.ts --project=android --test-match='**/{phase59-B1-webview-loopback,phase59-B2-torrent-no-magnet-iframe,phase59-B3-qualite-reelle,phase59-B4-pvalley-parity,phase59-B5-download-modal,phase59-B6-live-hero-statuts,phase59-B7-torrent-infos,phase59-B8-clipboard-download,direct-stream-real,sources-vikings-real,vikings-direct-jvm,live-detail-real,ota-android-real,age-filter-real,profiles-isolation-real}.spec.ts' --timeout=75000 --retries=0 --max-failures=5
+        run: npx playwright test --config playwright.android-smoke.config.ts --project=android --timeout=75000 --retries=0 --max-failures=5
 
       - name: Synthèse (passés / échoués / skippés justifiés)
         if: always()
