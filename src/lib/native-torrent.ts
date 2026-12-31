@@ -1,7 +1,6 @@
 /**
- * Native torrent playback uses preview -> one exact file -> add -> Range URL.
- * Never call torrent_add with an empty file selection from the player: librqbit
- * interprets that as "all files", which can start an entire season pack.
+ * Native torrent playback delegates strict title/episode matching to the
+ * Rust engine. PLAY is a separate, temporary session from permanent DOWNLOAD.
  */
 import { isNativeShell } from '@/lib/native-shell';
 
@@ -29,6 +28,7 @@ export interface TorrentStream {
   streamUrl: string;
   name?: string;
   infoHash?: string;
+  playId: string;
 }
 
 interface TorrentPreviewFile {
@@ -79,7 +79,69 @@ export function selectTorrentVideoFile(
   return null;
 }
 
+
+interface PrepareReady {
+  status: 'ready';
+  play_id: string;
+  torrent_id: string;
+  stream_url: string;
+  file_index: number;
+  file_name: string;
+  torrent_name?: string | null;
+  already_active: boolean;
+}
+interface PrepareRejected {
+  status: 'ambiguous' | 'not_found' | 'conflict';
+  message: string;
+  candidates?: Array<{ index: number; name: string; size_bytes: number }>;
+}
+type PrepareOutcome = PrepareReady | PrepareRejected;
+
 const inFlight = new Map<string, Promise<TorrentStream | null>>();
+let activePlayId: string | null = null;
+let heartbeatTimer: number | null = null;
+
+function startHeartbeat(playId: string) {
+  if (heartbeatTimer !== null) window.clearInterval(heartbeatTimer);
+  activePlayId = playId;
+  heartbeatTimer = window.setInterval(async () => {
+    if (activePlayId !== playId) return;
+    const t = tauri();
+    if (!t?.core?.invoke) return;
+    try {
+      const alive = await t.core.invoke<boolean>('torrent_play_heartbeat', { playId });
+      if (alive !== true && activePlayId === playId) {
+        window.clearInterval(heartbeatTimer!);
+        heartbeatTimer = null;
+        activePlayId = null;
+      }
+    } catch (error) {
+      console.warn('[torrent] PLAY heartbeat failed', error);
+      if (activePlayId === playId) {
+        if (heartbeatTimer !== null) window.clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+        activePlayId = null;
+      }
+    }
+  }, 10_000);
+}
+
+export async function stopTorrentPlay(): Promise<void> {
+  const playId = activePlayId;
+  activePlayId = null;
+  if (heartbeatTimer !== null) {
+    window.clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+  if (!playId) return;
+  const t = tauri();
+  if (!t?.core?.invoke) return;
+  try {
+    await t.core.invoke<boolean>('torrent_play_stop', { playId });
+  } catch (error) {
+    console.warn('[torrent] PLAY cleanup failed', error);
+  }
+}
 
 export async function resolveTorrentStream(
   url: string,
@@ -92,51 +154,41 @@ export async function resolveTorrentStream(
   if (!t?.core?.invoke) return null;
 
   const kind = media.kind || 'movie';
-  const key = [target, kind, media.season ?? '', media.episode ?? ''].join('|');
+  const key = [target, title || '', kind, media.season ?? '', media.episode ?? ''].join('|');
   const pending = inFlight.get(key);
   if (pending) return pending;
 
   const task = (async (): Promise<TorrentStream | null> => {
+    await stopTorrentPlay();
     try {
-      const preview = await t.core!.invoke<TorrentPreview>('torrent_preview', { source: target });
-      const files = Array.isArray(preview?.files) ? preview.files : [];
-      const fileIndex = selectTorrentVideoFile(files, {
-        kind,
-        season: media.season,
-        episode: media.episode,
+      const outcome = await t.core!.invoke<PrepareOutcome>('torrent_prepare', {
+        source: target,
+        title: String(title || ''),
+        season: media.season ?? null,
+        episode: media.episode ?? null,
+        fileIndex: null,
       });
-      if (fileIndex === null) {
-        console.warn('[torrent] aucun fichier vidéo unique correspondant; aucun téléchargement lancé', {
-          title, kind, season: media.season, episode: media.episode, files: files.length,
+      if (!outcome || outcome.status !== 'ready') {
+        console.warn('[torrent] strict PLAY selection refused; no file started', {
+          status: outcome?.status,
+          message: outcome && 'message' in outcome ? outcome.message : 'empty response',
+          title, season: media.season, episode: media.episode,
         });
         return null;
       }
-
-      // One selected file only. The old empty selection implicitly meant ALL.
-      const launch = await t.core!.invoke<TorrentLaunch>('torrent_add', {
-        source: target,
-        fileIndices: [fileIndex],
-      });
-      if (!launch?.id) return null;
-      // AlreadyManaged can ignore AddTorrentOptions; re-apply the one-file
-      // allowlist so an earlier all-files task cannot keep downloading a pack.
-      const restricted = await t.core!.invoke<boolean>('torrent_update_files', {
-        id: launch.id,
-        fileIndices: [fileIndex],
-      });
-      if (restricted !== true) return null;
-      const streamUrl = await t.core!.invoke<string>('torrent_stream_url', {
-        id: launch.id,
-        fileIndex,
-      });
-      if (!streamUrl || !/^https?:\/\//i.test(streamUrl)) return null;
+      if (!outcome.stream_url || !/^https?:\/\//i.test(outcome.stream_url) || !outcome.play_id) {
+        console.warn('[torrent] native engine returned an incomplete PLAY session');
+        return null;
+      }
+      startHeartbeat(outcome.play_id);
       return {
-        streamUrl,
-        name: launch.name || preview.name || undefined,
-        infoHash: launch.id,
+        streamUrl: outcome.stream_url,
+        name: outcome.file_name || outcome.torrent_name || undefined,
+        infoHash: outcome.torrent_id,
+        playId: outcome.play_id,
       };
     } catch (error) {
-      console.warn('[torrent] preview/add/stream failed', error);
+      console.warn('[torrent] native prepare/play failed', error);
       return null;
     }
   })();
