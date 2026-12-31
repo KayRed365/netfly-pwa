@@ -12,7 +12,7 @@ import http from 'node:http';
 import path from 'node:path';
 import vm from 'node:vm';
 
-const PLAYER = 'https://netfly-player-production.up.railway.app';
+const PLAYER = 'https://netfly-player.netflyapp.workers.dev';
 const PORT = Number(process.env.MIRROR_PORT || 8390);
 const cache = new Map();
 
