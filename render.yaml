@@ -155,7 +155,7 @@ services:
       - key: PUBLIC_API_BASE
         value: https://netfly-player.netflyapp.workers.dev
       - key: EMBED_ORIGINS
-        value: https://netfly.netflyapp.workers.dev,https://netfly-player.call0ff0007.workers.dev
+        value: https://netfly.netflyapp.workers.dev,https://netfly-player.netflyapp.workers.dev
       - key: NODE_VERSION
         value: "22.12.0"
       - key: UPSTREAM_TIMEOUT_MS
