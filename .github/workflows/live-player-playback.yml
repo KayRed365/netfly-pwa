@@ -1,0 +1,95 @@
+name: live-player-playback
+
+on:
+  push:
+    branches: [qa/live-player-playback-2026-12-31]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  playback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install browser test runtime
+        run: |
+          npm install --no-save --no-audit --no-fund playwright@1.57.0
+          npx playwright install --with-deps chromium
+      - name: Resolve a real live channel and verify decoded video in Cloudflare Player
+        env:
+          PWA_URL: https://netfly.netflyapp.workers.dev
+          PLAYER_URL: https://netfly-player.netflyapp.workers.dev
+        run: |
+          node --input-type=module <<'NODE'
+          import { chromium } from 'playwright';
+
+          const base = process.env.PWA_URL;
+          const playerBase = process.env.PLAYER_URL;
+          const catalogResponse = await fetch(base + '/api/v2/live/channels', { signal: AbortSignal.timeout(60000) });
+          if (!catalogResponse.ok) throw new Error('Live catalogue HTTP ' + catalogResponse.status);
+          const catalog = await catalogResponse.json();
+          const all = catalog.all_channels || catalog.channels || [];
+          const candidates = all.filter(c => /canal.*sport.*[14]|bein.*sport.*1/i.test(c.name || '') && c.slug).slice(0, 5);
+          if (!candidates.length) throw new Error('No real sports channel candidate found');
+
+          let resolved = null;
+          const failures = [];
+          for (const channel of candidates) {
+            try {
+              const r = await fetch(base + '/api/v2/live/stream/' + encodeURIComponent(channel.slug), { signal: AbortSignal.timeout(35000) });
+              const data = await r.json();
+              if (r.ok && data.ok === true && /^https?:\\/\\//i.test(data.url || '')) {
+                resolved = { name: channel.name, slug: channel.slug, url: data.url };
+                break;
+              }
+              failures.push(channel.name + ': ' + (data.reason || data.error || r.status));
+            } catch (e) { failures.push(channel.name + ': ' + String(e).slice(0, 90)); }
+          }
+          if (!resolved) throw new Error('No live source resolved: ' + failures.join(' | '));
+          console.log('Resolved real live channel:', resolved.name, resolved.slug, 'host=' + new URL(resolved.url).hostname);
+
+          const browser = await chromium.launch({ headless: true, args: ['--autoplay-policy=no-user-gesture-required'] });
+          const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+          const errors = [];
+          page.on('pageerror', e => errors.push('pageerror: ' + e.message));
+          page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text().slice(0, 180)); });
+          page.on('requestfailed', r => {
+            try { errors.push('requestfailed: ' + new URL(r.url()).hostname + ' ' + (r.failure()?.errorText || '')); } catch {}
+          });
+
+          try {
+            const playerUrl = playerBase + '/?embed=player&kind=live&title=' + encodeURIComponent(resolved.name) + '&src=' + encodeURIComponent(resolved.url);
+            const response = await page.goto(playerUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+            if (!response || !response.ok()) throw new Error('Player page HTTP ' + (response?.status() ?? 'no response'));
+            await page.waitForSelector('#v', { timeout: 20000 });
+            await page.evaluate(async () => {
+              const video = document.querySelector('#v');
+              if (video && video.paused) await video.play().catch(() => {});
+            });
+            await page.waitForFunction(() => {
+              const v = document.querySelector('#v');
+              return !!v && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0 && !v.paused && v.currentTime > 0;
+            }, { timeout: 90000 });
+            const result = await page.evaluate(() => {
+              const v = document.querySelector('#v');
+              return { width: v.videoWidth, height: v.videoHeight, currentTime: v.currentTime, readyState: v.readyState, paused: v.paused };
+            });
+            console.log('REAL LIVE VIDEO PLAYING:', JSON.stringify(result));
+          } catch (e) {
+            const state = await page.evaluate(() => {
+              const v = document.querySelector('#v');
+              return v ? { error: v.error?.code || null, networkState: v.networkState, readyState: v.readyState, paused: v.paused, currentTime: v.currentTime, width: v.videoWidth, height: v.videoHeight } : { videoElement: false };
+            }).catch(() => ({}));
+            console.error('LIVE PLAYBACK FAILED:', JSON.stringify(state));
+            console.error('Browser diagnostics:', errors.slice(0, 12));
+            throw e;
+          } finally {
+            await browser.close();
+          }
+          NODE
