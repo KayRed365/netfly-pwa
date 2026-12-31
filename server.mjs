@@ -2463,7 +2463,13 @@ async function nlPlayVariant(token, variantSlug, { validate = true, attempts = 2
       if (!r.ok) { last = { ok: false, url, reason: `m3u8 HTTP ${r.status}` }; continue; }
       const m3u8buf = Buffer.from(await r.arrayBuffer());
       const head = m3u8buf.subarray(0, 512).toString('utf8');
-      if (!/#EXTM3U/.test(head)) { last = { ok: false, url, reason: 'réponse non-m3u8' }; continue; }
+      if (!/#EXTM3U/.test(head)) {
+        const contentType = r.headers?.get?.('content-type') || 'unknown';
+        const htmlTitle = /<title[^>]*>([^<]*)<\\/title>/i.exec(head)?.[1]?.trim().slice(0, 60) || '';
+        const hint = htmlTitle ? ': ' + htmlTitle : '';
+        last = { ok: false, url, reason: 'réponse non-m3u8 (' + contentType + hint + ')' };
+        continue;
+      }
       // Manifest-only validation. No segment fetch or Render-side media cache.
       // The player requests all segments directly from the provider origin.
       return { ok: true, url, reason: '' };
