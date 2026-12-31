@@ -4337,7 +4337,7 @@ http.createServer((req, res) => {
   const PING_TARGETS = [
     API_UPSTREAM ? { name: 'amont', url: `${API_UPSTREAM}/health` } : null,
     RESOLVER_JVM_URL ? { name: 'resolver-jvm', url: `${RESOLVER_JVM_URL}/health` } : null,
-    { name: 'player', url: (process.env.PLAYER_PING_URL || 'https://netfly-player-production.up.railway.app') + '/health' },
+    // No player keep-alive: do not consume Railway or Render free hours just to prevent sleep.
     process.env.ONYX_UPSTREAM ? { name: 'onyx', url: `${String(process.env.ONYX_UPSTREAM).replace(/\/+$/, '')}/health` } : null,
   ].filter(Boolean);
   let lastPingLog = 0;
