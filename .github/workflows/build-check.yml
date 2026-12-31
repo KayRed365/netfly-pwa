@@ -133,8 +133,29 @@ jobs:
           node --input-type=module <<'NODE'
           import fs from 'node:fs';
           import { spawnSync } from 'node:child_process';
-          const html = fs.readFileSync('/tmp/player-index.html', 'utf8').replace(/<!--[\\s\\S]*?-->/g, '');
-          const blocks = [...html.matchAll(/<script\\b([^>]*)>([\\s\\S]*?)<\\/script>/gi)].filter(m => !/\\bsrc\\s*=/.test(m[1]));
+          const raw = fs.readFileSync('/tmp/player-index.html', 'utf8');
+          let html = '', cursor = 0;
+          while (true) {
+            const start = raw.indexOf('<!--', cursor);
+            if (start < 0) { html += raw.slice(cursor); break; }
+            html += raw.slice(cursor, start);
+            const end = raw.indexOf('-->', start + 4);
+            if (end < 0) break;
+            cursor = end + 3;
+          }
+          const blocks = [];
+          let pos = 0;
+          while (true) {
+            const start = html.indexOf('<script', pos);
+            if (start < 0) break;
+            const tagEnd = html.indexOf('>', start);
+            if (tagEnd < 0) break;
+            const attrs = html.slice(start + 7, tagEnd).toLowerCase();
+            const close = html.indexOf('</script>', tagEnd + 1);
+            if (close < 0) break;
+            if (!attrs.includes('src=')) blocks.push(html.slice(tagEnd + 1, close));
+            pos = close + 9;
+          }
           if (!blocks.length) throw new Error('No inline Player scripts found');
           for (let i = 0; i < blocks.length; i++) {
             const file = '/tmp/player-inline-' + i + '.js';
