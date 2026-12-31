@@ -136,7 +136,7 @@ jobs:
           const browser = await chromium.launch({ headless: true, args: ['--autoplay-policy=no-user-gesture-required'] });
           const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
           const errors = [];
-          page.on('pageerror', e => errors.push('pageerror: ' + e.stack));
+          page.on('pageerror', e => errors.push('pageerror: ' + e.name + ': ' + e.message + '\\n' + e.stack));
           page.on('console', m => { if (m.type() === 'error') { const l=m.location(); errors.push('console: ' + m.text().slice(0, 160) + ' @' + l.url + ':' + l.lineNumber + ':' + l.columnNumber); } });
           page.on('requestfailed', r => { try { errors.push(new URL(r.url()).hostname + ': ' + (r.failure()?.errorText || 'failed')); } catch {} });
           try {
