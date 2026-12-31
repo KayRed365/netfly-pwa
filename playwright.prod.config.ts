@@ -18,7 +18,7 @@ import { defineConfig, devices } from '@playwright/test';
  *
  * Ces tests exécutent le build DÉPLOYÉ : il n'y a ni build ni webServer ici.
  */
-const BASE_URL = process.env.PWA_BASE_URL || 'https://netfly-pwa-temp-production.up.railway.app';
+const BASE_URL = process.env.PWA_BASE_URL || 'https://netfly.netflyapp.workers.dev';
 
 export default defineConfig({
   testDir: './e2e/real',
