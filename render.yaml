@@ -18,6 +18,12 @@ services:
         value: "100 per hour"
       - key: FLASK_ENV
         value: production
+      - key: ONYX_API_BASE
+        value: https://onyx-tv-6khy.onrender.com
+      - key: ONYX_RESOLVE_STREAMS
+        value: "1"
+      - key: PUBLIC_API_URL
+        value: https://netfly-api-sio0.onrender.com
 
   - type: web
     name: netfly-bff-cf2
