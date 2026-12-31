@@ -9,8 +9,8 @@ function isPublicHttpsUrl(value) {
   try {
     const u = new URL(value);
     return u.protocol === "https:" &&
-      /^[a-z0-9][a-z0-9.-]*\\.[a-z]{2,}$/i.test(u.hostname) &&
-      !/^(localhost|127\\.|10\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.|169\\.254\\.)/i.test(u.hostname);
+      /^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/i.test(u.hostname) &&
+      !/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|\d|3[01])\.|169\.254\.)/i.test(u.hostname);
   } catch {
     return false;
   }
@@ -42,10 +42,10 @@ export default {
     // object endpoint rather than relaying bytes through the application server.
     if (path === "/pfp" || path.startsWith("/pfp/")) {
       const subPath = path.slice("/pfp".length) || "/catalog.json";
-      if (!/^\\/(?:catalog\\.json|icons\\/[0-9a-fA-F][0-9a-fA-F-]{7,71}\\.(?:png|webp|jpg|jpeg))$/.test(subPath)) {
+      if (!/^\/(?:catalog\.json|icons\/[0-9a-fA-F][0-9a-fA-F-]{7,71}\.(?:png|webp|jpg|jpeg))$/.test(subPath)) {
         return new Response("Not found", { status: 404 });
       }
-      return Response.redirect(env.PFP_BASE.replace(/\\/+$/, "") + subPath, 302);
+      return Response.redirect(env.PFP_BASE.replace(/\/+$/, "") + subPath, 302);
     }
 
     // Public R2 media is served directly by its R2 public domain. This path is
@@ -53,7 +53,7 @@ export default {
     if (path.startsWith("/media/")) {
       const key = path.slice("/media/".length);
       if (!key || key.includes("..")) return new Response("Invalid media key", { status: 400 });
-      return Response.redirect(env.MEDIA_BASE.replace(/\\/+$/, "") + "/" + key + url.search, 302);
+      return Response.redirect(env.MEDIA_BASE.replace(/\/+$/, "") + "/" + key + url.search, 302);
     }
 
     const dynamic = DYNAMIC_EXACT.has(path) || DYNAMIC_PREFIXES.some((prefix) => path.startsWith(prefix));
