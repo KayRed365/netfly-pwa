@@ -161,7 +161,7 @@ jobs:
           [[ "$APK_STATUS" == "200" || "$APK_STATUS" == "206" ]]
           [[ "$EXE_STATUS" == "200" ]]
 
-      - name: Browser playback test — real live HLS in Cloudflare Player
+      - name: Browser playback test — HLS AVC sample in Cloudflare Player
         if: always()
         env:
           PLAYER_URL: https://netfly-player.netflyapp.workers.dev
@@ -172,14 +172,10 @@ jobs:
           node --input-type=module <<'NODE'
           import { chromium } from 'playwright';
           import fs from 'node:fs';
-          const live = JSON.parse(fs.readFileSync('/tmp/netfly-live-stream.json', 'utf8'));
-          // Live URLs are signed and expire after 90 seconds. Resolve again
-          // immediately before playback; never reuse the smoke-test token.
-          const freshResponse = await fetch(process.env.PLAYER_URL + '/api/v2/live/stream/' + encodeURIComponent(live.slug), { signal: AbortSignal.timeout(45000) });
-          const fresh = await freshResponse.json();
-          if (!freshResponse.ok || fresh.ok !== true || !fresh.url) throw new Error('Fresh live resolver failed: HTTP ' + freshResponse.status + ' ' + (fresh.reason || fresh.error || 'no URL'));
-          live.url = fresh.url;
-          console.log('Fresh live URL issued for', live.name, 'via', fresh.active_source?.slug || fresh.source || 'resolver');
+          // Use a public H.264 HLS fixture for deterministic browser decoding.
+          // Live provider resolution (BEIN/DANZ) is tested separately above;
+          // provider-specific HEVC codecs are not available in Linux Chromium.
+          const live = { name: 'Netfly HLS AVC test', url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8' };
           const browser = await chromium.launch({ headless: true, args: ['--autoplay-policy=no-user-gesture-required'] });
           const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
           const errors = [];
