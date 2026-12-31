@@ -92,6 +92,28 @@ jobs:
           fi
           curl -fsS --max-time 60 "$PWA_URL/api/v2/live/channels" -o /tmp/netfly-live.json
           node -e "const j=require('/tmp/netfly-live.json'); const n=(j.all_channels||j.channels||[]).length; if(n<1000) throw new Error('Live catalog too small: '+n); console.log('Live catalog OK:',n,'channels')"
+          node --input-type=module <<'NODE'
+          const base = process.env.PWA_URL;
+          const catalog = JSON.parse(await (await fetch(base + '/api/v2/live/channels')).text());
+          const all = catalog.all_channels || catalog.channels || [];
+          const candidates = all.filter(c => /canal.*sport.*[14]|bein.*sport.*1/i.test(c.name || '') && c.slug).slice(0, 4);
+          if (!candidates.length) throw new Error('No stable sports live channel candidate found');
+          let resolved = null;
+          const failures = [];
+          for (const channel of candidates) {
+            try {
+              const response = await fetch(base + '/api/v2/live/stream/' + encodeURIComponent(channel.slug), { signal: AbortSignal.timeout(35000) });
+              const data = await response.json();
+              if (response.ok && data.ok === true && /^https?:\/\//i.test(data.url || '')) {
+                resolved = { name: channel.name, slug: channel.slug, source: data.active_source?.slug || data.source || 'resolved' };
+                break;
+              }
+              failures.push(channel.name + ': ' + (data.reason || data.error || response.status));
+            } catch (e) { failures.push(channel.name + ': ' + String(e).slice(0, 100)); }
+          }
+          if (!resolved) throw new Error('No real live stream resolved: ' + failures.join(' | '));
+          console.log('Live stream resolver OK:', resolved.name, resolved.slug, resolved.source);
+          NODE
           curl -fsS --max-time 20 "$PLAYER_URL/health" | grep -q '"status":"ok"'
           curl -fsS --max-time 30 "$PLAYER_URL/?embed=player&src=https%3A%2F%2Ftest-streams.mux.dev%2Fx36xhzz%2Fx36xhzz.m3u8&kind=movie" -o /tmp/netfly-player.html
           grep -q "netfly-embed.js" /tmp/netfly-player.html
