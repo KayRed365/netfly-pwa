@@ -1,6 +1,7 @@
 /** Contrat PWA <-> Player-netfly. */
 import { readActive, settingsOf } from '@/lib/profiles';
 
+// The embedded player stays on Cloudflare; do not fall back to the retired Railway host.
 export const PLAYER_URL=((import.meta.env.VITE_PLAYER_URL as string|undefined)||'https://netfly-player.netflyapp.workers.dev').replace(/\/+$/,'');
 export const PLAYER_ORIGIN=(()=>{try{return new URL(PLAYER_URL).origin}catch{return''}})();
 export type BridgeKind='movie'|'episode'|'live'|'trailer'; export interface BridgeSource{url:string;label?:string;lang?:string;quality?:string;referer?:string;
