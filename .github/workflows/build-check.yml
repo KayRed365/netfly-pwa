@@ -125,7 +125,7 @@ jobs:
       - name: Syntax-check Cloudflare Player scripts
         run: |
           set -euo pipefail
-          BASE="https://raw.githubusercontent.com/KayRed365/Player-netfly/deploy/cloudflare-direct-media-2026-12-31/public"
+          BASE="https://raw.githubusercontent.com/KayRed365/Player-netfly/refs/heads/deploy/cloudflare-direct-media-2026-12-31/public"
           curl -fsSL "$BASE/index.html" -o /tmp/player-index.html
           curl -fsSL "$BASE/netfly-live.js" -o /tmp/netfly-live.js
           curl -fsSL "$BASE/netfly-embed.js" -o /tmp/netfly-embed.js
