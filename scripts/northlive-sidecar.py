@@ -107,60 +107,69 @@ class Handler(BaseHTTPRequestHandler):
         # Le Referer est restreint à un host propre (jamais interne).
         ref_host = urllib.parse.urlsplit(ref if "://" in ref else "https://" + ref).hostname or "northlive.lol"
         referer = f"https://{ref_host}/"
-        rng = self.headers.get("Range")
-
-        headers = {"Referer": referer, "Origin": referer.rstrip("/"), "Accept": "*/*"}
-        if rng:
-            headers["Range"] = rng
+        # Le sidecar n'est plus un relais média : aucun Range, segment ou
+        # binaire ne transite par Render. Seuls les manifests HLS texte sont
+        # lus pour vérifier la disponibilité d'une source.
+        path = urllib.parse.urlsplit(url).path.lower()
+        if path.endswith((".ts", ".m4s", ".mp4", ".mp3", ".aac", ".m4a",
+                          ".key", ".jpg", ".jpeg", ".png", ".webp", ".vtt",
+                          ".mpd")):
+            return self._send_json(410, {"ok": False, "error": "media_proxy_disabled"})
+        headers = {
+            "Referer": referer,
+            "Origin": referer.rstrip("/"),
+            "Accept": "application/vnd.apple.mpegurl, application/x-mpegURL, text/plain;q=0.9, */*;q=0.1",
+        }
 
         up = session()
-        # P56 : le handshake TLS (la partie CPU chère) est borné ; le pompage
-        # du corps (I/O) reste hors section critique pour ne pas bloquer les
-        # autres requêtes pendant un transfert long.
         try:
             with UP_SEM:
-                r = up.get(url, headers=headers, timeout=(10, 25), stream=True,
+                r = up.get(url, headers=headers, timeout=(10, 15), stream=True,
                            allow_redirects=True)
         except Exception as e:
             return self._send_json(200, {"ok": False, "error": "upstream_fail",
                                          "reason": str(e)[:200]})
 
-        # Réponse : soit JSON d'erreur (avec le statut amont pour le BFF),
-        # soit stream binaire transparent.
-        if r.status_code >= 400 and r.headers.get("content-length", "0") in ("", "0", "3"):
-            # cas « body '403' » du CDN : renvoyer le diagnostic proprement
-            try:
-                head = r.content[:64]
-            except Exception:
-                head = b""
-            return self._send_json(200, {"ok": False, "error": "upstream_http",
-                                         "status": r.status_code,
-                                         "body_head": head.decode("utf8", "ignore")})
-
-        self.send_response(r.status_code)
-        ctype = r.headers.get("content-type", "application/octet-stream")
-        self.send_header("Content-Type", ctype)
-        clen = r.headers.get("content-length")
-        if clen:
-            self.send_header("Content-Length", clen)
-        if r.headers.get("content-range"):
-            self.send_header("Content-Range", r.headers.get("content-range"))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
         try:
+            if r.status_code >= 400:
+                head = b""
+                try:
+                    head = next(r.iter_content(chunk_size=64), b"")
+                except Exception:
+                    pass
+                return self._send_json(200, {"ok": False, "error": "upstream_http",
+                                             "status": r.status_code,
+                                             "body_head": head.decode("utf8", "ignore")})
+            ctype = (r.headers.get("content-type") or "").lower()
+            if not any(x in ctype for x in (
+                "mpegurl", "m3u", "text/plain", "text/html", "application/json"
+            )):
+                # Certains nœuds annoncent le manifeste comme octet-stream :
+                # on n'autorise ce cas que si le début du corps est #EXTM3U.
+                first = next(r.iter_content(chunk_size=64 * 1024), b"")
+                if b"#EXTM3U" not in first[:512]:
+                    return self._send_json(410, {"ok": False, "error": "media_proxy_disabled"})
+                chunks = [first]
+            else:
+                chunks = []
+            total = sum(len(x) for x in chunks)
             for chunk in r.iter_content(chunk_size=64 * 1024):
-                if chunk:
-                    self.wfile.write(chunk)
-        except (BrokenPipeError, ConnectionResetError):
-            pass  # le lecteur a avorté : flux live, on coupe proprement
-        except Exception as e:
-            # Phase 3.4 : timeout lecture amont (nœud lent) ou erreur de
-            # transfert — la réponse déjà commencée ne peut pas être remplacée
-            # par un statut propre ; on TERMINE le corps ici (le BFF en
-            # chunked la retransmet tronquée et le player retentera le segment).
-            sys.stdout.write("[nl-sidecar] stream coupé: %s\n" % (str(e)[:120]))
-            sys.stdout.flush()
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > 2 * 1024 * 1024:
+                    return self._send_json(413, {"ok": False, "error": "manifest_too_large"})
+                chunks.append(chunk)
+            body = b"".join(chunks)
+            if b"#EXTM3U" not in body[:512]:
+                return self._send_json(415, {"ok": False, "error": "manifest_required"})
+            self.send_response(r.status_code)
+            self.send_header("Content-Type", "application/vnd.apple.mpegurl")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
         finally:
             try:
                 r.close()
