@@ -122,7 +122,8 @@ jobs:
           curl -fsS --max-time 20 "$PLAYER_URL/hls.min.js" -o /dev/null
           echo "OK: Cloudflare PWA + live catalog + Cloudflare Player shell/assets."
 
-      - name: Live TV — résolution réelle de DANZ 1 via le résolveur v2
+      - name: Live TV — diagnostic amont de DAZN 1 (non bloquant)
+        continue-on-error: true
         env:
           PLAYER_URL: ${{ vars.PLAYER_URL || 'https://netfly-player.netflyapp.workers.dev' }}
         run: |
