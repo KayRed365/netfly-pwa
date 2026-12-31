@@ -1,0 +1,47 @@
+services:
+  - type: web
+    name: netfly-api
+    runtime: python
+    repo: https://github.com/KayRed365/netfly
+    branch: deploy/render-cloudflare-2026-12-31
+    region: frankfurt
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --workers 1 --threads 4 --timeout 120
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.0"
+      - key: API_KEY
+        generateValue: true
+      - key: RATE_LIMIT
+        value: "100 per hour"
+      - key: FLASK_ENV
+        value: production
+
+  - type: web
+    name: netfly-bff-cf2
+    runtime: node
+    repo: https://github.com/KayRed365/netfly-pwa
+    branch: deploy/cloudflare-media-plane-2026-12-31
+    region: frankfurt
+    plan: free
+    buildCommand: npm ci && npm run build && python3 -m venv .nl-venv && .nl-venv/bin/pip install --no-cache-dir curl_cffi
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: API_UPSTREAM
+        value: https://netfly-api-sio0.onrender.com
+      - key: API_KEY
+        fromService:
+          type: web
+          name: netfly-api
+          envVarKey: API_KEY
+      - key: PFP_BASE
+        value: https://pub-3ba022b187ce417b91ce25d44f6798fd.r2.dev
+      - key: NL_PYTHON
+        value: .nl-venv/bin/python
+      - key: NODE_VERSION
+        value: "22.12.0"
+      - key: PYTHON_VERSION
+        value: "3.11.0"
