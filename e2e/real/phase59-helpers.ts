@@ -113,7 +113,7 @@ export async function openFiche(page: Page, query: string): Promise<FicheOpen> {
   return { skip: '', token: String(first.id), title };
 }
 
-export const PWA_URL = (): string => process.env.PWA_BASE_URL || 'https://netfly-pwa-temp-production.up.railway.app';
+export const PWA_URL = (): string => process.env.PWA_BASE_URL || 'https://netfly.netflyapp.workers.dev';
 
 /** La fiche est rendue (h1 présent) — sinon skip justifié (prod dégradée). */
 export async function expectFiche(page: Page, title: string): Promise<void> {
