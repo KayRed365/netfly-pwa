@@ -113,6 +113,7 @@ jobs:
           }
           if (!resolved) throw new Error('No real live stream resolved: ' + failures.join(' | '));
           console.log('Live stream resolver OK:', resolved.name, resolved.slug, resolved.source);
+          await (await import('node:fs/promises')).writeFile('/tmp/netfly-live-stream.json', JSON.stringify(resolved));
           NODE
           curl -fsS --max-time 20 "$PLAYER_URL/health" | grep -q '"status":"ok"'
           curl -fsS --max-time 30 "$PLAYER_URL/?embed=player&src=https%3A%2F%2Ftest-streams.mux.dev%2Fx36xhzz%2Fx36xhzz.m3u8&kind=movie" -o /tmp/netfly-player.html
@@ -120,6 +121,44 @@ jobs:
           curl -fsS --max-time 20 "$PLAYER_URL/netfly-embed.js" -o /dev/null
           curl -fsS --max-time 20 "$PLAYER_URL/hls.min.js" -o /dev/null
           echo "OK: Cloudflare PWA + live catalog + Cloudflare Player shell/assets."
+
+      - name: Browser playback test — real live HLS in Cloudflare Player
+        timeout-minutes: 8
+        env:
+          PLAYER_URL: https://netfly-player.netflyapp.workers.dev
+        run: |
+          set -euo pipefail
+          npm install --no-save --no-audit --no-fund playwright@1.57.0
+          npx playwright install --with-deps chromium
+          node --input-type=module <<'NODE'
+          import { chromium } from 'playwright';
+          import fs from 'node:fs';
+          const live = JSON.parse(fs.readFileSync('/tmp/netfly-live-stream.json', 'utf8'));
+          const browser = await chromium.launch({ headless: true, args: ['--autoplay-policy=no-user-gesture-required'] });
+          const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+          const errors = [];
+          page.on('pageerror', e => errors.push('pageerror: ' + e.message));
+          page.on('console', m => { if (m.type() === 'error') errors.push(m.text().slice(0, 160)); });
+          page.on('requestfailed', r => { try { errors.push(new URL(r.url()).hostname + ': ' + (r.failure()?.errorText || 'failed')); } catch {} });
+          try {
+            const url = process.env.PLAYER_URL + '/?embed=player&kind=live&title=' + encodeURIComponent(live.name) + '&src=' + encodeURIComponent(live.url);
+            const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+            if (!response || !response.ok()) throw new Error('Player page HTTP ' + (response?.status() ?? 'no response'));
+            await page.waitForSelector('#v', { timeout: 20000 });
+            await page.evaluate(async () => { const v = document.querySelector('#v'); if (v?.paused) await v.play().catch(() => {}); });
+            await page.waitForFunction(() => {
+              const v = document.querySelector('#v');
+              return !!v && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0 && !v.paused && v.currentTime > 0;
+            }, null, { timeout: 90000 });
+            const state = await page.evaluate(() => { const v = document.querySelector('#v'); return { width: v.videoWidth, height: v.videoHeight, currentTime: v.currentTime, readyState: v.readyState, paused: v.paused }; });
+            console.log('REAL LIVE VIDEO PLAYING:', JSON.stringify(state));
+          } catch (e) {
+            const state = await page.evaluate(() => { const v = document.querySelector('#v'); return v ? { error: v.error?.code || null, networkState: v.networkState, readyState: v.readyState, paused: v.paused, currentTime: v.currentTime, width: v.videoWidth, height: v.videoHeight } : { videoElement: false }; }).catch(() => ({}));
+            console.error('LIVE VIDEO FAILED:', JSON.stringify(state));
+            console.error('PLAYER ERRORS:', errors.slice(0, 12));
+            throw e;
+          } finally { await browser.close(); }
+          NODE
 
       - name: Le banc d'essai est absent de la production
         run: |
