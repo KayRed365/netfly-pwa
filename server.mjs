@@ -3031,7 +3031,7 @@ const SPORTSDB_CACHE_TTL = 10 * 60_000;
 const SPORTSDB_STALE_TTL = 90 * 60_000;
 // Clé publique « 123 » : espacement global pour éviter les 429 à froid après
 // un redémarrage Render. Les pipelines hot-events et recaps partagent la file.
-const SPORTSDB_MIN_INTERVAL_MS = 1_200;
+const SPORTSDB_MIN_INTERVAL_MS = 6_500; // < 10 appels/min, marge sous la limite observée
 let sportsdbQueue = Promise.resolve();
 let sportsdbLastStart = 0;
 function sportsdbStamp() {
