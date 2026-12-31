@@ -173,7 +173,7 @@ export interface InstallProgress {
   error?: string;
 }
 
-const LANGS = ['fr', 'en'];
+// Empty means all plugin languages; source preference is applied at ranking time.\nconst LANGS: string[] = [];
 const TYPES = ['Movie', 'TvSeries', 'Anime'];
 
 export const nativeExt = {
