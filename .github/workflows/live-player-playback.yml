@@ -75,7 +75,7 @@ jobs:
             await page.waitForFunction(() => {
               const v = document.querySelector('#v');
               return !!v && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0 && !v.paused && v.currentTime > 0;
-            }, { timeout: 90000 });
+            }, null, { timeout: 90000 });
             const result = await page.evaluate(() => {
               const v = document.querySelector('#v');
               return { width: v.videoWidth, height: v.videoHeight, currentTime: v.currentTime, readyState: v.readyState, paused: v.paused };
