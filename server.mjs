@@ -2465,7 +2465,10 @@ async function nlPlayVariant(token, variantSlug, { validate = true, attempts = 2
       const head = m3u8buf.subarray(0, 512).toString('utf8');
       if (!/#EXTM3U/.test(head)) {
         const contentType = r.headers?.get?.('content-type') || 'unknown';
-        const htmlTitle = /<title[^>]*>([^<]*)<\/title>/i.exec(head)?.[1]?.trim().slice(0, 60) || '';
+        const titleStart = head.toLowerCase().indexOf('<title');
+        const titleOpen = titleStart >= 0 ? head.indexOf('>', titleStart) : -1;
+        const titleClose = titleOpen >= 0 ? head.toLowerCase().indexOf('</title>', titleOpen + 1) : -1;
+        const htmlTitle = titleClose > titleOpen ? head.slice(titleOpen + 1, titleClose).trim().slice(0, 60) : '';
         const hint = htmlTitle ? ': ' + htmlTitle : '';
         last = { ok: false, url, reason: 'réponse non-m3u8 (' + contentType + hint + ')' };
         continue;
