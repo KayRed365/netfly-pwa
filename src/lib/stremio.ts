@@ -43,7 +43,7 @@ export async function resolveImdbId(
   if (!title) return null;
   const q = new URLSearchParams({ q: title.slice(0, 80) });
   if (opts.year) q.set('year', String(opts.year));
-  if (opts.kind) q.set('kind', opts.kind === 'episode' ? 'series' : opts.kind);
+  if (opts.kind) q.set('kind', opts.kind);
   try {
     const r = await fetch(`${BFF}/imdb-suggest?${q.toString()}`, { signal: AbortSignal.timeout(12_000) });
     if (!r.ok) return null;
