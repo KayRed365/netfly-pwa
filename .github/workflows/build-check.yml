@@ -142,6 +142,8 @@ jobs:
           page.on('requestfailed', r => { try { errors.push(new URL(r.url()).hostname + ': ' + (r.failure()?.errorText || 'failed')); } catch {} });
           try {
             const url = process.env.PLAYER_URL + '/?embed=player&kind=live&title=' + encodeURIComponent(live.name) + '&src=' + encodeURIComponent(live.url);
+            const intended = new URL(url);
+            console.log('PLAYER REQUEST:', intended.pathname, 'queryKeys=' + [...intended.searchParams.keys()].join(','));
             const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
             const landed = new URL(page.url());
             console.log('PLAYER PAGE:', landed.pathname, 'queryKeys=' + [...landed.searchParams.keys()].join(','));
