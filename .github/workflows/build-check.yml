@@ -3,7 +3,7 @@ name: build-check
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, deploy/cloudflare-media-plane-2026-12-31]
 
 concurrency:
   group: build-check-${{ github.ref }}
@@ -58,6 +58,46 @@ jobs:
             echo "ECHEC: pb-windowed absent de dist/assets"
             exit 1
           fi
+
+      - name: Vérifier que le lecteur est compilé vers Cloudflare (pas Railway)
+        run: |
+          set -euo pipefail
+          grep -rl "https://netfly-player.netflyapp.workers.dev" dist/assets >/dev/null
+          if grep -rl "netfly-player-production.up.railway.app" dist/assets >/dev/null; then
+            echo "::error::Ancienne URL Railway encore présente dans le bundle."
+            exit 1
+          fi
+          echo "OK: le bundle embarque le lecteur Cloudflare."
+
+      - name: Smoke test production Cloudflare — PWA, catalogue live et Player
+        env:
+          PWA_URL: https://netfly.netflyapp.workers.dev
+          PLAYER_URL: https://netfly-player.netflyapp.workers.dev
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 36); do
+            code="$(curl -sS -o /tmp/netfly-health.json -w '%{http_code}' --max-time 15 "$PWA_URL/health" || true)"
+            if [ "$code" = "200" ] && grep -q '"status":"ok"' /tmp/netfly-health.json; then break; fi
+            sleep 10
+          done
+          test "${code:-}" = "200"
+          curl -fsS --max-time 45 "$PWA_URL/" -o /tmp/netfly-index.html
+          ASSET="$(grep -oE '/assets/[^" ]+\.js' /tmp/netfly-index.html | head -n 1)"
+          test -n "$ASSET"
+          curl -fsS --max-time 45 "$PWA_URL$ASSET" -o /tmp/netfly-app.js
+          grep -q "https://netfly-player.netflyapp.workers.dev" /tmp/netfly-app.js
+          if grep -q "netfly-player-production.up.railway.app" /tmp/netfly-app.js; then
+            echo "::error::Production bundle still points at Railway."
+            exit 1
+          fi
+          curl -fsS --max-time 60 "$PWA_URL/api/v2/live/channels" -o /tmp/netfly-live.json
+          node -e "const j=require('/tmp/netfly-live.json'); const n=(j.all_channels||j.channels||[]).length; if(n<1000) throw new Error('Live catalog too small: '+n); console.log('Live catalog OK:',n,'channels')"
+          curl -fsS --max-time 20 "$PLAYER_URL/health" | grep -q '"status":"ok"'
+          curl -fsS --max-time 30 "$PLAYER_URL/?embed=player&src=https%3A%2F%2Ftest-streams.mux.dev%2Fx36xhzz%2Fx36xhzz.m3u8&kind=movie" -o /tmp/netfly-player.html
+          grep -q "netfly-embed.js" /tmp/netfly-player.html
+          curl -fsS --max-time 20 "$PLAYER_URL/netfly-embed.js" -o /dev/null
+          curl -fsS --max-time 20 "$PLAYER_URL/hls.min.js" -o /dev/null
+          echo "OK: Cloudflare PWA + live catalog + Cloudflare Player shell/assets."
 
       - name: Le banc d'essai est absent de la production
         run: |
