@@ -122,6 +122,30 @@ jobs:
           curl -fsS --max-time 20 "$PLAYER_URL/hls.min.js" -o /dev/null
           echo "OK: Cloudflare PWA + live catalog + Cloudflare Player shell/assets."
 
+      - name: Live TV — résolution réelle de DANZ 1 via le résolveur v2
+        env:
+          PLAYER_URL: ${{ vars.PLAYER_URL || 'https://netfly-player.netflyapp.workers.dev' }}
+        run: |
+          node --input-type=module <<'NODE'
+          const base = (process.env.PLAYER_URL || 'https://netfly-player.netflyapp.workers.dev').replace(/\\/$/, '');
+          const channelsResponse = await fetch(base + '/api/v2/live/channels?limit=0&adult=0&status=default&v=2', { signal: AbortSignal.timeout(45000) });
+          if (!channelsResponse.ok) throw new Error('Live catalogue HTTP ' + channelsResponse.status);
+          const payload = await channelsResponse.json();
+          const all = Array.isArray(payload.all_channels) ? payload.all_channels : Object.values(payload.categories || {}).flat();
+          const matches = all.filter(c => /danz|dazn/i.test(c.name || ''));
+          console.log('DANZ catalogue matches:', JSON.stringify(matches.map(c => ({name:c.name,slug:c.slug||c.id,source:c.source,variants:c.sources?.length||0}))));
+          const channel = matches.find(c => /(?:danz|dazn)\\s*1\\b/i.test(c.name || ''));
+          if (!channel) throw new Error('DANZ 1 absent du catalogue live');
+          const slug = String(channel.slug || channel.id || channel.newsid || '');
+          if (!slug) throw new Error('DANZ 1 sans identifiant stable');
+          const response = await fetch(base + '/api/v2/live/stream/' + encodeURIComponent(slug), { signal: AbortSignal.timeout(60000) });
+          if (!response.ok) throw new Error('DANZ 1 resolver HTTP ' + response.status);
+          const result = await response.json();
+          const url = result.url || result.active_source?.player_url || '';
+          console.log('DANZ 1 resolver:', JSON.stringify({ok:result.ok,hasUrl:!!url,host:url?new URL(url).hostname:null,active:result.active_source?.label||null,sources:(result.sources||[]).map(s=>({label:s.label,ok:s.ok,reason:s.reason}))}));
+          if (!result.ok || !url) throw new Error('DANZ 1: aucune source lisible retournée');
+          NODE
+
       - name: Browser playback test — real live HLS in Cloudflare Player
         env:
           PLAYER_URL: https://netfly-player.netflyapp.workers.dev
