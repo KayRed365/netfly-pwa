@@ -143,6 +143,8 @@ jobs:
           try {
             const url = process.env.PLAYER_URL + '/?embed=player&kind=live&title=' + encodeURIComponent(live.name) + '&src=' + encodeURIComponent(live.url);
             const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+            const landed = new URL(page.url());
+            console.log('PLAYER PAGE:', landed.pathname, 'queryKeys=' + [...landed.searchParams.keys()].join(','));
             if (!response || !response.ok()) throw new Error('Player page HTTP ' + (response?.status() ?? 'no response'));
             await page.waitForSelector('#v', { timeout: 20000 });
             await page.evaluate(async () => { const v = document.querySelector('#v'); if (v?.paused) await v.play().catch(() => {}); });
