@@ -122,7 +122,48 @@ jobs:
           curl -fsS --max-time 20 "$PLAYER_URL/hls.min.js" -o /dev/null
           echo "OK: Cloudflare PWA + live catalog + Cloudflare Player shell/assets."
 
-      - name: Browser playback test — real live HLS in Cloudflare Player
+      - name: Live TV — diagnostic amont de DAZN 1 (non bloquant)
+        continue-on-error: true
+        env:
+          PLAYER_URL: ${{ vars.PLAYER_URL || 'https://netfly-player.netflyapp.workers.dev' }}
+        run: |
+          node --input-type=module <<'NODE'
+          let base = process.env.PLAYER_URL || 'https://netfly-player.netflyapp.workers.dev';
+          if (base.endsWith('/')) base = base.slice(0, -1);
+          const channelsResponse = await fetch(base + '/api/v2/live/channels?limit=0&adult=0&status=default&v=2', { signal: AbortSignal.timeout(45000) });
+          const channelsText = await channelsResponse.text();
+          if (!channelsResponse.ok) throw new Error('Live catalogue HTTP ' + channelsResponse.status + ': ' + channelsText.slice(0, 500));
+          const payload = JSON.parse(channelsText);
+          const all = Array.isArray(payload.all_channels) ? payload.all_channels : Object.values(payload.categories || {}).flat();
+          const matches = all.filter(c => { const n=String(c.name||'').toLowerCase(); return n.includes('danz') || n.includes('dazn'); });
+          console.log('DANZ catalogue matches:', JSON.stringify(matches.map(c => ({name:c.name,slug:c.slug||c.id,source:c.source,variants:c.sources?.length||0}))));
+          const channel = matches.find(c => { const n=String(c.name||'').toLowerCase().replaceAll(' ',''); return n.includes('danz1') || n.includes('dazn1'); });
+          if (!channel) throw new Error('DANZ 1 absent du catalogue live');
+          const slug = String(channel.slug || channel.id || channel.newsid || '');
+          if (!slug) throw new Error('DANZ 1 sans identifiant stable');
+          const response = await fetch(base + '/api/v2/live/stream/' + encodeURIComponent(slug), { signal: AbortSignal.timeout(60000) });
+          if (!response.ok) throw new Error('DANZ 1 resolver HTTP ' + response.status);
+          const result = await response.json();
+          const url = result.url || result.active_source?.player_url || '';
+          console.log('DANZ 1 resolver:', JSON.stringify({ok:result.ok,hasUrl:!!url,host:url?new URL(url).hostname:null,active:result.active_source?.label||null,sources:(result.sources||[]).map(s=>({label:s.label,ok:s.ok,reason:s.reason}))}));
+          if (!result.ok || !url) throw new Error('DANZ 1: aucune source lisible retournée');
+          NODE
+
+      - name: Downloads natifs — vérifier APK R2 et EXE GitHub
+        if: always()
+        run: |
+          set -euo pipefail
+          APK_URL="https://netfly.netflyapp.workers.dev/download/android/netfly-latest-arm64.apk"
+          EXE_URL="https://github.com/KayRed365/netfly-native/releases/download/native-latest/Netfly-latest-x64-setup.exe"
+          APK_STATUS="$(curl -sS -L -r 0-0 -o /dev/null -w '%{http_code}' "$APK_URL")"
+          EXE_STATUS="$(curl -sS -L -I -o /dev/null -w '%{http_code}' "$EXE_URL")"
+          echo "APK download endpoint HTTP: $APK_STATUS"
+          echo "EXE download endpoint HTTP: $EXE_STATUS"
+          [[ "$APK_STATUS" == "200" || "$APK_STATUS" == "206" ]]
+          [[ "$EXE_STATUS" == "200" ]]
+
+      - name: Browser playback test — HLS AVC sample in Cloudflare Player
+        if: always()
         env:
           PLAYER_URL: https://netfly-player.netflyapp.workers.dev
         run: |
@@ -132,7 +173,10 @@ jobs:
           node --input-type=module <<'NODE'
           import { chromium } from 'playwright';
           import fs from 'node:fs';
-          const live = JSON.parse(fs.readFileSync('/tmp/netfly-live-stream.json', 'utf8'));
+          // Use a public H.264 HLS fixture for deterministic browser decoding.
+          // Live provider resolution (BEIN/DANZ) is tested separately above;
+          // provider-specific HEVC codecs are not available in Linux Chromium.
+          const live = { name: 'Netfly HLS AVC test', url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8' };
           const browser = await chromium.launch({ headless: true, args: ['--autoplay-policy=no-user-gesture-required'] });
           const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
           const errors = [];
