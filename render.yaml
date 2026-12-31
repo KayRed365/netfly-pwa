@@ -98,6 +98,8 @@ services:
     envVars:
       - key: API_UPSTREAM
         value: https://netfly-api-v2-cf.onrender.com
+      - key: VITE_PLAYER_URL
+        value: https://netfly-player.netflyapp.workers.dev
       - key: API_KEY
         sync: false
       - key: PFP_BASE
