@@ -1,0 +1,37 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "netfly",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-31",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/api/*",
+      "/vstream*",
+      "/pfp*",
+      "/media/*",
+      "/health",
+      "/ready",
+      "/probe",
+      "/extract",
+      "/plugin-*",
+      "/audio-*",
+      "/audio-stream/*",
+      "/stremio-streams",
+      "/imdb-suggest",
+      "/download/android/*"
+    ]
+  },
+  "vars": {
+    "BFF_ORIGIN": "https://netfly-bff-cf.onrender.com",
+    "PFP_BASE": "https://pub-3ba022b187ce417b91ce25d44f6798fd.r2.dev",
+    "MEDIA_BASE": "https://pub-5bcca5c879a14a0ab62baf6876cf9693.r2.dev"
+  },
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 0.1,
+    "logs": { "enabled": true, "invocation_logs": true },
+    "traces": { "enabled": true, "head_sampling_rate": 0.1 }
+  }
+}
