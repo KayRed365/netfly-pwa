@@ -1,7 +1,7 @@
 /** Phase 3.4 Bloc B — preuve PREVIEW dégradée : au repos absente du DOM, au
  * survol montée via le proxy (fondu 0,7 s + dégradé). Capture en 2 temps. */
 import { chromium } from 'playwright';
-const BASE = process.argv[2] || 'https://netfly-pwa-temp-production.up.railway.app';
+const BASE = process.argv[2] || 'https://netfly.netflyapp.workers.dev';
 const OUT = '/tmp/p34-ui-prod';
 const browser = await chromium.launch({ headless: true });
 const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
