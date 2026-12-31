@@ -130,8 +130,9 @@ jobs:
           let base = process.env.PLAYER_URL || 'https://netfly-player.netflyapp.workers.dev';
           if (base.endsWith('/')) base = base.slice(0, -1);
           const channelsResponse = await fetch(base + '/api/v2/live/channels?limit=0&adult=0&status=default&v=2', { signal: AbortSignal.timeout(45000) });
-          if (!channelsResponse.ok) throw new Error('Live catalogue HTTP ' + channelsResponse.status);
-          const payload = await channelsResponse.json();
+          const channelsText = await channelsResponse.text();
+          if (!channelsResponse.ok) throw new Error('Live catalogue HTTP ' + channelsResponse.status + ': ' + channelsText.slice(0, 500));
+          const payload = JSON.parse(channelsText);
           const all = Array.isArray(payload.all_channels) ? payload.all_channels : Object.values(payload.categories || {}).flat();
           const matches = all.filter(c => { const n=String(c.name||'').toLowerCase(); return n.includes('danz') || n.includes('dazn'); });
           console.log('DANZ catalogue matches:', JSON.stringify(matches.map(c => ({name:c.name,slug:c.slug||c.id,source:c.source,variants:c.sources?.length||0}))));
@@ -148,6 +149,7 @@ jobs:
           NODE
 
       - name: Downloads natifs — vérifier APK R2 et EXE GitHub
+        if: always()
         run: |
           set -euo pipefail
           APK_URL="https://netfly.netflyapp.workers.dev/download/android/netfly-latest-arm64.apk"
@@ -160,6 +162,7 @@ jobs:
           [[ "$EXE_STATUS" == "200" ]]
 
       - name: Browser playback test — real live HLS in Cloudflare Player
+        if: always()
         env:
           PLAYER_URL: https://netfly-player.netflyapp.workers.dev
         run: |
