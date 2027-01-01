@@ -974,6 +974,9 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     // fraîche au BFF jusqu'à trois fois avant d'afficher l'échec final.
     if(kind==='live'&&onRetry&&liveReconnectsRef.current<3){
       liveReconnectsRef.current+=1;
+      // Même garde que le watchdog : attendre la fin de la résolution fraîche
+      // avant de compter une nouvelle tentative.
+      liveLastActivityRef.current=Date.now();
       setLiveReconnecting(true);setLiveExhausted(false);setFailed(false);
       try{
         sessionStorage.setItem(liveRetryKeyRef.current,String(liveReconnectsRef.current));
