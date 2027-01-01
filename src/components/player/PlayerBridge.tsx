@@ -174,11 +174,13 @@ type View='player'|'embed'|'extract'|'probe';
 export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,description,poster,onClose,onProgress,onEnded,onWatchParty,frameRef,onMessage,inline,onRetry,titleToken,season,episode,hasNext,onNextEpisode,loading,pipActive,pipStyle,pipDrag,onPipToggle,onEnterPip}:Props){
   const ownRef=useRef<HTMLIFrameElement|null>(null),ref=frameRef??ownRef;
   const torrentPlayIdRef=useRef<string|null>(null);
+  const torrentFileNameRef=useRef<string|null>(null);
   const torrentHeartbeatRef=useRef<number|null>(null);
   useEffect(()=>()=>{
     if(torrentHeartbeatRef.current!==null)window.clearInterval(torrentHeartbeatRef.current);
     const playId=torrentPlayIdRef.current;
     torrentPlayIdRef.current=null;
+    torrentFileNameRef.current=null;
     if(playId)void stopTorrentPlay(playId).catch(error=>console.warn('[torrent] arrêt session PLAY échoué',error));
   },[]);
   // CHANTIER 4 (QA 2026-12) : sources issues des plugins .cs3 du profil
@@ -767,6 +769,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         if(torrentHeartbeatRef.current!==null)window.clearInterval(torrentHeartbeatRef.current);
         if(torrentPlayIdRef.current&&torrentPlayIdRef.current!==got.playId)void stopTorrentPlay(torrentPlayIdRef.current).catch(()=>{});
         torrentPlayIdRef.current=got.playId;
+        torrentFileNameRef.current=prepared.fileName;
         void heartbeatTorrentPlay(got.playId).catch(error=>console.warn('[torrent] heartbeat initial échoué',error));
         torrentHeartbeatRef.current=window.setInterval(()=>{void heartbeatTorrentPlay(got.playId).catch(error=>console.warn('[torrent] heartbeat échoué',error));},10_000);
         logDiag('torrent', 'torrent_prepare → ready', { playId: got.playId, torrentId: got.torrentId, file: prepared.fileName, fileIndex: prepared.fileIndex, streamUrl: got.streamUrl.slice(0, 60) });
@@ -1050,7 +1053,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         if(declared&&Math.abs(declared-h)>Math.max(48,Math.round(declared*0.12))){
           console.warn(`[quality-mismatch] source=${cur.label||''} url=${cur.url} label=${declared}p actual=${h}p`);
         }
-        pushSources();}break;}case'pick':{const i=Number(m.i);if(Number.isFinite(i)&&i>=0&&i<list.length)go(i);break;}case'skip-need':answerSkip(Number(m.d)||0);seekOnSkipRequested(Number(m.d)||0);break;case'subtitle-need':answerSubtitles();break;case'audio-need':answerAudio();break;case'sub-prefs':persistSubPrefs(m as {offset?:unknown;posX?:unknown;posY?:unknown});break;case'next-episode':onNextEpisode?.();break;case'watchparty':onWatchParty?.();break;case'seek-start':seekOnSeekStart(Number(m.t)||0);break;case'first-frame':ttffOnFirstFrame(Number(m.ms)||0,(m.live?'live':'vod'));break;case'progress':keepTime(m.t);if(kind==='live')liveLastActivityRef.current=Date.now();seekOnProgress(Number(m.t)||0);onProgress?.(Number(m.t)||0,(m.d as number|null)??null);break;case'seeked':case'pause':keepTime(m.t);if(m.netfly!=='pause')seekOnSeeked(Number(m.t)||0);if(m.netfly==='pause'){pausedRef.current=true;audioCtlRef.current?.pause();}else{pausedRef.current=false;audioCtlRef.current?.seek(Number(m.t)||undefined);}break;case'ended':audioCtlRef.current?.stop();onEnded?.();break;case'error':audioCtlRef.current?.pause();keepTime(m.t);if(pausedRef.current){console.warn('[error] ignoré pendant la pause (stall réseau) — le lecteur n\'est pas réinitialisé');break;}{const cur=list[idxRef.current];if(cur){markDeadVerified(cur.url);console.warn(`[play-fail] source=${cur.label||'Source '+(idxRef.current+1)} url=${cur.url} status=${(m as {code?:string}).code||''} reason=player-media-error`);}}seekOnError();if(viewRef.current==='player')next();break;case'close':onClose();break;}};window.addEventListener('message',onMsg);return()=>window.removeEventListener('message',onMsg);
+        pushSources();}break;}case'pick':{const i=Number(m.i);if(Number.isFinite(i)&&i>=0&&i<list.length)go(i);break;}case'skip-need':answerSkip(Number(m.d)||0);seekOnSkipRequested(Number(m.d)||0);break;case'subtitle-need':answerSubtitles();break;case'audio-need':answerAudio();break;case'sub-prefs':persistSubPrefs(m as {offset?:unknown;posX?:unknown;posY?:unknown});break;case'next-episode':onNextEpisode?.();break;case'watchparty':onWatchParty?.();break;case'seek-start':seekOnSeekStart(Number(m.t)||0);break;case'first-frame':ttffOnFirstFrame(Number(m.ms)||0,(m.live?'live':'vod'));break;case'progress':keepTime(m.t);if(kind==='live')liveLastActivityRef.current=Date.now();seekOnProgress(Number(m.t)||0);onProgress?.(Number(m.t)||0,(m.d as number|null)??null);break;case'seeked':case'pause':keepTime(m.t);if(m.netfly!=='pause')seekOnSeeked(Number(m.t)||0);if(m.netfly==='pause'){pausedRef.current=true;audioCtlRef.current?.pause();}else{pausedRef.current=false;audioCtlRef.current?.seek(Number(m.t)||undefined);}break;case'ended':audioCtlRef.current?.stop();onEnded?.();break;case'error':audioCtlRef.current?.pause();keepTime(m.t);if(pausedRef.current){console.warn('[error] ignoré pendant la pause (stall réseau) — le lecteur n\'est pas réinitialisé');break;}{const cur=list[idxRef.current];if(cur){markDeadVerified(cur.url);if(isLoopbackStream(cur.url)){const file=torrentFileNameRef.current||'unknown';const format=String(m.format||file.split('.').pop()||'unknown');logDiag('torrent','media_error',{code:String(m.detail||m.code||''),format,file,message:String(m.message||''),networkState:m.networkState,readyState:m.readyState,videoWidth:m.videoWidth,videoHeight:m.videoHeight,src:String(m.src||'').slice(0,160)});}console.warn(`[play-fail] source=${cur.label||'Source '+(idxRef.current+1)} url=${cur.url} status=${(m as {code?:string}).code||''} reason=player-media-error`);}}seekOnError();if(viewRef.current==='player')next();break;case'close':onClose();break;}};window.addEventListener('message',onMsg);return()=>window.removeEventListener('message',onMsg);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[]);
   // CHANTIER 1 : en mode PiP flottant (pipActive), PAS de verrou de scroll ni
