@@ -104,7 +104,11 @@ async function invokeWithTimeout<T>(cmd: string, args: Record<string, unknown>, 
   }
 }
 
-async function searchInstalled(plugins: InstalledPlugin[], query: string): Promise<NativeSearchHit[]> {
+async function searchInstalled(
+  plugins: InstalledPlugin[],
+  query: string,
+  onHit?: (hit: NativeSearchHit) => void,
+): Promise<NativeSearchHit[]> {
   const t = tauri();
   if (!t?.event?.listen) return [];
   const android = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
@@ -113,7 +117,10 @@ async function searchInstalled(plugins: InstalledPlugin[], query: string): Promi
   // silently dropping valid providers on slower phones.
   const perPluginTimeoutMs = android ? 20_000 : 5_000;
   const commandWaitMs = perPluginTimeoutMs + 1_500;
+  const startedAt = Date.now();
   const found: NativeSearchHit[] = [];
+  const seen = new Set<string>();
+  const perPlugin = new Set<string>();
   const byName = new Map(plugins.map((p) => [p.name, p]));
   let off: (() => void) | null = null;
   try {
@@ -122,9 +129,17 @@ async function searchInstalled(plugins: InstalledPlugin[], query: string): Promi
       const pluginName = payload.plugin || '';
       const plugin = byName.get(pluginName) || plugins.find((p) => p.name === pluginName);
       if (!plugin?.installedPath) return;
-      for (const r of payload.results || []) {
+      const results = payload.results || [];
+      console.info(`[plugin-search] ${plugin.name} -> ${results.length} résultat(s) en ${Date.now() - startedAt}ms`);
+      for (const r of results) {
         const data = String(r.data || r.url || '');
-        if (data) found.push({ plugin: plugin.name, pluginPath: plugin.installedPath, data, name: String(r.name || r.title || data) });
+        const key = `${plugin.installedPath}|${data}`;
+        if (!data || seen.has(key) || perPlugin.has(plugin.installedPath)) continue;
+        seen.add(key);
+        perPlugin.add(plugin.installedPath);
+        const hit = { plugin: plugin.name, pluginPath: plugin.installedPath, data, name: String(r.name || r.title || data) };
+        found.push(hit);
+        try { onHit?.(hit); } catch (error) { console.warn(`[plugin-search] onHit ${plugin.name}:`, error); }
       }
     });
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -137,15 +152,7 @@ async function searchInstalled(plugins: InstalledPlugin[], query: string): Promi
       new Promise((resolve) => { timer = setTimeout(resolve, commandWaitMs); }),
     ]).catch(() => undefined).finally(() => { if (timer !== undefined) clearTimeout(timer); });
   } finally { off?.(); }
-  const seen = new Set<string>();
-  const perPlugin = new Map<string, NativeSearchHit>();
-  for (const hit of found) {
-    const key = `${hit.pluginPath}|${hit.data}`;
-    if (seen.has(key) || perPlugin.has(hit.pluginPath)) continue;
-    seen.add(key);
-    perPlugin.set(hit.pluginPath, hit);
-  }
-  return [...perPlugin.values()].slice(0, plugins.length);
+  return found;
 }
 
 function nativeSearchCacheKey(query: { title: string; originalTitle?: string; season?: number; episode?: number }, selected: InstalledPlugin[]): string {
@@ -290,12 +297,24 @@ export async function nativeDirectSources(query: { title: string; originalTitle?
   for (const term of terms.slice(0, 2)) {
     for (let offset = 0; offset < selected.length; offset += NATIVE_PLUGIN_CONCURRENCY) {
       const batch = selected.slice(offset, offset + NATIVE_PLUGIN_CONCURRENCY);
-      const batchHits = await searchInstalled(batch, term);
+      const batchStartedAt = Date.now();
+      const batchLinks: ExtractedSource[] = [];
+      const loadTasks: Promise<void>[] = [];
+      const batchHits = await searchInstalled(batch, term, (hit) => {
+        // Start loadLinks as soon as each plugin emits its search event instead
+        // of waiting for every provider in the batch to finish searching.
+        loadTasks.push(loadLinksForHits([hit]).then((links) => {
+          batchLinks.push(...links);
+          console.info(`[plugin-loadLinks] ${hit.plugin} -> ${links.length} flux en ${Date.now() - batchStartedAt}ms`);
+        }).catch((error) => {
+          console.warn(`[plugin-loadLinks] ${hit.plugin} échec:`, error);
+        }));
+      });
+      await Promise.allSettled(loadTasks);
       if (!batchHits.length) continue;
       allHits.push(...batchHits);
-      const links = await loadLinksForHits(batchHits);
-      allLinks.push(...links);
-      console.info(`[native-sources] lot ${Math.floor(offset / NATIVE_PLUGIN_CONCURRENCY) + 1}/${Math.ceil(selected.length / NATIVE_PLUGIN_CONCURRENCY)} : ${batch.length} plugin(s), ${batchHits.length} hit(s), ${links.length} flux (${dedupeSources(allLinks).length} cumulés)`);
+      allLinks.push(...batchLinks);
+      console.info(`[native-sources] lot ${Math.floor(offset / NATIVE_PLUGIN_CONCURRENCY) + 1}/${Math.ceil(selected.length / NATIVE_PLUGIN_CONCURRENCY)} : ${batch.length} plugin(s), ${batchHits.length} hit(s), ${batchLinks.length} flux (${dedupeSources(allLinks).length} cumulés) en ${Date.now() - batchStartedAt}ms`);
     }
     // The localized title is tried first. Only fall back to the original
     // title when it produced no direct links; don't double the search time.
