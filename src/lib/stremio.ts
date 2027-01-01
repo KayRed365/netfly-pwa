@@ -77,7 +77,7 @@ export async function stremioStreams(opts: {
   if (opts.token) q.set('token', opts.token);
   else q.set('imdb', opts.imdbId!);
   try {
-    const r = await fetch(`${BFF}/stremio-streams?${q.toString()}`, { signal: AbortSignal.timeout(30_000) });
+    const r = await fetch(`${BFF}/stremio-streams?${q.toString()}`, { signal: AbortSignal.timeout(18_000) });
     if (!r.ok) { console.warn(`[stremio] BFF HTTP ${r.status} pour token=${opts.token ? 'oui' : 'non'} type=${opts.kind}`); return []; }
     const j = await r.json() as { ok?: boolean; streams?: StremioTorrent[] };
     const list = Array.isArray(j.streams) ? j.streams : [];
