@@ -130,7 +130,7 @@ function repoPriority(url: string): number {
  * links 40 s — logs « [plugin] timeout » Railway). Les budgets client doivent
  * rester LÉGÈREMENT au-dessus (réseau) : un dépôt qui pend n'occupe plus la
  * cascade plusieurs minutes et le cache 24 h rend la réouverture instantanée. */
-const SEARCH_TIMEOUT_MS = 65_000;
+const SEARCH_TIMEOUT_MS = 110_000;
 const LOAD_TIMEOUT_MS = 40_000;
 const LINKS_TIMEOUT_MS = 45_000;
 
