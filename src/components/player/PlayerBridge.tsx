@@ -313,6 +313,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // Comet) ajoutés APPEND-ONLY au menu Sources — jamais de doublon d'URL, le
   // badge violet « Torrent » est déjà rendu par le menu (CHANTIER 15).
   const [stremioSources,setStremioSources]=useState<BridgeSource[]>([]);
+  const [stremioPending,setStremioPending]=useState(false);
   const stremioAskedRef=useRef(false);
   const list=useMemo(()=>base.map((s)=>extracted[s.url]?{...s,url:extracted[s.url].url,label:extracted[s.url].label||s.label}:s).concat(stremioSources.length?[...stremioSources]:[]),[base,extracted,stremioSources]);
   // Dernière liste rendue : les relances asynchrones (prévol BUG 4) lisent
@@ -347,29 +348,45 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     if(kind==='live'||stremioAskedRef.current||!titleToken||!title)return;
     if(view!=='player')return;
     stremioAskedRef.current=true;
+    setStremioPending(true);
     const ctrl=new AbortController();
+    let finished=false;
     (async()=>{
       const kindOuter=kind==='episode'?'series':'movie';
-      const streams=await stremioStreams({token:titleToken,kind:kindOuter,season,episode});
-      if(ctrl.signal.aborted)return;
-      if(!streams.length){
-        logDiag('stremio','aucun torrent retourné par le BFF',{title,hasToken:Boolean(titleToken),kind:kindOuter,season:season??null,episode:episode??null});
-        console.warn(`[stremio] aucun torrent retourné pour « ${title} » — vérifier le token IMDb et la réponse BFF`);
-        return;
+      try {
+        const streams=await stremioStreams({token:titleToken,kind:kindOuter,season,episode});
+        if(ctrl.signal.aborted)return;
+        if(!streams.length){
+          logDiag('stremio','aucun torrent retourné par le BFF',{title,hasToken:Boolean(titleToken),kind:kindOuter,season:season??null,episode:episode??null});
+          console.warn(`[stremio] aucun torrent retourné pour « ${title} » — vérifier le token IMDb et la réponse BFF`);
+          return;
+        }
+        console.log(`[stremio] ${streams.length} torrent(s) reçus sans troncature arbitraire (${title})`);
+        logDiag('stremio',`${streams.length} torrents reçus du BFF`,{title,kind:kindOuter,season:season??null,episode:episode??null});
+        setStremioSources(streams.map((s:StremioTorrent)=>({
+          url:s.url,
+          label:torrentLabel(s),
+          lang:s.lang||undefined,
+          quality:s.quality||undefined,
+          addon:s.addon,
+          seeders:s.seeders,
+          infoHash:s.infoHash,
+        } as BridgeSource)));
+      } catch(error) {
+        logDiag('stremio','échec de récupération des torrents',{title,error:String(error).slice(0,180)});
+        console.warn('[stremio] récupération échouée',error);
+      } finally {
+        finished=true;
+        if(!ctrl.signal.aborted)setStremioPending(false);
       }
-      console.log(`[stremio] ${streams.length} torrent(s) reçus, sans troncature arbitraire (${title})`);
-      logDiag('stremio',`${streams.length} torrents reçus du BFF`,{title,kind:kindOuter,season:season??null,episode:episode??null});
-      setStremioSources(streams.map((s:StremioTorrent)=>({
-        url:s.url,
-        label:torrentLabel(s),
-        lang:s.lang||undefined,
-        quality:s.quality||undefined,
-        addon:s.addon,
-        seeders:s.seeders,
-        infoHash:s.infoHash,
-      } as BridgeSource)));
-    })().catch(()=>{/* silencieux : les sources directes restent prioritaires */});
-    return()=>ctrl.abort();
+    })();
+    return()=>{
+      ctrl.abort();
+      if(!finished){
+        stremioAskedRef.current=false;
+        setStremioPending(false);
+      }
+    };
   },[view,kind,titleToken,title,season,episode]);
   const [playerIdx,setPlayerIdx]=useState(0),playerAlive=useRef(false),[failed,setFailed]=useState(false),[cinema,setCinema]=useState(false),[nonce,setNonce]=useState(0),[realHeight,setRealHeight]=useState(0);
   // PHASE 7.1 (QA 2026-12) : sources « client-power » retirées hors app native
@@ -1172,13 +1189,17 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   //   fail > nativeLaunched > liveReconnecting > torrentStarting > nativeBusy
   //        > probe > extract > loading/cascade > frameWaking
   // ================================================================
-  const showFail=failed||(kind!=='live'&&!cur&&!loading&&!cascadeRunning);
+  // Ne jamais annoncer « aucune source » avant la réponse du lookup torrent BFF.
+  const showFail=(failed&&!stremioPending)||(kind!=='live'&&!cur&&!loading&&!cascadeRunning&&!stremioPending);
   const overlaySingle=showFail?null
     :nativeLaunched?(
       <div className="pb-extract"><PlayCircle className="pb-fail-ico" strokeWidth={1.6}/><h3>Lecteur natif lancé</h3><p>{isApk?<>ExoPlayer a reçu « {title} » dans l'application Netfly.</>:<>mpv a reçu « {title} » dans sa fenêtre de lecture.</>} Le lancement est confirmé ; l'image et le décodage doivent encore être confirmés par les logs du lecteur.</p><div className="pb-fail-actions"><button className="glass-button" onClick={onClose}>Fermer</button></div></div>
     )
     :liveReconnecting?(
       <div className="pb-extract" data-testid="live-reconnecting"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Flux expiré, reconnexion en cours…</h3><p>La chaîne est relancée automatiquement avec une URL fraîche (tentative {liveReconnectsRef.current}/3).</p></div>
+    )
+    :stremioPending&&!cur?(
+      <div className="pb-extract" data-testid="stremio-pending"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Recherche des torrents…</h3><p>Netfly interroge les catalogues torrent. L'absence de résultat ne sera annoncée qu'après leur réponse.</p></div>
     )
     :torrentStarting&&view==='player'?(
       <div className="pb-extract" data-testid="torrent-starting"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Le moteur torrent démarre…</h3><p>Recherche des pairs et des premières pièces — cela peut prendre 20 à 30 secondes. La lecture suivra automatiquement.</p></div>
