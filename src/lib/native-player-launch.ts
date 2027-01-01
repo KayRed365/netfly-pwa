@@ -37,6 +37,14 @@ export function isAndroidShell(): boolean {
  * démarrée, `false` dans tout autre cas (desktop, pont absent, refus) —
  * l'appelant continue alors son chemin normal sans bruit.
  */
+/**
+ * Lance un torrent dans le lecteur adapté au shell natif :
+ * - Android : ExoPlayer intégré (Media3).
+ * - Windows : mpv embarqué dans l'installateur EXE.
+ *
+ * Le booléen indique uniquement que la commande native a accepté le lancement.
+ * Il ne constitue PAS une preuve de première image ni de lecture effective.
+ */
 export async function launchNativePlayer(opts: {
   url: string;
   title?: string;
@@ -44,20 +52,34 @@ export async function launchNativePlayer(opts: {
   audioUrl?: string;
   audioDelayMs?: number;
 }): Promise<boolean> {
-  if (!isAndroidShell()) return false;
   const t = tauri();
   if (!t?.core?.invoke) return false;
   try {
-    const res = await t.core.invoke<{ started?: boolean }>('plugin:netflyplayer|play', {
+    if (isAndroidShell()) {
+      const res = await t.core.invoke<{ started?: boolean }>('plugin:netflyplayer|play', {
+        url: opts.url,
+        title: opts.title ?? null,
+        subtitleUrl: opts.subtitleUrl ?? null,
+        audioUrl: opts.audioUrl ?? null,
+        audioDelayMs: opts.audioDelayMs ?? 0,
+      });
+      return Boolean(res && res.started !== false);
+    }
+
+    // Le shell Windows ne sait pas décoder les torrents MKV dans WebView2.
+    // mpv lit directement le serveur HTTP loopback du moteur librqbit.
+    await t.core.invoke<void>('mpv_play', {
       url: opts.url,
-      title: opts.title ?? null,
-      subtitleUrl: opts.subtitleUrl ?? null,
       audioUrl: opts.audioUrl ?? null,
-      audioDelayMs: opts.audioDelayMs ?? 0,
     });
-    return Boolean(res && (res as { started?: boolean }).started !== false);
+    return true;
   } catch (error) {
-    console.warn('[native-player] lancement ExoPlayer refusé, repli pont iframe', error);
+    console.warn(
+      isAndroidShell()
+        ? '[native-player] lancement ExoPlayer refusé'
+        : '[native-player] lancement mpv refusé',
+      error,
+    );
     return false;
   }
 }
