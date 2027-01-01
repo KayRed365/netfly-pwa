@@ -50,7 +50,8 @@ export async function resolveImdbId(
     const j = await r.json() as { ok?: boolean; imdb_id?: string; title?: string; year?: number | null };
     if (!j.ok || !j.imdb_id) { console.warn(`[stremio] IMDb introuvable pour « ${title} »`, j); return null; }
     return { imdbId: j.imdb_id, title: j.title || title, year: j.year ?? null };
-  } catch {
+  } catch (error) {
+    console.warn(`[stremio] IMDb suggest réseau indisponible pour « ${title} »`, error);
     return null;
   }
 }
@@ -84,7 +85,8 @@ export async function stremioStreams(opts: {
     if (!list.length) console.warn(`[stremio] BFF réponse vide pour ${opts.token ? 'token' : opts.imdbId} type=${opts.kind}`, j);
     if (list.length) stremioCache.set(ck, { at: Date.now(), list });
     return list;
-  } catch {
+  } catch (error) {
+    console.warn('[stremio] BFF torrents réseau indisponible', error);
     return [];
   }
 }
