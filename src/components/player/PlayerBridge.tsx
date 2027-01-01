@@ -952,7 +952,29 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // fonctionnait à l'instant (cascade mesurée sur Vikings : 11/12 sources
   // mortes upstream — sans ce retour, un clic = écran d'échec garanti).
   const lastGoodIdx=useRef<number|null>(null);
-  const next=useCallback(()=>{clearWatchdog();const cur=list[idxRef.current];if(cur){markDead(cur.url);console.warn(`[play-fail] source=${cur.label||'Source '+(idxRef.current+1)} url=${cur.url} status=0 reason=start-timeout`);}const i=idxRef.current+1;if(i<list.length){go(i);}else{
+  const next=useCallback(()=>{clearWatchdog();const cur=list[idxRef.current];if(cur){markDead(cur.url);console.warn(`[play-fail] source=${cur.label||'Source '+(idxRef.current+1)} url=${cur.url} status=0 reason=start-timeout`);}
+    // Live : aucune autre URL issue de la résolution précédente ne doit être
+    // rejouée (elle peut porter le même jeton expiré). Chaque échec repasse
+    // obligatoirement par le BFF pour obtenir une résolution fraîche.
+    if(kind==='live'){
+      if(onRetry&&liveReconnectsRef.current<3){
+        liveReconnectsRef.current+=1;
+        liveLastActivityRef.current=Date.now();
+        setLiveReconnecting(true);setLiveExhausted(false);setFailed(false);
+        try{
+          sessionStorage.setItem(liveRetryKeyRef.current,String(liveReconnectsRef.current));
+          sessionStorage.setItem('netfly_live_reconnecting',String(Date.now()));
+        }catch{/* stockage indisponible */}
+        console.warn(`[live] reconnexion ${liveReconnectsRef.current}/3 — nouvelle résolution BFF obligatoire`);
+        window.setTimeout(()=>onRetry(),1200);
+        return;
+      }
+      setLiveExhausted(true);
+      console.warn('[live] 3 résolutions fraîches épuisées — échec final');
+      setFailed(true);
+      return;
+    }
+    const i=idxRef.current+1;if(i<list.length){go(i);}else{
     // P0-REG (règle B) : à liste VIDE, la carte d'échec est illégale tant que
     // la cascade plugins n'a pas répondu — le watchdog 15 s tirait « Bientôt
     // disponible » à t+19 s alors que Movix livrait à t+35 s (mesuré réel).
@@ -969,24 +991,6 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       setFrameSrc(computeFrameSrc(lg));setNonce(n=>n+1);setViewBoth('player');armWatchdog();
       return;
     }
-    // Live TV : le watchdog gérait les flux figés après lecture, mais pas
-    // l'épuisement des sources avant la première image. On redemande une URL
-    // fraîche au BFF jusqu'à trois fois avant d'afficher l'échec final.
-    if(kind==='live'&&onRetry&&liveReconnectsRef.current<3){
-      liveReconnectsRef.current+=1;
-      // Même garde que le watchdog : attendre la fin de la résolution fraîche
-      // avant de compter une nouvelle tentative.
-      liveLastActivityRef.current=Date.now();
-      setLiveReconnecting(true);setLiveExhausted(false);setFailed(false);
-      try{
-        sessionStorage.setItem(liveRetryKeyRef.current,String(liveReconnectsRef.current));
-        sessionStorage.setItem('netfly_live_reconnecting',String(Date.now()));
-      }catch{/* stockage indisponible */}
-      console.warn(`[live] toutes les sources initiales ont échoué → nouvelle résolution automatique ${liveReconnectsRef.current}/3`);
-      window.setTimeout(()=>onRetry(),1200);
-      return;
-    }
-    if(kind==='live')setLiveExhausted(true);
     console.warn(`[play-fail] exhausted après ${list.length} source(s) — carte d'échec affichée`);setFailed(true);}},[go,list,playable,computeFrameSrc,armWatchdog,kind,onRetry]);
   useEffect(()=>{nextRef.current=next;},[next]);
   // BUG 1 (QA réelle 2026-12) : l'initialisation ne rejoue qu'au CHANGEMENT du
