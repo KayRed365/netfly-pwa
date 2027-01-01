@@ -301,7 +301,7 @@ export default function DownloadOptionsModal({
   const [exactBytes, setExactBytes] = useState<number | null>(null);
   useEffect(() => {
     setExactBytes(null);
-    if (!picked || isTorrentUrl(picked.url) || typeOf(picked) === 'hls') return;
+    if (!picked || isTorrentUrl(picked.url) || isHlsMediaUrl(picked.url) || /\bHLS\b|mpegurl/i.test(picked.player || '')) return;
     if (!/\.mp4|\.mkv|\.webm|\.m4v|\.avi|\.ts(\?|$)/i.test(picked.url)) return; // HLS : pas de taille
     let dead = false;
     fetch(picked.url, { method: 'HEAD' })
