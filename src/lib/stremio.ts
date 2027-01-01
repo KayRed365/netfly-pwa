@@ -69,7 +69,7 @@ export async function stremioStreams(opts: { token?: string; imdbId?: string; ki
   const request = (async(): Promise<StremioTorrent[]> => {
     const startedAt = Date.now();
     try {
-      const qs = new URLSearchParams({ kind: opts.kind });
+      const qs = new URLSearchParams({ type: opts.kind });
       if (opts.token) qs.set('token', opts.token);
       if (opts.imdbId) qs.set('imdb', opts.imdbId);
       if (opts.season != null) qs.set('season', String(opts.season));
