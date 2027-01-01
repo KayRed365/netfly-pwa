@@ -93,7 +93,7 @@ export default defineConfig(({ mode }) => {
     {
       // esbuild can minify `condition ? .175 : 0` into `condition?.175:0`.
       // That token is rejected by Chromium 66 although it is a ternary decimal.
-      name: 'android-66-ternary-decimal-spacing',
+      name: 'android-66-ternary-decimal-spacing', // verified against Chromium 66 syntax
       enforce: 'post',
       generateBundle(_options, bundle) {
         for (const output of Object.values(bundle)) {
