@@ -9,8 +9,8 @@
  * WebView. Si la commande native est indisponible ou refuse, l'appelant garde
  * son repli historique (pont iframe).
  *
- * Desktop (EXE) : pas de changement — l'iframe reste le chemin par défaut, la
- * commande `play` n'existe qu'en APK.
+ * Windows EXE : les torrents préparés par le moteur natif passent dans mpv
+ * embarqué ; les autres flux conservent leur chemin de lecture habituel.
  */
 
 type TauriWindow = Window & {
@@ -32,11 +32,6 @@ export function isAndroidShell(): boolean {
   return Boolean(tauri()) && /Android/i.test(navigator.userAgent || '');
 }
 
-/**
- * Ouvre la lecture dans ExoPlayer natif. Résout `true` si l'activité est
- * démarrée, `false` dans tout autre cas (desktop, pont absent, refus) —
- * l'appelant continue alors son chemin normal sans bruit.
- */
 /**
  * Lance un torrent dans le lecteur adapté au shell natif :
  * - Android : ExoPlayer intégré (Media3).
