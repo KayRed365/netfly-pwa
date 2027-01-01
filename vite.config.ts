@@ -91,6 +91,7 @@ export default defineConfig(({ mode }) => {
       }
     })
   ].filter(Boolean),
+  // Keep the emitted bundle parseable by Android 9 System WebView (Chromium 66).
   esbuild: { target: 'es2015' },
   build: {
     // Android 9 devices can ship an old System WebView (Chrome 66).
