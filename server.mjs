@@ -1068,18 +1068,48 @@ function orderPlugins(plugins, queryLower, kind) {
   return [...plugins].sort((a, b) => score(b) - score(a));
 }
 
-async function resolverPost(pathname, body, timeoutMs = 90_000) {
-  if (!RESOLVER_JVM_URL) return { ok: false, error: 'résolveur non configuré' };
-  const r = await fetch(`${RESOLVER_JVM_URL}${pathname}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(RESOLVER_JVM_KEY ? { 'x-api-key': RESOLVER_JVM_KEY } : {}) },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  const j = await r.json().catch(() => ({ ok: false, error: `réponse invalide (${r.status})` }));
-  return j;
+// Limiteur GLOBAL au niveau du processus : les dépôts sont parcourus en parallèle,
+ // mais ils ne peuvent pas multiplier chacun leur propre pool JVM. La borne
+ // s'applique à toutes les routes search/load/links/torrent qui passent ici.
+const RESOLVER_MAX_CONCURRENCY = Math.max(1, Math.min(16, Number(process.env.RESOLVER_MAX_CONCURRENCY || 8)));
+const RESOLVER_MAX_QUEUE = 256;
+let resolverActive = 0;
+const resolverWaiters = [];
+
+async function acquireResolverSlot() {
+  if (resolverActive < RESOLVER_MAX_CONCURRENCY) {
+    resolverActive++;
+    return;
+  }
+  if (resolverWaiters.length >= RESOLVER_MAX_QUEUE) {
+    throw new Error('résolveur saturé : file d’attente pleine');
+  }
+  await new Promise((resolve) => resolverWaiters.push(resolve));
 }
 
+function releaseResolverSlot() {
+  const next = resolverWaiters.shift();
+  if (next) next();
+  else resolverActive = Math.max(0, resolverActive - 1);
+}
+
+async function resolverPost(pathname, body, timeoutMs = 90_000) {
+  if (!RESOLVER_JVM_URL) return { ok: false, error: 'résolveur non configuré' };
+  await acquireResolverSlot();
+  try {
+    const r = await fetch(`${RESOLVER_JVM_URL}${pathname}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(RESOLVER_JVM_KEY ? { 'x-api-key': RESOLVER_JVM_KEY } : {}) },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const j = await r.json().catch(() => ({ ok: false, error: `réponse invalide (${r.status})` }));
+    return j;
+  } finally {
+    releaseResolverSlot();
+    console.log(`[resolver-pool] active=${resolverActive}/${RESOLVER_MAX_CONCURRENCY} queued=${resolverWaiters.length}`);
+  }
+}
 async function handlePluginSearch(req, res) {
   const cors = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'private, max-age=120' };
   const q = new URL(req.url, 'http://x').searchParams;
