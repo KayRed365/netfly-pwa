@@ -24,6 +24,7 @@ import { recordTaste } from '@/lib/taste';
 import { getTitleExtra, type TitleExtra } from '@/lib/catalog-extra';
 import { getEpisodeSources, getSeasonAvailable } from '@/lib/catalog-episodes';
 import { extractedSources, type ExtractedSource } from '@/lib/extractors';
+import { logDiag } from '@/lib/telemetry';
 // P57 P0-1 (26/12) — PRÉCHAUFFAGE SOURCES (CloudStream-like) : dès que la
 // fiche est chargée, la cascade plugin + les torrents Stremio se résolvent EN
 // ARRIÈRE-PLAN, pendant que l'utilisateur lit la fiche. Le clic « Regarder »
@@ -264,7 +265,12 @@ export default function TitleDetail() {
           if (cancelled) return;
           getTitleExtra(token)
             .then((data) => !cancelled && setExtra(data))
-            .catch(() => undefined);
+            .catch((error) => {
+              if (cancelled) return;
+              const reason = String(error instanceof Error ? error.message : error).slice(0, 180);
+              console.warn('[title-extra] chargement des métadonnées enrichies impossible', reason);
+              logDiag('catalog', 'title-extra failed', { reason });
+            });
         });
       })
       .catch(() => !cancelled && setError('Cette fiche est introuvable ou momentanément indisponible.'));

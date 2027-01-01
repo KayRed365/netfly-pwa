@@ -1223,7 +1223,7 @@ async function handlePluginSearch(req, res) {
       console.log(`[plugin-search] cache hit : ${cached.plugins?.length || 0} plugin(s), ${cached.sources?.length || 0} source(s) (${title.slice(0, 60)})`);
       return send(res, 200, JSON.stringify(cached), cors);
     }
-    const SEARCH_TIMEOUT = 25_000; // P57 P0-1 : 90 s → 25 s par plugin (timeout loggé ci-dessous)
+    const SEARCH_TIMEOUT = 4_500; // Phase 5.12 : timeout court, le BFF ne bloque pas la cascade
     const pageResults = new Array(targets.length);
     let cursor = 0;
     const workers = Array.from({ length: Math.min(8, targets.length) }, async () => {
@@ -1292,7 +1292,7 @@ async function handlePluginCall(req, res, action) {
       const hit = resolveCacheGet(ckLinks);
       if (hit) { console.log(`[plugin-attempt] plugin=${pluginNameOf(plugin)} action=links status=cache sources=${hit.sources?.length ?? 0} title=${title || '?'}`); return send(res, 200, JSON.stringify(hit), cors); }
     }
-    const timeoutMs = action === 'links' ? 40_000 : 35_000;
+    const timeoutMs = 4_500; // Phase 5.12 : load et links plafonnés à 4,5 s chacun
     const r = await resolverPost(`/plugin/${action}`, { plugin, data }, timeoutMs);
     console.log(`[plugin-attempt] plugin=${pluginNameOf(plugin)} action=${action} status=${r.ok ? 'success' : 'fail'} sources=${r.sourceCount ?? '-'}${r.error ? ` (${String(r.error).slice(0, 90)})` : ''} title=${title || '?'}`);
     if (r.ok) resolveCachePut(action === 'load' ? ckLoad : ckLinks, r, action === 'load' ? 'load' : 'links');
