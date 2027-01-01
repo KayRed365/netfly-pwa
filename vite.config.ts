@@ -95,7 +95,7 @@ export default defineConfig(({ mode }) => {
     // Android 9 devices can ship an old System WebView (Chrome 66).
     // Transpile optional chaining, nullish coalescing and newer syntax so
     // the remotely loaded PWA can boot inside the native Tauri WebView.
-    target: 'chrome66',
+    target: 'es2015',
     sourcemap: false,
     chunkSizeWarningLimit: 2000,
     rollupOptions: {
