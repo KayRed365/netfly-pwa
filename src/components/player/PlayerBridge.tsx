@@ -353,7 +353,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       const streams=await stremioStreams({token:titleToken,kind:kindOuter,season,episode});
       if(ctrl.signal.aborted)return;
       if(!streams.length){
-        logDiag('stremio','aucun torrent retourné par le BFF',{title,titleToken,kind:kindOuter,season:season??null,episode:episode??null});
+        logDiag('stremio','aucun torrent retourné par le BFF',{title,hasToken:Boolean(titleToken),kind:kindOuter,season:season??null,episode:episode??null});
         console.warn(`[stremio] aucun torrent retourné pour « ${title} » — vérifier le token IMDb et la réponse BFF`);
         return;
       }
