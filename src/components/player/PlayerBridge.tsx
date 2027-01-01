@@ -777,13 +777,34 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         idxRef.current=startI;setIdx(startI);setFailed(false);setMenu(false);
         clearWatchdog();
         playerAlive.current=false;setPlayerIdx(startI);
+        setViewBoth('player');
+        lastTorrentRef.current=true;
+
+        // Android WebView ne sait pas lire le conteneur MKV du torrent.
+        // Le serveur loopback a déjà préparé le fichier : on l'ouvre dans
+        // ExoPlayer intégré à Netfly, au lieu d'envoyer /torrents/.../stream
+        // dans l'iframe HTML5 (qui renvoyait MEDIA_ERROR après la sonde 206).
+        if(isAndroidShell()){
+          setTorrentStarting(false);
+          setNativeLaunched(false);
+          setNativeBusy(true);
+          const opened=await launchNativePlayer({url:got.streamUrl,title}).catch(()=>false);
+          setNativeBusy(false);
+          if(opened){
+            setNativeLaunched(true);
+            logDiag('torrent','loopback stream ouvert dans ExoPlayer',{file:got.name||null,infoHash:got.infoHash||null});
+            console.info('[torrent] lecture Android routée vers ExoPlayer natif');
+            return;
+          }
+          console.warn('[torrent] ExoPlayer natif indisponible — repli WebView');
+        }
+
         setFrameSrc(buildPlayerUrl({src:got.streamUrl,title,sub:sub||(got.name?`${got.name} · Torrent`:title),kind:playerKind,t:lastT.current,titleToken:skipToken,season:skipToken?season:undefined,episode:skipToken?episode:undefined,hasNext:!!(skipToken&&hasNext&&onNextEpisode)}));
         setNonce(n=>n+1);
-        setViewBoth('player');
         // P5.10 B-1.4 : le moteur torrent a le droit à 45 s (métadonnées +
         // premières pièces) avant la carte d'échec — les 15 s standard tuaient
         // la lecture pendant le démarrage réel du moteur librqbit.
-        lastTorrentRef.current=true;setTorrentStarting(true);
+        setTorrentStarting(true);
         watchdog.current=window.setTimeout(()=>{console.warn('[torrent] start-timeout 45 s — première image jamais reçue');nextRef.current();},45_000);
         // Sonde diagnostic : le loopback répond-il DEPUIS la page ? Sur APK,
         // échec ici + écran 0:00/0:00 = cleartext bloqué par l'OS (manifeste
@@ -1149,7 +1170,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   const showFail=failed||(kind!=='live'&&!cur&&!loading&&!cascadeRunning);
   const overlaySingle=showFail?null
     :nativeLaunched?(
-      <div className="pb-extract"><PlayCircle className="pb-fail-ico" strokeWidth={1.6}/><h3>Lecture dans le lecteur natif (demandé explicitement)</h3><p>Vous avez choisi d'ouvrir « {title} » avec ExoPlayer. Les menus Sources/Audio de la PWA restent ici — fermez le lecteur natif ou cette fenêtre pour revenir au lecteur intégré.</p><div className="pb-fail-actions"><button className="glass-button" onClick={onClose}>Fermer</button></div></div>
+      <div className="pb-extract"><PlayCircle className="pb-fail-ico" strokeWidth={1.6}/><h3>Lecture dans le lecteur natif</h3><p>ExoPlayer lit « {title} » dans l'application Netfly. Les menus Sources/Audio de la PWA restent ici — fermez le lecteur natif ou cette fenêtre pour revenir au lecteur intégré.</p><div className="pb-fail-actions"><button className="glass-button" onClick={onClose}>Fermer</button></div></div>
     )
     :liveReconnecting?(
       <div className="pb-extract" data-testid="live-reconnecting"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Flux expiré, reconnexion en cours…</h3><p>La chaîne est relancée automatiquement avec une URL fraîche (tentative {liveReconnectsRef.current}/3).</p></div>
