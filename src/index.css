@@ -108,6 +108,15 @@
      problème venait uniquement des contrôles UA. */
   html { color-scheme: dark; }
 
+  /* Android WebView étroite : les items flex/grid doivent pouvoir rétrécir.
+     Sans min-width:0, un seul libellé long pousse les commandes hors écran. */
+  html, body, #root { width: 100%; max-width: 100%; min-width: 0; }
+  #root { overflow-x: clip; }
+  @supports not (overflow: clip) { #root { overflow-x: hidden; } }
+  #root :where(.flex, .grid) > * { min-width: 0; }
+  #root :where(img, video, iframe, canvas) { max-width: 100%; }
+  #root :where([role="dialog"]) { box-sizing: border-box; max-width: 100vw; }
+
   body {
     @apply bg-background text-foreground antialiased;
     font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
