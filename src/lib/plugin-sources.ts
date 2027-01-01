@@ -3,7 +3,7 @@
  *
  * Sur le web un plugin CloudStream ne peut pas tourner dans le navigateur :
  * la chaîne complète (dépôt -> plugin -> search -> load -> loadLinks) est
- * exécutée par le résolveur JVM (Railway) via le BFF :
+ * exécutée par le résolveur JVM Render via le BFF :
  *   1. GET /plugin-search?repo=<url>&title=<titre>   — search de chaque plugin
  *      du dépôt activé (Senpai Stream prioritaire), flux .m3u8/.mp4 déjà
  *      présents dans les résultats renvoyés comme sources directes (IPTV) ;
@@ -125,7 +125,7 @@ function repoPriority(url: string): number {
 }
 
 /** Budgets P57 P0-1 (26/12) : plafonds serveur réduits (search 25 s, load 35 s,
- * links 40 s — logs « [plugin] timeout » Railway). Les budgets client doivent
+ * links 40 s — logs « [plugin] timeout » du BFF Render). Les budgets client doivent
  * rester LÉGÈREMENT au-dessus (réseau) : un dépôt qui pend n'occupe plus la
  * cascade plusieurs minutes et le cache 24 h rend la réouverture instantanée. */
 const SEARCH_TIMEOUT_MS = 6_000;
