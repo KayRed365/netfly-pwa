@@ -119,7 +119,8 @@ describe('native torrent PLAY bridge', () => {
       return true;
     });
 
-    const current = vi.fn(() => false);
+    let isCurrent = true;
+    const current = vi.fn(() => isCurrent);
     const pending = resolveTorrentStream(
       'magnet:?xt=urn:btih:stale0123456789',
       'Harry Potter',
@@ -127,6 +128,7 @@ describe('native torrent PLAY bridge', () => {
       current,
     );
     await Promise.resolve();
+    isCurrent = false;
     resolvePrepare({
       status: 'ready', play_id: 'play-stale', torrent_id: 'torrent-stale',
       stream_url: 'http://127.0.0.1:8787/stream/stale/file-0', file_index: 0,
