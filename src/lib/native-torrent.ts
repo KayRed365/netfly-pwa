@@ -3,6 +3,7 @@
  * Rust engine. PLAY is a separate, temporary session from permanent DOWNLOAD.
  */
 import { isNativeShell } from '@/lib/native-shell';
+import { logDiag } from '@/lib/telemetry';
 
 type TauriWindow = Window & {
   __TAURI__?: { core?: { invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T> } };
@@ -171,10 +172,13 @@ export async function resolveTorrentStream(
         fileIndex: null,
       });
       if (!outcome || outcome.status !== 'ready') {
+        const reason = outcome && 'message' in outcome ? String(outcome.message) : 'empty response';
+        const status = outcome?.status || 'empty';
         console.warn('[torrent] strict PLAY selection refused; no file started', {
-          status: outcome?.status,
-          message: outcome && 'message' in outcome ? outcome.message : 'empty response',
-          title, season: media.season, episode: media.episode,
+          status, message: reason, title, season: media.season, episode: media.episode,
+        });
+        logDiag('torrent', 'torrent_prepare rejected', {
+          status, reason, title, season: media.season ?? null, episode: media.episode ?? null,
         });
         return null;
       }
@@ -200,7 +204,11 @@ export async function resolveTorrentStream(
         playId: outcome.play_id,
       };
     } catch (error) {
-      console.warn('[torrent] native prepare/play failed', error);
+      const reason = String(error instanceof Error ? error.message : error).slice(0, 240);
+      console.warn('[torrent] native prepare/play failed', reason);
+      logDiag('torrent', 'torrent_prepare error', {
+        reason, title, kind, season: media.season ?? null, episode: media.episode ?? null,
+      });
       return null;
     }
   })();
