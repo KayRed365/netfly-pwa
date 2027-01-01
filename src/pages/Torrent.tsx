@@ -311,21 +311,10 @@ export default function Torrent() {
       toast.error('Le streaming torrent nécessite l\u2019app Netfly.');
       return;
     }
-    setWatchBusy(url);
-    const got = await resolveTorrentStream(url, label);
-    setWatchBusy('');
-    if (got) {
-      try {
-        sessionStorage.setItem('netfly_native_stream', got.streamUrl);
-        sessionStorage.setItem('netfly_native_stream_title', label || 'Torrent');
-        window.dispatchEvent(new CustomEvent('netfly:torrent-ready', { detail: { streamUrl: got.streamUrl, title: label } }));
-      } catch { /* ignore */ }
-      setPlaying({ url: got.streamUrl, title: label || 'Torrent' });
-      return;
-    }
-    // P0-4 : PLUS JAMAIS d'échec silencieux (pare-feu, lien mort, moteur busy).
-    setError('Torrent indisponible pour le moment. Si Windows a demandé d\u2019autoriser Netfly dans le pare-feu, accepte « Réseaux privés » puis réessaie.');
-    toast.error('Torrent indisponible pour le moment. Réessaie dans un instant.');
+    // La session progressive est créée par PlayerBridge via torrent_prepare.
+    // Ne pas appeler torrent_add ici : cette commande est réservée au téléchargement permanent.
+    setPlaying({ url, title: label || 'Torrent' });
+    return;
   }
 
   const watch = (t: MyTorrent) => watchFromUrl(t.magnet, t.title || t.rawName || 'Torrent');
