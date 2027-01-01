@@ -1014,19 +1014,36 @@ async function repoPlugins(repoUrl) {
   if (!rj.ok) throw new Error(`repo.json HTTP ${rj.status}`);
   const meta = await rj.json();
   const lists = Array.isArray(meta.pluginLists) ? meta.pluginLists : [];
+  const bodies = new Array(lists.length);
+  let cursor = 0;
+  // Toutes les listes sont chargées, mais jamais en concurrence illimitée.
+  const workers = Array.from({ length: Math.min(8, lists.length) }, async () => {
+    for (;;) {
+      const index = cursor++;
+      if (index >= lists.length) return;
+      try {
+        const lj = await fetch(lists[index], { signal: AbortSignal.timeout(15_000) });
+        if (lj.ok) bodies[index] = await lj.json().catch(() => null);
+      } catch (e) {
+        console.warn(`[plugin-repo] liste ${index + 1}/${lists.length} indisponible : ${String(e && e.message).slice(0, 80)}`);
+      }
+    }
+  });
+  await Promise.all(workers);
+
   const out = [];
-  for (const listUrl of lists.slice(0, 5)) {
-    const lj = await fetch(listUrl, { signal: AbortSignal.timeout(20_000) });
-    if (!lj.ok) continue;
-    const body = await lj.json().catch(() => null);
-    if (Array.isArray(body)) {
-      for (const p of body) {
-        if (p && typeof p.url === 'string' && p.url.endsWith('.cs3') && p.status !== 0) {
-          out.push({ name: String(p.name || pluginNameOf(p.url)), url: p.url });
-        }
+  const seen = new Set();
+  for (const body of bodies) {
+    if (!Array.isArray(body)) continue;
+    for (const p of body) {
+      if (p && typeof p.url === 'string' && /^https?:\/\//i.test(p.url) &&
+          /\.cs3(?:$|\?)/i.test(p.url) && p.status !== 0 && !seen.has(p.url)) {
+        seen.add(p.url);
+        out.push({ name: String(p.name || pluginNameOf(p.url)), url: p.url });
       }
     }
   }
+  console.log(`[plugin-repo] ${repoUrl.slice(0, 90)} : ${lists.length} liste(s), ${out.length} plugin(s) uniques`);
   repoPluginsCache.set(repoUrl, { t: Date.now(), plugins: out });
   if (repoPluginsCache.size > 40) repoPluginsCache.delete(repoPluginsCache.keys().next().value);
   return out;
@@ -1071,47 +1088,59 @@ async function handlePluginSearch(req, res) {
   const repoUrl = (q.get('repo') || '').slice(0, 500);
   // CHANTIER 12 : kind=iptv -> priorité aux plugins IPTV/M3U8 (Live TV).
   const kind = (q.get('kind') || '').slice(0, 12) === 'iptv' ? 'iptv' : null;
-  const maxPlugins = Math.min(Number(q.get('max') || 4) || 4, 8);
+  const maxPlugins = Math.min(Math.max(1, Number(q.get('max') || 16) || 16), 16);
+  const offset = Math.max(0, Math.floor(Number(q.get('offset') || 0) || 0));
   const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || '?';
   const now = Date.now();
   const rl = pluginRate.get(ip);
   if (!rl || now - rl.window > 60e3) pluginRate.set(ip, { n: 1, window: now });
-  else if (++rl.n > 12) return send(res, 429, JSON.stringify({ ok: false, error: 'trop de requêtes plugin' }), cors);
+  else if (++rl.n > 60) return send(res, 429, JSON.stringify({ ok: false, error: 'trop de requêtes plugin', retryAfterSeconds: 60 }), cors);
   if (!title && !singlePlugin) return send(res, 400, JSON.stringify({ ok: false, error: 'title requis' }), cors);
   if (!RESOLVER_JVM_URL) return send(res, 503, JSON.stringify({ ok: false, error: 'résolveur non configuré' }), cors);
   try {
     let targets = [];
-    if (singlePlugin) targets = [{ name: pluginNameOf(singlePlugin), url: singlePlugin }];
+    let pluginCount = 0;
+    if (singlePlugin) { targets = [{ name: pluginNameOf(singlePlugin), url: singlePlugin }]; pluginCount = 1; }
     else if (repoUrl) {
       const all = await repoPlugins(repoUrl);
       const needle = title.toLowerCase();
-      targets = orderPlugins(all, needle, kind).slice(0, maxPlugins);
+      const ordered = orderPlugins(all, needle, kind);
+      pluginCount = ordered.length;
+      targets = ordered.slice(offset, offset + maxPlugins);
     }
-    if (!targets.length) return send(res, 200, JSON.stringify({ ok: true, plugins: [], sources: [] }), cors);
+    if (!targets.length) return send(res, 200, JSON.stringify({ ok: true, title, offset, pluginCount, nextOffset: null, hasMore: false, plugins: [], sources: [] }), cors);
     // P57 P0-1 : cache 24 h (résultat positif) / 1 h (vide) — la réouverture
     // d'un titre déjà résolu ne re-sollicite PLUS le résolveur JVM (fini les
     // 18 s de GramFlix « 0 résultat » rejoués à chaque clic).
-    const cacheKey = `s|${repoUrl || singlePlugin}|${title.toLowerCase()}|${maxPlugins}`;
+    const cacheKey = `s|${repoUrl || singlePlugin}|${title.toLowerCase()}|${offset}|${maxPlugins}`;
     const cached = resolveCacheGet(cacheKey);
     if (cached) {
       console.log(`[plugin-search] cache hit : ${cached.plugins?.length || 0} plugin(s), ${cached.sources?.length || 0} source(s) (${title.slice(0, 60)})`);
       return send(res, 200, JSON.stringify(cached), cors);
     }
     const SEARCH_TIMEOUT = 25_000; // P57 P0-1 : 90 s → 25 s par plugin (timeout loggé ci-dessous)
-    const jobs = targets.map(async (p) => {
+    const pageResults = new Array(targets.length);
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(8, targets.length) }, async () => {
+      for (;;) {
+        const index = cursor++;
+        if (index >= targets.length) return;
+        const p = targets[index];
       try {
         const r = await resolverPost('/plugin/search', { plugin: p.url, query: title }, SEARCH_TIMEOUT);
-        const results = Array.isArray(r.results) ? r.results : [];
-        console.log(`[plugin-attempt] plugin=${p.name} action=search status=${r.ok ? 'success' : 'fail'} results=${results.length}${r.error ? ` (${String(r.error).slice(0, 90)})` : ''}`);
-        return { plugin: p.name, pluginUrl: p.url, ok: !!r.ok, error: r.error || undefined,
-                 results: results.map((x) => ({ name: x.name, url: x.url, type: x.type || null })) };
+        const providerResults = Array.isArray(r.results) ? r.results : [];
+        console.log(`[plugin-attempt] plugin=${p.name} action=search status=${r.ok ? 'success' : 'fail'} results=${providerResults.length}${r.error ? ` (${String(r.error).slice(0, 90)})` : ''}`);
+        pageResults[index] = { plugin: p.name, pluginUrl: p.url, ok: !!r.ok, error: r.error || undefined,
+                 results: providerResults.map((x) => ({ name: x.name, url: x.url, type: x.type || null })) };
       } catch (e) {
         if (String(e && e.name) === 'TimeoutError') console.log(`[plugin] timeout après ${Math.round(SEARCH_TIMEOUT / 1000)}s — plugin ignoré : ${p.name}`);
         console.log(`[plugin-attempt] plugin=${p.name} action=search status=fail (${String(e && e.message).slice(0, 90)})`);
-        return { plugin: p.name, pluginUrl: p.url, ok: false, error: String(e && e.message) };
+        pageResults[index] = { plugin: p.name, pluginUrl: p.url, ok: false, error: String(e && e.message) };
+      }
       }
     });
-    const plugins = await Promise.all(jobs);
+    await Promise.all(workers);
+    const plugins = pageResults.filter(Boolean);
     const sources = [];
     for (const p of plugins) {
       for (const r of p.results || []) {
@@ -1127,8 +1156,9 @@ async function handlePluginSearch(req, res) {
         if (direct) sources.push({ url: direct, hoster: r.name || p.plugin, provider: p.plugin, lang: 'VO', quality: null, type: /\.m3u8/i.test(direct) ? 'hls' : 'mp4', direct: true, via: 'plugin' });
       }
     }
-    const payload = { ok: true, title, plugins, sources };
-    if (plugins.some((p) => p.ok)) resolveCachePut(cacheKey, payload, sources.length ? 'search' : 'search-empty');
+    const nextOffset = offset + targets.length < pluginCount ? offset + targets.length : null;
+    const payload = { ok: true, title, offset, pluginCount, nextOffset, hasMore: nextOffset !== null, plugins, sources };
+    if (plugins.some((p) => p.ok)) resolveCachePut(cacheKey, payload, sources.length ? 'search' : 'searchEmpty');
     return send(res, 200, JSON.stringify(payload), cors);
   } catch (e) {
     return send(res, 502, JSON.stringify({ ok: false, error: String(e && e.message).slice(0, 200) }), cors);

@@ -188,7 +188,8 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // Chaque dépôt change d'état (search -> links -> done|fail) : le compteur
   // compte les dépôts ARRIVÉS AU BOUT (done|fail), pas chaque transition.
   const repoStatesRef=useRef<Record<string,string>>({});
-  const [pluginProg,setPluginProg]=useState<{total:number;done:number}>({total:0,done:0});
+  const repoProgressRef=useRef<Record<string,{queried:number;total:number}>>({});
+  const [pluginProg,setPluginProg]=useState<{reposTotal:number;reposDone:number;pluginsTotal:number;pluginsQueried:number}>({reposTotal:0,reposDone:0,pluginsTotal:0,pluginsQueried:0});
   const pluginDoneRef=useRef<string>('');
   useEffect(()=>{
     const key=`${title}|${kind}|${season||0}x${episode||0}`;
@@ -204,13 +205,13 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         const enabled=(await loadProfileRepos()).filter(r=>r.enabled).map(r=>r.url);
         if(!enabled.length)return;
         const {pluginSourcesForTitleLive}=await import('@/lib/plugin-sources');
-        // Mission 19/12 (PREUVE 1) : TOUS les dépôts activés sont passés — la
-        // priorisation (Senpai -> Movix -> Phisher -> autres) et la limite à
-        // 4 dépôts vivent dans plugin-sources.
+        // Tous les dépôts activés sont parcourus ; plugin-sources applique le tri
+        // Senpai -> Movix -> Phisher -> autres et pagine les plugins par lots de 16.
         // P0-REG : le registre module rejoue l'instantané — une réouverture
         // ne repart JAMAIS de zéro (règle « Fermer ne tue pas la recherche »).
         repoStatesRef.current={};
-        setPluginProg({total:enabled.length,done:0});
+        repoProgressRef.current={};
+        setPluginProg({reposTotal:enabled.length,reposDone:0,pluginsTotal:0,pluginsQueried:0});
         let appended=0;
         await pluginSourcesForTitleLive({title,season,episode,repos:enabled},{
           onSource:(p)=>{
@@ -231,8 +232,16 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
             if(!alive)return;
             repoStatesRef.current[r.repo]=r.state;
             const done=Object.values(repoStatesRef.current).filter(v=>v==='done'||v==='fail').length;
-            setPluginProg(p=>({total:Math.max(p.total,enabled.length),done}));
+            setPluginProg(p=>({ ...p, reposTotal:enabled.length, reposDone:done }));
             console.log(`[plugin-sources] dépôt ${r.state} (${r.repo.slice(0,60)})`);
+          },
+          onRepoProgress:(r)=>{
+            if(!alive)return;
+            repoProgressRef.current[r.repo]={queried:r.queried,total:r.total};
+            const values=Object.values(repoProgressRef.current);
+            const pluginsQueried=values.reduce((n,v)=>n+v.queried,0);
+            const pluginsTotal=values.reduce((n,v)=>n+v.total,0);
+            setPluginProg(p=>({ ...p, pluginsQueried, pluginsTotal }));
           },
         });
         if(alive&&appended)console.log(`[plugin-sources] ${appended} source(s) plugin pour « ${title} »`);
@@ -1196,15 +1205,18 @@ ADB, exigé par la mission). */}{showFail&&<div className="pb-fail"><div classNa
   // « Sources en cours : X/Y plugins » tant que des dépôts n'ont pas répondu,
   // et « Chargement des sources… » quand aucune source n'est encore arrivée
   // (plus de placeholder « 1 source » qui faisait croire à une liste définitive).
-  const pluginsPending=pluginProg.total>0?Math.max(0,pluginProg.total-pluginProg.done):0;
-  const counterText=pluginsPending>0
-    ?(list.length?`${fr(list.length,'source','sources')} · Sources en cours : ${pluginProg.done}/${pluginProg.total} plugins`
-                  :`Chargement des sources… (dépôts interrogés : ${pluginProg.done}/${pluginProg.total})`)
-    :(list.length?`${fr(list.length,'source','sources')} (${fr(directCount,'directe','directes')}, ${fr(externalCount,'externe','externes')})`:'');
+  const pluginsPending=pluginProg.reposDone<pluginProg.reposTotal;
+  const pluginProgressLabel=pluginProg.pluginsTotal>0
+    ?`plugins parcourus : ${pluginProg.pluginsQueried}/${pluginProg.pluginsTotal}`
+    :`dépôts interrogés : ${pluginProg.reposDone}/${pluginProg.reposTotal}`;
+  const counterText=pluginsPending
+    ?(list.length?`${fr(list.length,'source','sources')} · ${pluginProgressLabel} · dépôts terminés : ${pluginProg.reposDone}/${pluginProg.reposTotal}`
+                  :`Recherche des sources… (${pluginProgressLabel})`)
+    :(list.length?`${fr(list.length,'source','sources')} (${fr(directCount,'directe','directes')}, ${fr(externalCount,'externe','externes')})${pluginProg.pluginsTotal>pluginProg.pluginsQueried?` · ${pluginProgressLabel}`:''}`:'');
   // Libellé nettoyé : le statut est porté par le badge, pas par le texte.
   const menuLabel=(s:BridgeSource,fallback:string)=>{const parts=(s.label||fallback).split('·').map(p=>p.trim()).filter(p=>p&&!/^(flux direct|flux extrait|lecteur externe|lecteur)$/i.test(p)&&!/^(\d{3,4})p$/i.test(p));return parts.join(' · ')||fallback;};
   const resLabel=(s:BridgeSource)=>{const h=heightOf(s);return h?`${h}p · `:'';};
-  const sourceMenu=menuOpen&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setMenu(false);}}/><div className="pb-srcmenu glass" role="menu" data-testid="sources-menu" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Sources</h4>{counterText&&<div className="pb-srccount" data-testid="sources-counter">{counterText}</div>}{pluginsPending>0&&<div className="pb-srcprog" data-testid="sources-progress" role="progressbar" aria-label="Chargement des sources" aria-valuemin={0} aria-valuemax={pluginProg.total} aria-valuenow={pluginProg.done}><div className="pb-srcprog-bar" style={{width:`${Math.round(100*pluginProg.done/Math.max(1,pluginProg.total))}%`}}/></div>}{menuItemsShown.map(({s,i})=>{const direct=playable(s.url);const mkvOnly=mkvBlocked(s.url);const isMkv=isMkvSource(s.url);const isTorrent=typeof isTorrentUrl==='function'&&isTorrentUrl(s.url);return <button key={i} type="button" role="menuitem" data-testid="source-item" data-source-kind={mkvOnly||isMkv?'mkv':isTorrent?'torrent':direct?'direct':'external'} aria-disabled={mkvOnly||undefined} className={i===idx?'on':''} onMouseDown={e=>e.preventDefault()} onClick={()=>{if(mkvOnly){setMkvModal(true);}else if(isMkv&&isApk){setMenu(false);nativeAskOpen(s);}else{go(i);}}}><span>{menuLabel(s,`Source ${i+1}`)}<small>{resLabel(s)}<span className={isTorrent?'pb-badge pb-badge-torrent':direct?'pb-badge pb-badge-direct':'pb-badge pb-badge-external'} data-testid="source-badge">{mkvOnly?'MKV — utilisez l\'app native':isMkv?'MKV · lecteur natif (facultatif)':isTorrent?(isApk||isNativeShell()?'Torrent':'Torrent · app native requise'):direct?'Flux direct':'Lecteur externe'}</span></small></span>{i===idx&&<Check className="h-4 w-4" strokeWidth={2.2}/>}</button>;})}</div></>;
+  const sourceMenu=menuOpen&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setMenu(false);}}/><div className="pb-srcmenu glass" role="menu" data-testid="sources-menu" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Sources</h4>{counterText&&<div className="pb-srccount" data-testid="sources-counter">{counterText}</div>}{pluginsPending>0&&<div className="pb-srcprog" data-testid="sources-progress" role="progressbar" aria-label="Recherche des plugins" aria-valuemin={0} aria-valuemax={pluginProg.pluginsTotal||pluginProg.reposTotal} aria-valuenow={pluginProg.pluginsTotal?pluginProg.pluginsQueried:pluginProg.reposDone}><div className="pb-srcprog-bar" style={{width:`${Math.round(100*(pluginProg.pluginsTotal?pluginProg.pluginsQueried:pluginProg.reposDone)/Math.max(1,pluginProg.pluginsTotal||pluginProg.reposTotal))}%`}}/></div>}{menuItemsShown.map(({s,i})=>{const direct=playable(s.url);const mkvOnly=mkvBlocked(s.url);const isMkv=isMkvSource(s.url);const isTorrent=typeof isTorrentUrl==='function'&&isTorrentUrl(s.url);return <button key={i} type="button" role="menuitem" data-testid="source-item" data-source-kind={mkvOnly||isMkv?'mkv':isTorrent?'torrent':direct?'direct':'external'} aria-disabled={mkvOnly||undefined} className={i===idx?'on':''} onMouseDown={e=>e.preventDefault()} onClick={()=>{if(mkvOnly){setMkvModal(true);}else if(isMkv&&isApk){setMenu(false);nativeAskOpen(s);}else{go(i);}}}><span>{menuLabel(s,`Source ${i+1}`)}<small>{resLabel(s)}<span className={isTorrent?'pb-badge pb-badge-torrent':direct?'pb-badge pb-badge-direct':'pb-badge pb-badge-external'} data-testid="source-badge">{mkvOnly?'MKV — utilisez l\'app native':isMkv?'MKV · lecteur natif (facultatif)':isTorrent?(isApk||isNativeShell()?'Torrent':'Torrent · app native requise'):direct?'Flux direct':'Lecteur externe'}</span></small></span>{i===idx&&<Check className="h-4 w-4" strokeWidth={2.2}/>}</button>;})}</div></>;
   // CHANTIER 14 : modal MKV — format non lisible par le navigateur (H.265/AV1,
   // AC3/EAC3/DTS…), lisible par mpv (EXE) et ExoPlayer (APK).
   const mkvModalEl=mkvModal&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setMkvModal(false);}}/><div className="pb-srcmenu glass" role="dialog" aria-modal="true" aria-label="Application native requise" data-testid="mkv-modal" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Ce format nécessite l'application native</h4><p className="pb-audio-hint">Cette source est au format MKV/WebM (codecs H.265, AV1, AC3/DTS…) que le navigateur ne décode pas. L'application Netfly (Windows / Android) la lit en HD via mpv ou ExoPlayer.</p><div style={{display:'flex',gap:12,alignItems:'center',marginTop:8}}><a href={APK_URL} download data-testid="mkv-modal-apk" style={{textDecoration:'underline',color:'var(--gold-bright,#e8b64c)'}}>Obtenir l'application (APK)</a><button type="button" data-testid="mkv-modal-close" onClick={()=>setMkvModal(false)}>Fermer</button></div></div></>;
