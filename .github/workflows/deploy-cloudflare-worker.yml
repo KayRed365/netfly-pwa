@@ -37,6 +37,14 @@ jobs:
       - name: Build PWA assets
         if: steps.credentials.outputs.configured == 'true'
         run: npm run build
+      - name: Require Cloudflare deployment credential
+        if: ${{ secrets.CLOUDFLARE_API_TOKEN == '' }}
+        shell: bash
+        run: |
+          echo "::error::CLOUDFLARE_API_TOKEN is missing; production Worker assets were NOT deployed."
+          echo "Add the repository Actions secret before expecting APK/EXE clients to receive the new PWA."
+          exit 1
+
       - name: Deploy Worker and static assets
         if: steps.credentials.outputs.configured == 'true'
         env:
