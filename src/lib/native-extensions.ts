@@ -187,7 +187,7 @@ export const nativeExt = {
   installSelected: (repoUrl: string, selectedNames: string[]) =>
     invoke<InstalledPlugin[]>('repo_install_all', { repoUrl, languages: LANGS, types: TYPES, force: false, selectedNames }),
   installAll: (repoUrl: string, force = false) =>
-    invoke<InstalledPlugin[]>('repo_install_all', { repoUrl, languages: LANGS, types: TYPES, force }),
+    invoke<InstalledPlugin[]>('repo_install_all', { repoUrl, languages: LANGS, types: TYPES, force, selectedNames: null }),
   removeRepo: (repoUrl: string) => invoke<number>('repo_remove_repo', { repoUrl }),
   async onProgress(cb: (p: InstallProgress) => void): Promise<() => void> {
     const listen = tauri()?.event?.listen;
