@@ -249,10 +249,9 @@ function schedulePluginChain(task: () => Promise<void>): Promise<void> {
 }
 
 /** Chaîne plugin complète pour UN dépôt (search -> load -> loadLinks).
- * Chaque source produite appelle `add` IMMÉDIATEMENT (cascade P0-2) — plus
- * d'accumulation jusqu'à la fin du dépôt. Les chaînes load->links des plugins
- * appariés tournent en parallèle (pool 3) : un plugin lent ne retarde plus
- * les autres. */
+ * Chaque source produite appelle `add` IMMÉDIATEMENT (cascade P0-2). La
+ * pagination search continue pendant les résolutions load->links, confiées
+ * au pool global partagé de 8 tâches défini juste au-dessus. */
 async function pluginSourcesForRepo(
   repo: string,
   titleNorm: string,
