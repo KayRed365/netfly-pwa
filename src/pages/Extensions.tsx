@@ -217,9 +217,10 @@ export default function Extensions() {
             uniquement « Extensions », « Modules », « Sources tierces », « Dépôts ». */}
         {!native && (
           <div className="set-card mb-5 py-4 text-[13px] text-white/60">
-            Les sources tierces ne s'exécutent que dans l'application Netfly (Windows ou Android).
-            Ici, tu peux déjà choisir tes dépôts : ils suivront ton profil et se téléchargeront tout
-            seuls à l'ouverture de l'application.
+            Les dépôts de sources sont associés à ton profil et synchronisés automatiquement.
+            Dans la PWA, leur recherche est exécutée par le service Netfly ; dans l'application
+            Windows ou Android, les plugins compatibles peuvent aussi être exécutés localement.
+            Les résultats réellement disponibles apparaissent dans le menu Sources du lecteur.
           </div>
         )}
 

@@ -217,7 +217,7 @@ async function pluginSourcesForRepo(
   // prioritaire, mais ses replis (Frenchstream, HDss, Wookafr…) sont
   // également exécutés quand son amont répond vide.
   const search = await getJson<PluginSearchResponse>(
-    `/plugin-search?${qs({ repo, title: opts.title, max: 6 })}`, SEARCH_TIMEOUT_MS);
+    `/plugin-search?${qs({ repo, title: opts.title, max: 8 })}`, SEARCH_TIMEOUT_MS);
   if (!search?.ok) { onState('fail'); return 0; }
   onState('links');
   let emitted = 0;
@@ -315,6 +315,7 @@ interface LiveCascade {
   listeners: Set<LiveHooks>;
   promise: Promise<number> | null;
   finished: boolean;
+  totalRepos: number;
 }
 const LIVE_TTL = 5 * 60 * 1000;
 const liveCascadeRegistry = new Map<string, LiveCascade>();
@@ -332,12 +333,14 @@ function runCascade(entry: LiveCascade, opts: { title: string; season?: number; 
   const titleNorm = norm(opts.title);
   const seen = new Set(entry.sources.map((s) => s.url));
   const add = (s: PluginSource) => {
-    if (!s.url || seen.has(s.url) || entry.sources.length >= 10) return;
+    if (!s.url || seen.has(s.url)) return;
     seen.add(s.url);
     entry.sources.push(s);
     for (const l of entry.listeners) l.onSource?.(s);
   };
-  const repos = [...opts.repos].sort((a, b) => repoPriority(a) - repoPriority(b)).slice(0, 4);
+  // Tous les dépôts activés du profil sont interrogés. La limite historique
+  // de quatre masquait silencieusement les dépôts supplémentaires.
+  entry.totalRepos = repos.length;
   entry.promise = Promise.allSettled(
     repos.map(async (repo) => {
       try {
@@ -406,7 +409,7 @@ export async function pluginSourcesForTitleLive(opts: {
   if (entry && (Date.now() - entry.startedAt > LIVE_TTL)) liveCascadeRegistry.delete(key);
   entry = liveCascadeRegistry.get(key);
   if (!entry) {
-    entry = { key, startedAt: Date.now(), sources: [], states: {}, listeners: new Set(), promise: null, finished: false };
+    entry = { key, startedAt: Date.now(), sources: [], states: {}, listeners: new Set(), promise: null, finished: false, totalRepos: opts.repos.length };
     liveCascadeRegistry.set(key, entry);
     runCascade(entry, opts);
   } else if (entry.finished && entry.sources.length === 0) {
@@ -457,7 +460,7 @@ export function liveCascadeState(title: string, season?: number, episode?: numbe
   if (!entry) return null;
   const vals = Object.values(entry.states);
   const done = vals.filter((v) => v === 'done' || v === 'fail').length;
-  return { total: Math.max(vals.length, 4), done, count: entry.sources.length, running: !entry.finished };
+  return { total: entry.totalRepos || vals.length, done, count: entry.sources.length, running: !entry.finished };
 }
 
 /** Compat : chaîne complète en un seul appel (sources livrées à la fin).

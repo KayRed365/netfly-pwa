@@ -210,7 +210,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         // P0-REG : le registre module rejoue l'instantané — une réouverture
         // ne repart JAMAIS de zéro (règle « Fermer ne tue pas la recherche »).
         repoStatesRef.current={};
-        setPluginProg({total:Math.min(4,enabled.length),done:0});
+        setPluginProg({total:enabled.length,done:0});
         let appended=0;
         await pluginSourcesForTitleLive({title,season,episode,repos:enabled},{
           onSource:(p)=>{
@@ -231,7 +231,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
             if(!alive)return;
             repoStatesRef.current[r.repo]=r.state;
             const done=Object.values(repoStatesRef.current).filter(v=>v==='done'||v==='fail').length;
-            setPluginProg(p=>({total:Math.max(p.total,4),done}));
+            setPluginProg(p=>({total:Math.max(p.total,enabled.length),done}));
             console.log(`[plugin-sources] dépôt ${r.state} (${r.repo.slice(0,60)})`);
           },
         });

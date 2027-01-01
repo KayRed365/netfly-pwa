@@ -1001,6 +1001,12 @@ export default function TitleDetail() {
           poster={posterFor(view.poster, 'card')}
           backdrop={player.backdrop}
           streamingOptions={player.options}
+          // Transmettre l'identité exacte de l'épisode au PlayerBridge :
+          // sans ces props, torrent_prepare recevait undefined/undefined (S0E0)
+          // et ne pouvait jamais sélectionner le fichier de l'épisode demandé.
+          titleToken={token}
+          season={playingEpisode !== null ? (season ?? undefined) : undefined}
+          episode={playingEpisode ?? undefined}
           loading={(moviePending || playingEpisode !== null) && player.options.length === 0}
           onWatchParty={() => {
             setPlayer(null);
