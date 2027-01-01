@@ -24,6 +24,8 @@ export interface ProfileSettings {
   autoSkipIntro?: boolean;
   autoSkipOutro?: boolean;
   defaultQuality?: 'auto' | '1080' | '720' | '480';
+  /** Version de migration des préférences média par défaut. */
+  mediaPreferencesVersion?: number;
   dataSaver?: boolean;
   // Audio & sous-titres
   audioLang?: 'vf' | 'vostfr' | 'vo';
@@ -54,10 +56,10 @@ export const DEFAULT_SETTINGS: Required<ProfileSettings> = {
   autoplayNext: true,
   autoSkipIntro: false,
   autoSkipOutro: false,
-  defaultQuality: 'auto',
+  defaultQuality: '1080',
   dataSaver: false,
   audioLang: 'vf',
-  subLang: 'off',
+  subLang: 'en',
   subSize: 100,
   subColor: '#ffffff',
   subBg: 45,
@@ -72,6 +74,7 @@ export const DEFAULT_SETTINGS: Required<ProfileSettings> = {
   saveHistory: true,
   showInParty: true,
   analytics: false,
+  mediaPreferencesVersion: 2,
 };
 
 export interface Profile {
@@ -221,7 +224,21 @@ export function writeActive(p: Profile | null) {
 }
 
 export function settingsOf(p: Profile | null): Required<ProfileSettings> {
-  return { ...DEFAULT_SETTINGS, ...(p?.settings || {}) };
+  const stored = p?.settings || {};
+  const settings = { ...DEFAULT_SETTINGS, ...stored };
+  // Migration unique des profils antérieurs à la préférence média v2.
+  // On remplace uniquement les anciens choix par défaut ; les choix explicites
+  // (720p, VO/VOSTFR, sous-titres FR, etc.) restent intacts.
+  if ((stored.mediaPreferencesVersion ?? 0) < 2) {
+    if (stored.defaultQuality === undefined || stored.defaultQuality === 'auto') {
+      settings.defaultQuality = '1080';
+    }
+    if (stored.subLang === undefined || stored.subLang === 'off') {
+      settings.subLang = 'en';
+    }
+    settings.mediaPreferencesVersion = 2;
+  }
+  return settings;
 }
 
 /* ------------------------------------------------------------------ */
