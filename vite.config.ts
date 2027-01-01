@@ -89,7 +89,20 @@ export default defineConfig(({ mode }) => {
       devOptions: {
         enabled: true
       }
-    })
+    }),
+    {
+      // esbuild can minify `condition ? .175 : 0` into `condition?.175:0`.
+      // That token is rejected by Chromium 66 although it is a ternary decimal.
+      name: 'android-66-ternary-decimal-spacing',
+      enforce: 'post',
+      generateBundle(_options, bundle) {
+        for (const output of Object.values(bundle)) {
+          if (output.type === 'chunk') {
+            output.code = output.code.replace(/\\?\\.(?=\\d)/g, '? .');
+          }
+        }
+      },
+    },
   ].filter(Boolean),
   // Keep the emitted bundle parseable by Android 9 System WebView (Chromium 66).
   esbuild: { target: 'es2015' },
@@ -98,9 +111,6 @@ export default defineConfig(({ mode }) => {
     // Transpile optional chaining, nullish coalescing and newer syntax so
     // the remotely loaded PWA can boot inside the native Tauri WebView.
     target: 'es2015',
-    // esbuild minification can emit ambiguous `?.175` from `? .175` ternaries;
-    // Chromium 66 parses that as invalid optional-chaining syntax.
-    minify: false, // temporary compatibility gate until Android 9 smoke is green
     sourcemap: false,
     chunkSizeWarningLimit: 2000,
     rollupOptions: {
