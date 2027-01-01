@@ -99,7 +99,7 @@ async function invokeWithTimeout<T>(cmd: string, args: Record<string, unknown>, 
   }
 }
 
-async function searchInstalled(plugins: InstalledPlugin[], query: string, timeoutMs = 6500) {
+async function searchInstalled(plugins: InstalledPlugin[], query: string, timeoutMs = 10_000) {
   const t = tauri();
   if (!t?.event?.listen) return [] as Array<{ plugin: string; pluginPath: string; data: string; name: string }>;
   const found: Array<{ plugin: string; pluginPath: string; data: string; name: string }> = [];
@@ -116,10 +116,15 @@ async function searchInstalled(plugins: InstalledPlugin[], query: string, timeou
         if (data) found.push({ plugin: plugin.name, pluginPath: plugin.installedPath, data, name: String(r.name || r.title || data) });
       }
     });
+    let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
-      invoke('jvm_search_plugins', { plugins: plugins.map((p) => ({ pluginPath: p.installedPath, name: p.name })), query }),
-      new Promise((resolve) => setTimeout(resolve, timeoutMs)),
-    ]).catch(() => undefined);
+      invoke('jvm_search_plugins', {
+        plugins: plugins.map((p) => ({ pluginPath: p.installedPath, name: p.name })),
+        query,
+        timeoutMs: 4_500,
+      }),
+      new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs); }),
+    ]).catch(() => undefined).finally(() => { if (timer !== undefined) clearTimeout(timer); });
   } finally { off?.(); }
   const seen = new Set<string>();
   return found.filter((x) => { const k = `${x.pluginPath}|${x.data}`; if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 8);
@@ -132,20 +137,29 @@ export async function nativeDirectSources(query: { title: string; originalTitle?
   const selected = await selectRelevantPlugins(installed);
   if (!selected.length) return [];
   const terms = [query.title, query.originalTitle].filter(Boolean) as string[];
-  const hits = [] as Awaited<ReturnType<typeof searchInstalled>>;
-  for (const term of terms.slice(0, 2)) {
-    hits.push(...await searchInstalled(selected, term));
-    if (hits.length) break;
+  const links: ExtractedSource[] = [];
+  // Recherche par lots de 8 : le moteur Android garde 4 workers simultanés.
+  // Deux vagues de 4,5 s maximum puis loadLinks en parallèle (5 s).
+  // Si un lot ne produit rien, le suivant est tenté sans attendre les 20 d'un coup.
+  for (let offset = 0; offset < selected.length && !links.length; offset += MAX_NATIVE_LINKS) {
+    const batch = selected.slice(offset, offset + MAX_NATIVE_LINKS);
+    let batchHits: Awaited<ReturnType<typeof searchInstalled>> = [];
+    for (const term of terms.slice(0, 2)) {
+      batchHits = await searchInstalled(batch, term);
+      if (batchHits.length) break;
+    }
+    if (!batchHits.length) continue;
+    const linkResults = await Promise.all(batchHits.slice(0, MAX_NATIVE_LINKS).map(async (h) => {
+      const res = await invokeWithTimeout<BridgeResponse>(
+        'jvm_load_links',
+        { pluginPath: h.pluginPath, data: h.data },
+        NATIVE_LINK_TIMEOUT_MS,
+      );
+      return res?.ok ? normalizeNativeLinks(res.result).map((s) => ({ ...s, provider: h.plugin })) : [];
+    }));
+    links.push(...linkResults.flat());
+    console.info(`[native-sources] lot ${Math.floor(offset / MAX_NATIVE_LINKS) + 1} : ${batch.length} plugin(s), ${links.length} flux`);
   }
-  const linkResults = await Promise.all(hits.slice(0, MAX_NATIVE_LINKS).map(async (h) => {
-    const res = await invokeWithTimeout<BridgeResponse>(
-      'jvm_load_links',
-      { pluginPath: h.pluginPath, data: h.data },
-      NATIVE_LINK_TIMEOUT_MS,
-    );
-    return res?.ok ? normalizeNativeLinks(res.result).map((s) => ({ ...s, provider: h.plugin })) : [];
-  }));
-  const links: ExtractedSource[] = linkResults.flat();
   // Preuve CI (app.log) : la chaîne plugin -> loadLinks -> sources directes.
   console.log(`[native-sources] loadLinks ${hits.length} plugin(s) interrogé(s) -> ${links.length} flux direct(s) pour « ${query.title} »`);
   return dedupeSources(links).slice(0, 12);
