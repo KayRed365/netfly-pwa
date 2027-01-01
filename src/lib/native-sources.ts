@@ -244,7 +244,7 @@ async function ensureRelevantPlugins(): Promise<InstalledPlugin[]> {
       const reason = String(error);
       console.warn(`[native-sources] installation ciblée échouée pour ${repoUrl}:`, reason);
       const failedRepo = repos.find((repo) => repo.url === repoUrl);
-      if (failedRepo?.name === 'GramFlix' && /\\b404\\b/.test(reason)) {
+      if (failedRepo?.name === 'GramFlix' && /\b404\b/.test(reason)) {
         await setRepoEnabled(failedRepo, false).catch((disableError) =>
           console.warn('[native-sources] désactivation GramFlix après 404 impossible:', disableError)
         );
