@@ -916,7 +916,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       // cascade en cours = pas de carte d'échec, la recherche continue.
       const casc=liveCascadeState(title,season,episode);
       if(!listRef.current.length&&casc&&casc.running&&casc.total>0){
-        console.warn("[play-fail] exhausted à liste vide (prévol clic) — cascade en cours, carte d'échec interdite");
+        console.info("[plugin-search] prévol en attente des résultats de la cascade — aucune carte d'échec affichée");
         return;
       }
       console.warn(`[play-fail] exhausted après ${skipped.size} source(s) testée(s) — aucune ne répond, carte d'échec affichée`);
@@ -958,7 +958,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     // disponible » à t+19 s alors que Movix livrait à t+35 s (mesuré réel).
     const casc=liveCascadeState(title,season,episode);
     if(!list.length&&casc&&casc.running&&casc.total>0){
-      console.warn("[play-fail] exhausted à liste vide — cascade plugin encore en cours : la recherche continue, carte d'échec interdite");
+      console.info("[plugin-search] cascade toujours en cours — aucune carte d'échec affichée");
       return;
     }
     const lg=lastGoodIdx.current;
