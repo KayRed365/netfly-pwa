@@ -948,7 +948,22 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       setFrameSrc(computeFrameSrc(lg));setNonce(n=>n+1);setViewBoth('player');armWatchdog();
       return;
     }
-    console.warn(`[play-fail] exhausted après ${list.length} source(s) — carte d'échec affichée`);setFailed(true);}},[go,list,playable,computeFrameSrc,armWatchdog]);
+    // Live TV : le watchdog gérait les flux figés après lecture, mais pas
+    // l'épuisement des sources avant la première image. On redemande une URL
+    // fraîche au BFF jusqu'à trois fois avant d'afficher l'échec final.
+    if(kind==='live'&&onRetry&&liveReconnectsRef.current<3){
+      liveReconnectsRef.current+=1;
+      setLiveReconnecting(true);setLiveExhausted(false);setFailed(false);
+      try{
+        sessionStorage.setItem(liveRetryKeyRef.current,String(liveReconnectsRef.current));
+        sessionStorage.setItem('netfly_live_reconnecting',String(Date.now()));
+      }catch{/* stockage indisponible */}
+      console.warn(`[live] toutes les sources initiales ont échoué → nouvelle résolution automatique ${liveReconnectsRef.current}/3`);
+      window.setTimeout(()=>onRetry(),1200);
+      return;
+    }
+    if(kind==='live')setLiveExhausted(true);
+    console.warn(`[play-fail] exhausted après ${list.length} source(s) — carte d'échec affichée`);setFailed(true);}},[go,list,playable,computeFrameSrc,armWatchdog,kind,onRetry]);
   useEffect(()=>{nextRef.current=next;},[next]);
   // BUG 1 (QA réelle 2026-12) : l'initialisation ne rejoue qu'au CHANGEMENT du
   // set de sources (baseSig). Quand une extraction BFF remplace une iframe en
