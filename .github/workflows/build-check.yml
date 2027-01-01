@@ -59,6 +59,14 @@ jobs:
             exit 1
           fi
 
+      - name: Upload production bundle for Android WebView audit
+        uses: actions/upload-artifact@v4
+        with:
+          name: pwa-dist-android-audit
+          path: dist
+          retention-days: 3
+          if-no-files-found: error
+
       - name: Le banc d'essai est absent de la production
         run: |
           if grep -rl "harness-title" dist/assets >/dev/null 2>&1; then
