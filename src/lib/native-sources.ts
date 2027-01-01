@@ -44,6 +44,7 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
 const MAX_NATIVE_SEARCH_PLUGINS = 20;
 const MAX_NATIVE_LINKS = 8;
 const NATIVE_LINK_TIMEOUT_MS = 5_000;
+const NATIVE_LINK_WAIT_MS = 6_000;
 
 /** Sélection équilibrée des providers actifs FR/EN, sans lancer les 814 plugins. */
 async function selectRelevantPlugins(installed: InstalledPlugin[]): Promise<InstalledPlugin[]> {
@@ -152,8 +153,8 @@ export async function nativeDirectSources(query: { title: string; originalTitle?
     const linkResults = await Promise.all(batchHits.slice(0, MAX_NATIVE_LINKS).map(async (h) => {
       const res = await invokeWithTimeout<BridgeResponse>(
         'jvm_load_links',
-        { pluginPath: h.pluginPath, data: h.data },
-        NATIVE_LINK_TIMEOUT_MS,
+        { pluginPath: h.pluginPath, data: h.data, timeoutMs: NATIVE_LINK_TIMEOUT_MS },
+        NATIVE_LINK_WAIT_MS,
       );
       return res?.ok ? normalizeNativeLinks(res.result).map((s) => ({ ...s, provider: h.plugin })) : [];
     }));
