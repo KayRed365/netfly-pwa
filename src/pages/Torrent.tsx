@@ -18,7 +18,7 @@ import {
   type MyTorrent,
 } from '@/lib/my-torrents';
 import {
-  downloadsList, downloadsDelete, downloadStart, downloadStatus, playOffline,
+  downloadsList, downloadsDelete, downloadStart, downloadHlsStart, downloadStatus, playOffline,
   torrentStatus, torrentPause, torrentResume, torrentFiles, torrentStreamUrl,
   downloadPause, downloadResume,
   type DownloadEntry, type DownloadStatus, type TorrentStatus, type TorrentFileInfo,
@@ -341,14 +341,23 @@ export default function Torrent() {
         toast.error('Télécharger nécessite l\u2019app Netfly.');
         return;
       }
-      if (!isDirectStream(url)) {
-        setError('Ce flux ne peut pas être téléchargé (manifeste HLS = lecture en streaming).');
-        toast.error('Ce flux reste en streaming (HLS non téléchargeable).');
+      let hls = /(?:\\.m3u8(?:[?#]|$)|mpegurl)/i.test(url);
+      if (!hls) {
+        try {
+          const inner = new URL(url, window.location.href).searchParams.get('url');
+          hls = !!inner && /(?:\\.m3u8(?:[?#]|$)|mpegurl)/i.test(decodeURIComponent(inner));
+        } catch { /* URL non analysable : conserver le test direct */ }
+      }
+      if (!hls && !isDirectStream(url)) {
+        setError('Ce flux ne peut pas être téléchargé directement par Netfly.');
+        toast.error('Format de téléchargement non pris en charge pour cette source.');
         return;
       }
       setDlBusy(url);
-      console.log(`[download] start {kind:"http", title:"${label}"}`);
-      const st = await downloadStart(url, label || 'telechargement');
+      console.log(`[download] start {kind:"${hls ? 'hls' : 'http'}", title:"${label}"}`);
+      const st = hls
+        ? await downloadHlsStart(url, label || 'telechargement')
+        : await downloadStart(url, label || 'telechargement');
       setDlBusy('');
       if (!st) {
         setError('Téléchargement impossible pour le moment. Réessaie dans un instant.');
