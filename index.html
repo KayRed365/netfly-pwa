@@ -36,6 +36,8 @@
     html, body { background: #070707; }
   </style>
   <script>
+    // Android 9 WebView 66 predates globalThis; define it before ES modules run.
+    if (typeof globalThis === 'undefined') window.globalThis = window;
     window.global = window;
     window.process = { env: {} };
   </script>
