@@ -328,8 +328,8 @@ async function pluginSourcesForRepo(
 
   const scheduleChain = (c: { pluginUrl: string; p: { plugin?: string; pluginUrl?: string; results?: PluginSearchResult[] } }) => {
     const task = schedulePluginChain(async () => {
-      await runChain(c);
-      emitProgress();
+      try { await runChain(c); }
+      finally { emitProgress(); }
     });
     pendingChains.push(task);
   };
