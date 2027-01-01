@@ -1208,7 +1208,7 @@ ADB, exigé par la mission). */}{showFail&&<div className="pb-fail"><div classNa
   // (plus de placeholder « 1 source » qui faisait croire à une liste définitive).
   const pluginsPending=pluginProg.reposDone<pluginProg.reposTotal;
   const pluginProgressLabel=pluginProg.pluginsTotal>0
-    ?`plugins : ${pluginProg.pluginsQueried}/${pluginProg.pluginsTotal} · ${pluginProg.pluginsResponded} réponses · ${pluginProg.candidates} candidats · ${pluginProg.directSources} flux directs`
+    ?`plugins : ${pluginProg.pluginsQueried}/${pluginProg.pluginsTotal} · ${pluginProg.pluginsResponded} OK / ${pluginProg.pluginsFailed} échecs · ${pluginProg.candidates} candidats · ${pluginProg.directSources} flux directs`
     :`dépôts interrogés : ${pluginProg.reposDone}/${pluginProg.reposTotal}`;
   const counterText=pluginsPending
     ?(list.length?`${fr(list.length,'source','sources')} · ${pluginProgressLabel} · dépôts terminés : ${pluginProg.reposDone}/${pluginProg.reposTotal}`
