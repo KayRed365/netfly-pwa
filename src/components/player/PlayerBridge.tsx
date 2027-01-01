@@ -205,9 +205,8 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         const enabled=(await loadProfileRepos()).filter(r=>r.enabled).map(r=>r.url);
         if(!enabled.length)return;
         const {pluginSourcesForTitleLive}=await import('@/lib/plugin-sources');
-        // Mission 19/12 (PREUVE 1) : TOUS les dépôts activés sont passés — la
-        // priorisation (Senpai -> Movix -> Phisher -> autres) et la limite à
-        // 4 dépôts vivent dans plugin-sources.
+        // Tous les dépôts activés sont parcourus ; plugin-sources applique le tri
+        // Senpai -> Movix -> Phisher -> autres et pagine les plugins par lots de 16.
         // P0-REG : le registre module rejoue l'instantané — une réouverture
         // ne repart JAMAIS de zéro (règle « Fermer ne tue pas la recherche »).
         repoStatesRef.current={};
