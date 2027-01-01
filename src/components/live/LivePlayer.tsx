@@ -121,6 +121,24 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
       setSlow(false);
       setResolveInfo(v);
       if (v.ok && v.url) {
+        // Une reconnexion qui reçoit exactement la même URL ne compte pas comme
+        // un jeton frais : ne pas remonter le lecteur avec l'ancienne URL.
+        if (retryTick > 0 && v.url === lastResolvedUrlRef.current) {
+          const reason = 'Le résolveur a renvoyé la même URL signée';
+          setResolveError(reason);
+          console.warn(`[live] URL inchangée — tentative fraîche ${retryTick}/3 refusée`);
+          if (navigator.onLine && retryTick < 3) {
+            setWaking(true);
+            window.setTimeout(() => {
+              if (!alive) return;
+              setWaking(false);
+              setResolveError(null);
+              requestedRef.current = null;
+              setRetryTick((t) => Math.min(3, t + 1));
+            }, 1500);
+          }
+          return;
+        }
         // Ne jamais journaliser le jeton signé : seulement l'hôte et le fait
         // que l'URL reçue diffère réellement de la précédente.
         let host = 'unknown';
@@ -172,6 +190,7 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
   // Bloc E — bouton « Réessayer » : nouvelle résolution propre.
   const retry = useCallback(() => {
     requestedRef.current = null;
+    setSources(null);
     setResolveError(null);
     console.warn('[live] demande de résolution fraîche du flux', { slug });
     setRetryTick((t) => t >= 3 ? 0 : t + 1);
