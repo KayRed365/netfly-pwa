@@ -1014,21 +1014,36 @@ async function repoPlugins(repoUrl) {
   if (!rj.ok) throw new Error(`repo.json HTTP ${rj.status}`);
   const meta = await rj.json();
   const lists = Array.isArray(meta.pluginLists) ? meta.pluginLists : [];
+  const bodies = new Array(lists.length);
+  let cursor = 0;
+  // Toutes les listes sont chargées, mais jamais en concurrence illimitée.
+  const workers = Array.from({ length: Math.min(5, lists.length) }, async () => {
+    for (;;) {
+      const index = cursor++;
+      if (index >= lists.length) return;
+      try {
+        const lj = await fetch(lists[index], { signal: AbortSignal.timeout(20_000) });
+        if (lj.ok) bodies[index] = await lj.json().catch(() => null);
+      } catch (e) {
+        console.warn(`[plugin-repo] liste ${index + 1}/${lists.length} indisponible : ${String(e && e.message).slice(0, 80)}`);
+      }
+    }
+  });
+  await Promise.all(workers);
+
   const out = [];
   const seen = new Set();
-  for (const listUrl of lists) {
-    const lj = await fetch(listUrl, { signal: AbortSignal.timeout(20_000) });
-    if (!lj.ok) continue;
-    const body = await lj.json().catch(() => null);
-    if (Array.isArray(body)) {
-      for (const p of body) {
-        if (p && typeof p.url === 'string' && /^https?:\/\//i.test(p.url) && /\.cs3(?:$|\?)/i.test(p.url) && p.status !== 0 && !seen.has(p.url)) {
-          seen.add(p.url);
-          out.push({ name: String(p.name || pluginNameOf(p.url)), url: p.url });
-        }
+  for (const body of bodies) {
+    if (!Array.isArray(body)) continue;
+    for (const p of body) {
+      if (p && typeof p.url === 'string' && /^https?:\\/\\//i.test(p.url) &&
+          /\\.cs3(?:$|\\?)/i.test(p.url) && p.status !== 0 && !seen.has(p.url)) {
+        seen.add(p.url);
+        out.push({ name: String(p.name || pluginNameOf(p.url)), url: p.url });
       }
     }
   }
+  console.log(`[plugin-repo] ${repoUrl.slice(0, 90)} : ${lists.length} liste(s), ${out.length} plugin(s) uniques`);
   repoPluginsCache.set(repoUrl, { t: Date.now(), plugins: out });
   if (repoPluginsCache.size > 40) repoPluginsCache.delete(repoPluginsCache.keys().next().value);
   return out;
