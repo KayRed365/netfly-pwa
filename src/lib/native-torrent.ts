@@ -147,6 +147,7 @@ export async function resolveTorrentStream(
   url: string,
   title?: string,
   media: { kind?: 'movie' | 'series'; season?: number; episode?: number } = {},
+  isCurrent?: () => boolean,
 ): Promise<TorrentStream | null> {
   const target = String(url || '').trim();
   if (!isTorrentUrl(target) || !isNativeShell()) return null;
@@ -160,6 +161,7 @@ export async function resolveTorrentStream(
 
   const task = (async (): Promise<TorrentStream | null> => {
     await stopTorrentPlay();
+    if (isCurrent && !isCurrent()) return null;
     try {
       const outcome = await t.core!.invoke<PrepareOutcome>('torrent_prepare', {
         source: target,
@@ -174,6 +176,16 @@ export async function resolveTorrentStream(
           message: outcome && 'message' in outcome ? outcome.message : 'empty response',
           title, season: media.season, episode: media.episode,
         });
+        return null;
+      }
+      // Le lecteur peut avoir changé de source pendant l'attente des métadonnées
+      // du magnet. Ne jamais publier le flux tardif ni garder sa session active.
+      if (isCurrent && !isCurrent()) {
+        try {
+          await t.core!.invoke<boolean>('torrent_play_stop', { playId: outcome.play_id });
+        } catch (error) {
+          console.warn('[torrent] stale PLAY cleanup failed', error);
+        }
         return null;
       }
       if (!outcome.stream_url || !/^https?:\/\//i.test(outcome.stream_url) || !outcome.play_id) {
