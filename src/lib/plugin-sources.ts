@@ -146,9 +146,9 @@ function repoPriority(url: string): number {
  * links 40 s — logs « [plugin] timeout » Railway). Les budgets client doivent
  * rester LÉGÈREMENT au-dessus (réseau) : un dépôt qui pend n'occupe plus la
  * cascade plusieurs minutes et le cache 24 h rend la réouverture instantanée. */
-const SEARCH_TIMEOUT_MS = 110_000;
-const LOAD_TIMEOUT_MS = 40_000;
-const LINKS_TIMEOUT_MS = 45_000;
+const SEARCH_TIMEOUT_MS = 6_000;
+const LOAD_TIMEOUT_MS = 6_000;
+const LINKS_TIMEOUT_MS = 6_000;
 
 /* ============================================================================
  * P57 P0-1 — CACHE PERSISTANT CLIENT 24 h + AUTO-GUÉRISON
@@ -264,7 +264,9 @@ async function pluginSourcesForRepo(
   let emitted = 0;
   let offset = 0;
   let page = 0;
-  const pageSize = 16;
+  // Tous les dépôts actifs restent interrogés ; 8 providers pertinents par dépôt,
+  // soit jusqu'à 40 providers pour 5 dépôts actifs. Ce n'est PAS un plafond de 8 sources.
+  const pageSize = 8;
   const seenPluginUrls = new Set<string>();
   const seenDirectUrls = new Set<string>();
   const stats = {
@@ -378,7 +380,9 @@ async function pluginSourcesForRepo(
 
     for (const chain of chains) scheduleChain(chain);
 
-    if (search.nextOffset == null || search.nextOffset <= offset) break;
+    // Un seul lot pertinent par dépôt : on évite de parcourir les centaines
+    // d'extensions non pertinentes après avoir déjà interrogé les 8 meilleurs.
+    if (page >= 1 || search.nextOffset == null || search.nextOffset <= offset) break;
     offset = search.nextOffset;
   }
 
