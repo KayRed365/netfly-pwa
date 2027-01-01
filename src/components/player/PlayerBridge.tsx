@@ -952,7 +952,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // fonctionnait à l'instant (cascade mesurée sur Vikings : 11/12 sources
   // mortes upstream — sans ce retour, un clic = écran d'échec garanti).
   const lastGoodIdx=useRef<number|null>(null);
-  const next=useCallback(()=>{clearWatchdog();const cur=list[idxRef.current];if(cur){markDead(cur.url);console.warn(`[play-fail] source=${cur.label||'Source '+(idxRef.current+1)} url=${cur.url} status=0 reason=start-timeout`);}
+  const next=useCallback(()=>{clearWatchdog();const cur=list[idxRef.current];if(cur){markDead(cur.url);console.warn(`[play-fail] source=${cur.label||'Source '+(idxRef.current+1)} url=${cur.url} status=0 reason=next-source`);}
     // Live : aucune autre URL issue de la résolution précédente ne doit être
     // rejouée (elle peut porter le même jeton expiré). Chaque échec repasse
     // obligatoirement par le BFF pour obtenir une résolution fraîche.
