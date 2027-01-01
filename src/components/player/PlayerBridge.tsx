@@ -314,7 +314,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // badge violet « Torrent » est déjà rendu par le menu (CHANTIER 15).
   const [stremioSources,setStremioSources]=useState<BridgeSource[]>([]);
   const [stremioPending,setStremioPending]=useState(false);
-  const stremioAskedRef=useRef(false);
+  const stremioQueryKeyRef=useRef('');
   const list=useMemo(()=>base.map((s)=>extracted[s.url]?{...s,url:extracted[s.url].url,label:extracted[s.url].label||s.label}:s).concat(stremioSources.length?[...stremioSources]:[]),[base,extracted,stremioSources]);
   // Dernière liste rendue : les relances asynchrones (prévol BUG 4) lisent
   // toujours la liste FRAÎCHE même après un remplacement d'URL re-extraite.
@@ -345,9 +345,10 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // l'effect vit APRÈS la déclaration de `view` (la dep array est évaluée au
   // rendu ; un placement avant la déclaration lèverait un TDZ ReferenceError).
   useEffect(()=>{
-    if(kind==='live'||stremioAskedRef.current||!titleToken||!title)return;
+    const stremioKey=`${kind}|${titleToken||''}|${title}|${season??0}x${episode??0}`;
+    if(kind==='live'||!titleToken||!title||stremioQueryKeyRef.current===stremioKey)return;
     if(view!=='player')return;
-    stremioAskedRef.current=true;
+    stremioQueryKeyRef.current=stremioKey;
     setStremioPending(true);
     const ctrl=new AbortController();
     let finished=false;
@@ -383,7 +384,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     return()=>{
       ctrl.abort();
       if(!finished){
-        stremioAskedRef.current=false;
+        stremioQueryKeyRef.current='';
         setStremioPending(false);
       }
     };
@@ -1198,7 +1199,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     :liveReconnecting?(
       <div className="pb-extract" data-testid="live-reconnecting"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Flux expiré, reconnexion en cours…</h3><p>La chaîne est relancée automatiquement avec une URL fraîche (tentative {liveReconnectsRef.current}/3).</p></div>
     )
-    :stremioPending&&!cur?(
+    :stremioPending&&!cur&&!torrentStarting&&!nativeBusy?(
       <div className="pb-extract" data-testid="stremio-pending"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Recherche des torrents…</h3><p>Netfly interroge les catalogues torrent. L'absence de résultat ne sera annoncée qu'après leur réponse.</p></div>
     )
     :torrentStarting&&view==='player'?(
