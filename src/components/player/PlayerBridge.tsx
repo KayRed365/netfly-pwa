@@ -748,8 +748,13 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     // CHANTIER 15 (mission torrents) : une source torrent/magnet en shell natif
     // est résolue PAR LE MOTEUR librqbit AVANT lancement (stream loopback 206
     // Range). Hors natif, les torrents ne sont même pas dans la liste.
-    const torrentCandidate=listRef.current[startI];
+    let torrentCandidateIndex=startI;
+    let torrentCandidate=listRef.current[torrentCandidateIndex];
     if(torrentCandidate&&isTorrentUrl(torrentCandidate.url)){
+      let torrentAttempt=0;
+      // Un magnet peut échouer alors qu'un autre résultat Torrentio est sain.
+      // Tenter au plus trois magnets distincts avant le fallback vidéo direct.
+      while(torrentCandidate&&torrentAttempt<3){
       // P0-1 Fix 1.2 (5.11) : chaque étape du démarrage torrent est journalisée
       // dans le buffer in-app (Paramètres → Logs / carte d'échec → Copier les
       // logs) — diagnostic SANS ADB ni PowerShell.
@@ -808,9 +813,22 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         logDiag('torrent', 'torrent_prepare → échec technique', { source: torrentCandidate.url.slice(0, 80), native: isNativeShell() });
         console.warn(`[torrent] préparation impossible pour « ${torrentCandidate.label||'Torrent'} »`);
         lastTorrentRef.current=false;setTorrentStarting(false);
+        let nextTorrent=-1;
+        for(let j=torrentCandidateIndex+1;j<listRef.current.length;j++){
+          if(isTorrentUrl(listRef.current[j].url)){nextTorrent=j;break;}
+        }
+        if(nextTorrent>=0&&torrentAttempt<2){
+          torrentAttempt++;
+          torrentCandidateIndex=nextTorrent;
+          torrentCandidate=listRef.current[nextTorrent];
+          logDiag('torrent','retry magnet alternatif',{attempt:torrentAttempt+1,source:torrentCandidate.url.slice(0,80)});
+          continue;
+        }
         let j=startI+1;
         while(j<listRef.current.length&&(!playable(listRef.current[j].url)||isTorrentUrl(listRef.current[j].url)))j++;
         if(j<listRef.current.length){i=j;}else{setFailed(true);setViewBoth('player');return;}
+        break;
+      }
       }
     }
     while(i>=0&&i<listRef.current.length&&token===goToken.current){
