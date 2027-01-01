@@ -1017,12 +1017,12 @@ async function repoPlugins(repoUrl) {
   const bodies = new Array(lists.length);
   let cursor = 0;
   // Toutes les listes sont chargées, mais jamais en concurrence illimitée.
-  const workers = Array.from({ length: Math.min(5, lists.length) }, async () => {
+  const workers = Array.from({ length: Math.min(8, lists.length) }, async () => {
     for (;;) {
       const index = cursor++;
       if (index >= lists.length) return;
       try {
-        const lj = await fetch(lists[index], { signal: AbortSignal.timeout(20_000) });
+        const lj = await fetch(lists[index], { signal: AbortSignal.timeout(15_000) });
         if (lj.ok) bodies[index] = await lj.json().catch(() => null);
       } catch (e) {
         console.warn(`[plugin-repo] liste ${index + 1}/${lists.length} indisponible : ${String(e && e.message).slice(0, 80)}`);
