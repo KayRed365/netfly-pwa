@@ -330,11 +330,11 @@ export default function Torrent() {
         toast.error('Télécharger nécessite l\u2019app Netfly.');
         return;
       }
-      let hls = /(?:\\.m3u8(?:[?#]|$)|mpegurl)/i.test(url);
+      let hls = /(?:\.m3u8(?:[?#]|$)|mpegurl)/i.test(url);
       if (!hls) {
         try {
           const inner = new URL(url, window.location.href).searchParams.get('url');
-          hls = !!inner && /(?:\\.m3u8(?:[?#]|$)|mpegurl)/i.test(decodeURIComponent(inner));
+          hls = !!inner && /(?:\.m3u8(?:[?#]|$)|mpegurl)/i.test(inner);
         } catch { /* URL non analysable : conserver le test direct */ }
       }
       if (!hls && !isDirectStream(url)) {
