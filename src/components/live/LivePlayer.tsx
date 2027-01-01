@@ -152,7 +152,7 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
         // recouverte par UNE reprise automatique annoncée : « Réveil du service
         // en cours… ». Les échecs métier (toutes sources mortes) restent des
         // échecs honnêtes avec bouton Réessayer.
-        const netish = !v.reason || /réveil|indisponib|timeout|réseau|network|502|503|504|abort/i.test(String(v.reason || v.error || ''));
+        const netish = !v.reason || /réveil|indisponib|timeout|réseau|network|401|403|unauthoriz|forbidden|expired|token|502|503|504|abort/i.test(String(v.reason || v.error || ''));
         if (netish && navigator.onLine && retryTick < 3) {
           setWaking(true);
           window.setTimeout(() => {
