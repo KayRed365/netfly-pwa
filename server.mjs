@@ -1651,7 +1651,8 @@ async function handleStremioStreams(req, res) {
   const cors = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'private, max-age=21600' };
   if (req.method === 'OPTIONS') return send(res, 204, '', { ...cors, 'Access-Control-Allow-Methods': 'GET, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' });
   const q = new URL(req.url, 'http://x').searchParams;
-  let type = q.get('type') === 'movie' ? 'movie' : 'series';
+  const requestedType = q.get('type') || q.get('kind');
+  let type = requestedType === 'movie' ? 'movie' : 'series';
   let imdb = (q.get('imdb') || '').slice(0, 20);
   const season = Math.max(1, Number(q.get('season')) || 1);
   const episode = Math.max(1, Number(q.get('episode')) || 1);
