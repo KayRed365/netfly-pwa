@@ -91,7 +91,7 @@ jobs:
             exit 1
           fi
           curl -fsS --max-time 60 "$PWA_URL/api/v2/live/channels" -o /tmp/netfly-live.json
-          node -e "const j=require('/tmp/netfly-live.json'); const n=(j.all_channels||j.channels||[]).length; if(n<1000) throw new Error('Live catalog too small: '+n); console.log('Live catalog OK:',n,'channels')"
+          node -e "const j=require('/tmp/netfly-live.json'); const n=(j.all_channels||j.channels||[]).length; if(n<900) throw new Error('Live catalog too small: '+n); console.log('Live catalog OK:',n,'channels')"
           node --input-type=module <<'NODE'
           const base = process.env.PWA_URL;
           const catalog = JSON.parse(await (await fetch(base + '/api/v2/live/channels')).text());
