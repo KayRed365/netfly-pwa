@@ -352,9 +352,14 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       const kindOuter=kind==='episode'?'series':'movie';
       const streams=await stremioStreams({token:titleToken,kind:kindOuter,season,episode});
       if(ctrl.signal.aborted)return;
-      if(ctrl.signal.aborted||!streams.length)return;
-      console.log(`[stremio] ${streams.length} torrent(s) ajoutés au menu Sources (${title})`);
-      setStremioSources(streams.slice(0,12).map((s:StremioTorrent)=>({
+      if(!streams.length){
+        logDiag('stremio','aucun torrent retourné par le BFF',{title,titleToken,kind:kindOuter,season:season??null,episode:episode??null});
+        console.warn(`[stremio] aucun torrent retourné pour « ${title} » — vérifier le token IMDb et la réponse BFF`);
+        return;
+      }
+      console.log(`[stremio] ${streams.length} torrent(s) reçus, sans troncature arbitraire (${title})`);
+      logDiag('stremio',`${streams.length} torrents reçus du BFF`,{title,kind:kindOuter,season:season??null,episode:episode??null});
+      setStremioSources(streams.map((s:StremioTorrent)=>({
         url:s.url,
         label:torrentLabel(s),
         lang:s.lang||undefined,
