@@ -248,7 +248,7 @@ export default function DownloadOptionsModal({
         setOptions(merged);
         logDiag('download-modal', 'sources prêtes', {
           total: merged.length,
-          hls: merged.filter((o) => !isTorrentUrl(o.url) && (isHlsMediaUrl(o.url) || /\\bHLS\\b|mpegurl/i.test(o.player || ''))).length,
+          hls: merged.filter((o) => !isTorrentUrl(o.url) && (isHlsMediaUrl(o.url) || /\bHLS\b|mpegurl/i.test(o.player || ''))).length,
           torrents: merged.filter((o) => isTorrentUrl(o.url)).length,
           direct: merged.filter((o) => !isTorrentUrl(o.url) && !isHlsMediaUrl(o.url)).length,
         });
@@ -301,7 +301,7 @@ export default function DownloadOptionsModal({
   const [exactBytes, setExactBytes] = useState<number | null>(null);
   useEffect(() => {
     setExactBytes(null);
-    if (!picked || isTorrentUrl(picked.url)) return;
+    if (!picked || isTorrentUrl(picked.url) || typeOf(picked) === 'hls') return;
     if (!/\.mp4|\.mkv|\.webm|\.m4v|\.avi|\.ts(\?|$)/i.test(picked.url)) return; // HLS : pas de taille
     let dead = false;
     fetch(picked.url, { method: 'HEAD' })
