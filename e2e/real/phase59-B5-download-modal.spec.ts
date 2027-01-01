@@ -35,6 +35,17 @@ for (const projet of ['android', 'desktop-chromium'] as const) {
     if (!(await dlEp.count())) test.skip(true, 'épisode 1 sans bouton Télécharger après 30 s (épisodes non rendus / non diffusés aujourd\'hui)');
     await dlEp.first().click();
     await page.waitForSelector('[data-testid="download-modal"]', { timeout: 15_000 });
+    const modalContent = page.getByTestId('download-modal-content');
+    await expect(modalContent).toHaveCSS('overflow-y', 'auto');
+    const viewport = page.viewportSize();
+    if (viewport) {
+      const bounds = await modalContent.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        return { top: rect.top, bottom: rect.bottom };
+      });
+      expect(bounds.top, 'le haut du modal doit rester visible').toBeGreaterThanOrEqual(0);
+      expect(bounds.bottom, 'le bas du modal doit rester dans le viewport').toBeLessThanOrEqual(viewport.height + 1);
+    }
     await shot(page, `B5-modal-ouvert-${projet}.png`);
 
     // P0-3 (5.7) : « Préparation des sources… » borné — jamais infini.
