@@ -215,6 +215,7 @@ async function proxyApi(req, res, originalUrl) {
         'User-Agent': req.headers['user-agent'] || 'netfly-pwa',
         'Accept': req.headers['accept'] || '*/*',
         'Accept-Language': req.headers['accept-language'] || 'fr',
+        ...(upstreamPath.startsWith('/v2/live/stream/') ? { 'Cache-Control': 'no-cache' } : {}),
       },
       redirect: 'follow',
     }, ttfbBudget);
@@ -224,7 +225,9 @@ async function proxyApi(req, res, originalUrl) {
     const upstream = await upstreamP;
     const outHeaders = {
       ...SECURITY_HEADERS,
-      'Cache-Control': upstream.headers.get('cache-control') || 'no-store',
+      'Cache-Control': upstreamPath.startsWith('/v2/live/stream/')
+        ? 'no-store'
+        : (upstream.headers.get('cache-control') || 'no-store'),
     };
     // BUG 2 (QA 2026-12) : les sous-titres VTT sont chargés par le lecteur
     // Netfly (domaine netfly-player-…) en mode CORS anonyme via <track src>.
