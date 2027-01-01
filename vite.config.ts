@@ -98,7 +98,7 @@ export default defineConfig(({ mode }) => {
       generateBundle(_options, bundle) {
         for (const output of Object.values(bundle)) {
           if (output.type === 'chunk') {
-            output.code = output.code.replace(/\\?\\.(?=\\d)/g, '? .');
+            output.code = output.code.replace(/\?\.(?=\d)/g, '? .');
           }
         }
       },
