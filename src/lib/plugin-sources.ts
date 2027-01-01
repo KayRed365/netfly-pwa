@@ -128,9 +128,9 @@ function repoPriority(url: string): number {
  * links 40 s — logs « [plugin] timeout » Railway). Les budgets client doivent
  * rester LÉGÈREMENT au-dessus (réseau) : un dépôt qui pend n'occupe plus la
  * cascade plusieurs minutes et le cache 24 h rend la réouverture instantanée. */
-const SEARCH_TIMEOUT_MS = 35_000;
-const LOAD_TIMEOUT_MS = 40_000;
-const LINKS_TIMEOUT_MS = 45_000;
+const SEARCH_TIMEOUT_MS = 6_000;
+const LOAD_TIMEOUT_MS = 6_000;
+const LINKS_TIMEOUT_MS = 6_000;
 
 /* ============================================================================
  * P57 P0-1 — CACHE PERSISTANT CLIENT 24 h + AUTO-GUÉRISON
@@ -217,7 +217,7 @@ async function pluginSourcesForRepo(
   // prioritaire, mais ses replis (Frenchstream, HDss, Wookafr…) sont
   // également exécutés quand son amont répond vide.
   const search = await getJson<PluginSearchResponse>(
-    `/plugin-search?${qs({ repo, title: opts.title, max: 6 })}`, SEARCH_TIMEOUT_MS);
+    `/plugin-search?${qs({ repo, title: opts.title, max: 4 })}`, SEARCH_TIMEOUT_MS);
   if (!search?.ok) { onState('fail'); return 0; }
   onState('links');
   let emitted = 0;
@@ -276,9 +276,10 @@ async function pluginSourcesForRepo(
       } catch { /* data non JSON : ignoré */ }
     }
   };
-  // Pool de 3 : la charge résolveur reste polie, la latence ne s'empile plus.
+  // Les quatre plugins les mieux classés sont déjà filtrés côté BFF.
+  // Les exécuter tous en parallèle évite qu'un plugin lent bloque la file.
   let cursor = 0;
-  const workers = Array.from({ length: Math.min(3, chains.length) }, async () => {
+  const workers = Array.from({ length: chains.length }, async () => {
     for (;;) {
       const next = chains[cursor++];
       if (!next) return;
