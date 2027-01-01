@@ -46,9 +46,9 @@ export async function resolveImdbId(
   if (opts.kind) q.set('kind', opts.kind);
   try {
     const r = await fetch(`${BFF}/imdb-suggest?${q.toString()}`, { signal: AbortSignal.timeout(12_000) });
-    if (!r.ok) return null;
+    if (!r.ok) { console.warn(`[stremio] IMDb suggest HTTP ${r.status} pour « ${title} »`); return null; }
     const j = await r.json() as { ok?: boolean; imdb_id?: string; title?: string; year?: number | null };
-    if (!j.ok || !j.imdb_id) return null;
+    if (!j.ok || !j.imdb_id) { console.warn(`[stremio] IMDb introuvable pour « ${title} »`, j); return null; }
     return { imdbId: j.imdb_id, title: j.title || title, year: j.year ?? null };
   } catch {
     return null;
@@ -78,9 +78,10 @@ export async function stremioStreams(opts: {
   else q.set('imdb', opts.imdbId!);
   try {
     const r = await fetch(`${BFF}/stremio-streams?${q.toString()}`, { signal: AbortSignal.timeout(30_000) });
-    if (!r.ok) return [];
+    if (!r.ok) { console.warn(`[stremio] BFF HTTP ${r.status} pour token=${opts.token ? 'oui' : 'non'} type=${opts.kind}`); return []; }
     const j = await r.json() as { ok?: boolean; streams?: StremioTorrent[] };
     const list = Array.isArray(j.streams) ? j.streams : [];
+    if (!list.length) console.warn(`[stremio] BFF réponse vide pour ${opts.token ? 'token' : opts.imdbId} type=${opts.kind}`, j);
     if (list.length) stremioCache.set(ck, { at: Date.now(), list });
     return list;
   } catch {
