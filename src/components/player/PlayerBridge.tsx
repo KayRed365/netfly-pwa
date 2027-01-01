@@ -784,7 +784,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         // Le serveur loopback a déjà préparé le fichier : on l'ouvre dans
         // ExoPlayer intégré à Netfly, au lieu d'envoyer /torrents/.../stream
         // dans l'iframe HTML5 (qui renvoyait MEDIA_ERROR après la sonde 206).
-        if(isAndroidShell()){
+        if(isNativeShell()){
           setTorrentStarting(false);
           setNativeLaunched(false);
           setNativeBusy(true);
@@ -792,11 +792,12 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
           setNativeBusy(false);
           if(opened){
             setNativeLaunched(true);
-            logDiag('torrent','loopback stream ouvert dans ExoPlayer',{file:got.name||null,infoHash:got.infoHash||null});
-            console.info('[torrent] lecture Android routée vers ExoPlayer natif');
+            const engine=isAndroidShell()?'ExoPlayer':'mpv';
+            logDiag('torrent',`loopback stream transmis à ${engine}`,{file:got.name||null,infoHash:got.infoHash||null});
+            console.info(`[torrent] lecture routée vers ${engine} natif — lancement demandé, première image non encore confirmée`);
             return;
           }
-          console.warn('[torrent] ExoPlayer natif indisponible — repli WebView');
+          console.warn(`[torrent] lecteur natif indisponible (${isAndroidShell()?'ExoPlayer':'mpv'}) — repli WebView`);
         }
 
         setFrameSrc(buildPlayerUrl({src:got.streamUrl,title,sub:sub||(got.name?`${got.name} · Torrent`:title),kind:playerKind,t:lastT.current,titleToken:skipToken,season:skipToken?season:undefined,episode:skipToken?episode:undefined,hasNext:!!(skipToken&&hasNext&&onNextEpisode)}));
@@ -1170,7 +1171,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   const showFail=failed||(kind!=='live'&&!cur&&!loading&&!cascadeRunning);
   const overlaySingle=showFail?null
     :nativeLaunched?(
-      <div className="pb-extract"><PlayCircle className="pb-fail-ico" strokeWidth={1.6}/><h3>Lecture dans le lecteur natif</h3><p>ExoPlayer lit « {title} » dans l'application Netfly. Les menus Sources/Audio de la PWA restent ici — fermez le lecteur natif ou cette fenêtre pour revenir au lecteur intégré.</p><div className="pb-fail-actions"><button className="glass-button" onClick={onClose}>Fermer</button></div></div>
+      <div className="pb-extract"><PlayCircle className="pb-fail-ico" strokeWidth={1.6}/><h3>Lecteur natif lancé</h3><p>{isApk?<>ExoPlayer a reçu « {title} » dans l'application Netfly.</>:<>mpv a reçu « {title} » dans sa fenêtre de lecture.</>} Le lancement est confirmé ; l'image et le décodage doivent encore être confirmés par les logs du lecteur.</p><div className="pb-fail-actions"><button className="glass-button" onClick={onClose}>Fermer</button></div></div>
     )
     :liveReconnecting?(
       <div className="pb-extract" data-testid="live-reconnecting"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Flux expiré, reconnexion en cours…</h3><p>La chaîne est relancée automatiquement avec une URL fraîche (tentative {liveReconnectsRef.current}/3).</p></div>
@@ -1178,8 +1179,8 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     :torrentStarting&&view==='player'?(
       <div className="pb-extract" data-testid="torrent-starting"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Le moteur torrent démarre…</h3><p>Recherche des pairs et des premières pièces — cela peut prendre 20 à 30 secondes. La lecture suivra automatiquement.</p></div>
     )
-    :view==='player'&&isApk&&nativeBusy&&!nativeLaunched?(
-      <div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><p>Lancement du lecteur natif (demande explicite)…</p></div>
+    :view==='player'&&isNativeShell()&&nativeBusy&&!nativeLaunched?(
+      <div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><p>Lancement du lecteur natif…</p></div>
     )
     :view==='probe'?(
       <div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Vérification du flux…</h3><p>Le flux direct est testé avant lancement ; une source muette est contournée automatiquement.</p></div>
