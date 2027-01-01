@@ -757,7 +757,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       // P0-1 Fix 1.2 (5.11) : chaque étape du démarrage torrent est journalisée
       // dans le buffer in-app (Paramètres → Logs / carte d'échec → Copier les
       // logs) — diagnostic SANS ADB ni PowerShell.
-      logDiag('torrent', 'invoke torrent_prepare → pending', { source: torrentCandidate.url.slice(0, 80) });
+      logDiag('torrent', 'invoke torrent_prepare', { source: torrentCandidate.url.slice(0, 80) });
       const got=await resolveTorrentStream(torrentCandidate.url,title,{kind:kind==='episode'?'series':'movie',season,episode},()=>token===goToken.current);
       // Le timeout ou un autre clic a pu lancer une autre source pendant
       // torrent_prepare (métadonnées magnet). La résolution tardive est ignorée.
@@ -819,7 +819,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         setViewBoth('player');
         return;
       } else {
-        logDiag('torrent', 'invoke torrent_add → échec', { source: torrentCandidate.url.slice(0, 80), native: isNativeShell() });
+        logDiag('torrent', 'torrent_prepare → échec', { source: torrentCandidate.url.slice(0, 80), native: isNativeShell() });
         console.warn(`[torrent] résolution impossible pour « ${torrentCandidate.label||'Torrent'} » — bascule vers la source suivante`);
         lastTorrentRef.current=false;setTorrentStarting(false);
         let j=startI+1;
