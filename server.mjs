@@ -1143,7 +1143,7 @@ async function handlePluginSearch(req, res) {
     }
     const nextOffset = offset + targets.length < pluginCount ? offset + targets.length : null;
     const payload = { ok: true, title, offset, pluginCount, nextOffset, hasMore: nextOffset !== null, plugins, sources };
-    if (plugins.some((p) => p.ok)) resolveCachePut(cacheKey, payload, sources.length ? 'search' : 'search-empty');
+    if (plugins.some((p) => p.ok)) resolveCachePut(cacheKey, payload, sources.length ? 'search' : 'searchEmpty');
     return send(res, 200, JSON.stringify(payload), cors);
   } catch (e) {
     return send(res, 502, JSON.stringify({ ok: false, error: String(e && e.message).slice(0, 200) }), cors);
