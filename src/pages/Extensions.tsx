@@ -57,6 +57,7 @@ export default function Extensions() {
   const [url, setUrl] = useState('');
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [syncing, setSyncing] = useState(false);
   const native = nativeExtensionsAvailable();
   const didReconcile = useRef<string | null>(null);
@@ -73,6 +74,10 @@ export default function Extensions() {
     nativeExt
       .onProgress((p) => {
         setProgress(p);
+        if (!p.ok) {
+          const detail = `${p.repo.split('/').filter(Boolean).slice(-3, -2)[0] || 'Dépôt'} · ${p.name || 'plugin'} : ${p.error || 'installation impossible'}`;
+          setWarnings((current) => current.includes(detail) ? current : [...current, detail]);
+        }
         if (p.total > 0 && p.done >= p.total) {
           refreshPlugins();
           setTimeout(() => setProgress((cur) => (cur && cur.done >= cur.total ? null : cur)), 1500);
@@ -100,6 +105,7 @@ export default function Extensions() {
         didReconcile.current = active.id;
         setSyncing(true);
         setError(null);
+        setWarnings([]);
         const report = await reconcile(list);
         if (cancelled) return;
         if (report.failures.length) {
@@ -159,6 +165,7 @@ export default function Extensions() {
   const resync = async () => {
     setSyncing(true);
     setError(null);
+    setWarnings([]);
     try {
       const report = await reconcile(repos);
       if (report.failures.length) {
@@ -300,6 +307,11 @@ export default function Extensions() {
               {error && (
                 <p className="mt-2 text-[13px] leading-relaxed text-[#ff8a8a]" data-testid="sync-error" role="alert">
                   Synchronisation en échec : {error}
+                </p>
+              )}
+              {warnings.length > 0 && (
+                <p className="mt-2 text-[13px] leading-relaxed text-[#e8bd72]" data-testid="sync-warning" role="status">
+                  Synchronisation partielle : {warnings.length} plugin(s) non installé(s). Les autres sources restent disponibles. {warnings.slice(0, 5).join(' · ')}
                 </p>
               )}
             </div>
