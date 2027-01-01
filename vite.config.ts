@@ -98,6 +98,9 @@ export default defineConfig(({ mode }) => {
     // Transpile optional chaining, nullish coalescing and newer syntax so
     // the remotely loaded PWA can boot inside the native Tauri WebView.
     target: 'es2015',
+    // esbuild minification can emit ambiguous `?.175` from `? .175` ternaries;
+    // Chromium 66 parses that as invalid optional-chaining syntax.
+    minify: false,
     sourcemap: false,
     chunkSizeWarningLimit: 2000,
     rollupOptions: {
