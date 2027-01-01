@@ -821,8 +821,8 @@ export default function Torrent() {
           description complète + état/progression + DRILL-DOWN SÉRIE (liste
           des fichiers/épisodes téléchargés, chacun lisible via le moteur). */}
       {dlDetail && (
-        <div className="fixed inset-0 z-[200] grid place-items-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="Détail du téléchargement" data-testid="download-detail" onClick={() => setDlDetail(null)}>
-          <div className="glass w-full max-w-lg rounded-2xl p-5" onClick={(e) => e.stopPropagation()}>
+        <div className="fixed inset-0 z-[200] flex items-start justify-center overflow-y-auto bg-black/70 p-3 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label="Détail du téléchargement" data-testid="download-detail" onClick={() => setDlDetail(null)}>
+          <div className="glass my-auto max-h-[calc(100vh-1.5rem)] w-full max-w-lg overflow-y-auto overscroll-contain rounded-2xl p-4 sm:max-h-[calc(100vh-2rem)] sm:p-5" data-testid="download-detail-content" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-start justify-between gap-3">
               <h3 className="text-lg font-semibold">{dlDetail.name.replace(/^\[Torrent\]\s*/, '')}</h3>
               <button type="button" className="glass-button glass-round !h-9 !w-9 !p-0" aria-label="Fermer" onClick={() => setDlDetail(null)} data-testid="download-detail-close">
