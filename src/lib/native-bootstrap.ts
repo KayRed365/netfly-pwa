@@ -13,7 +13,7 @@
  * (feature Cargo `devtools`), pour inspecter le WebView dans l'EXE packagé.
  */
 
-import { nativeExtensionsAvailable, nativeInvoke, nativeExt, loadProfileRepos } from './native-extensions';
+import { nativeExtensionsAvailable, nativeInvoke, nativeExt, loadProfileRepos, reconcile } from './native-extensions';
 
 const TAG = '[netfly-native]';
 let started = false;
@@ -104,24 +104,16 @@ export async function bootstrapNativePlugins(): Promise<void> {
     nlog(p.ok ? 'info' : 'warn', `${TAG} téléchargement ${p.done}/${p.total} ${p.name}${p.ok ? '' : ` ÉCHEC ${p.error || ''}`}`);
   });
 
-  let failures = 0;
-  for (const repo of enabled) {
-    try {
-      const list = await nativeExt.installAll(repo.url);
-      nlog('info', `${TAG} ${repo.name} : ${list.length} plugin(s) sur disque`);
-    } catch (error) {
-      failures += 1;
-      nlog('error', `${TAG} ${repo.name} : téléchargement échoué`, error);
-    }
-  }
+  // Share the same reconciliation promise as use-profile and the Extensions
+  // page. A separate bootstrap loop caused duplicate repo_install_all calls.
+  const report = await reconcile(repos);
   off();
-
-  let ready = 0;
-  try {
-    ready = (await nativeExt.installed()).filter((p) => !!p.installedPath).length;
-  } catch (error) {
-    nlog('error', `${TAG} inventaire impossible`, error);
+  for (const failure of report.failures) {
+    nlog('error', `${TAG} ${failure.repo} : synchronisation partielle`, failure.error);
   }
+
+  const ready = report.installed;
+  const failures = report.failures.length;
   nlog('info', `${TAG} terminé : ${ready} source(s) prête(s), ${failures} dépôt(s) en échec`);
   window.dispatchEvent(new CustomEvent('netfly:extensions-reconciled', { detail: { count: ready, failures } }));
 }
