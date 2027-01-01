@@ -1137,6 +1137,10 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         return;
       }
       liveReconnectsRef.current+=1;
+      // Démarre une nouvelle fenêtre de surveillance : la résolution BFF
+      // peut prendre plusieurs secondes. Sans reset, le watchdog relançait
+      // onRetry toutes les 5 s avec le même flux encore en cours de résolution.
+      liveLastActivityRef.current=Date.now();
       try{
         sessionStorage.setItem(liveRetryKeyRef.current,String(liveReconnectsRef.current));
         sessionStorage.setItem('netfly_live_reconnecting',String(Date.now()));
