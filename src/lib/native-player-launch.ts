@@ -71,6 +71,7 @@ export async function launchNativePlayer(opts: {
     await t.core.invoke<void>('mpv_play', {
       url: opts.url,
       audioUrl: opts.audioUrl ?? null,
+      title: opts.title ?? null,
     });
     return true;
   } catch (error) {
