@@ -122,3 +122,22 @@ export async function stopTorrentPlay(playId: string): Promise<void> {
   if (!t?.core?.invoke) return;
   await t.core.invoke('torrent_play_stop', { play_id: playId });
 }
+
+/** Ajoute un torrent au registre permanent de téléchargements.
+ * À réserver au bouton Télécharger : la lecture utilise torrent_prepare. */
+export async function resolveTorrentStream(url: string, title?: string): Promise<TorrentStream | null> {
+  const target = String(url || '').trim();
+  if (!isTorrentUrl(target) || !isNativeShell()) return null;
+  const t = tauri();
+  if (!t?.core?.invoke) return null;
+  try {
+    const res = await t.core.invoke<{ stream_url?: string; streamUrl?: string; id?: string; name?: string } | null>('torrent_add', { source: target });
+    if (!res || !(res.stream_url || res.streamUrl)) return null;
+    const streamUrl = String(res.stream_url || res.streamUrl);
+    console.log(`[torrent] ajout téléchargement « ${title || 'torrent'} » → ${streamUrl.slice(0, 48)}…`);
+    return { streamUrl, name: res.name ? String(res.name) : undefined, infoHash: res.id ? String(res.id) : undefined };
+  } catch (error) {
+    console.warn('[torrent] ajout au registre de téléchargement impossible', error);
+    return null;
+  }
+}
