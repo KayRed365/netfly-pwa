@@ -100,6 +100,30 @@ function versionIsQuality(o: PlayOption): boolean {
   return /^\s*(\d{3,4})\s*p\s*$/i.test(String(o.version || ''));
 }
 
+/** Reconnaît un manifeste HLS même lorsqu'il est enveloppé par /vstream,
+ * /relay ou un proxy avec ?url=<manifest>. WebView Android 66 incluse. */
+function isHlsMediaUrl(raw: string): boolean {
+  let current = String(raw || '').trim();
+  for (let depth = 0; depth < 5 && current; depth++) {
+    if (/\.m3u8(?:$|[?#&])/i.test(current) || /mpegurl|application\/vnd\.apple\.mpegurl/i.test(current)) return true;
+    try {
+      const parsed = new URL(current, window.location.href);
+      if (/\.m3u8$/i.test(parsed.pathname)) return true;
+      const nested = parsed.searchParams.get('url') || parsed.searchParams.get('src') ||
+        parsed.searchParams.get('stream') || parsed.searchParams.get('manifest');
+      if (!nested || nested === current) break;
+      current = nested;
+    } catch {
+      try {
+        const decoded = decodeURIComponent(current);
+        if (decoded === current) break;
+        current = decoded;
+      } catch { break; }
+    }
+  }
+  return false;
+}
+
 export interface DownloadModalProps {
   open: boolean;
   title: string;
@@ -220,7 +244,14 @@ export default function DownloadOptionsModal({
         const torrentList = torrents.status === 'fulfilled' ? torrents.value : [];
         const torrentUrls = new Set(hostList.map((o) => o.url));
         const extra = torrentList.filter((t) => !torrentUrls.has(t.url));
-        setOptions([...hostList, ...extra]);
+        const merged = [...hostList, ...extra];
+        setOptions(merged);
+        logDiag('download-modal', 'sources prêtes', {
+          total: merged.length,
+          hls: merged.filter((o) => !isTorrentUrl(o.url) && (isHlsMediaUrl(o.url) || /\\bHLS\\b|mpegurl/i.test(o.player || ''))).length,
+          torrents: merged.filter((o) => isTorrentUrl(o.url)).length,
+          direct: merged.filter((o) => !isTorrentUrl(o.url) && !isHlsMediaUrl(o.url)).length,
+        });
         setLoading(false);
       });
     return () => { finished = true; window.clearTimeout(guard); };
@@ -230,7 +261,7 @@ export default function DownloadOptionsModal({
   // Hauteur réelle par source (sonde/manifeste/jeton qualité).
   const heightOf = (o: PlayOption): number => probedHeights(o.url)?.[0] ?? declaredHeight(o.version, o.player) ?? 0;
   const typeOf = (o: PlayOption): 'torrent' | 'hls' | 'direct' =>
-    isTorrentUrl(o.url) ? 'torrent' : /\.m3u8/i.test(o.url) ? 'hls' : 'direct';
+    isTorrentUrl(o.url) ? 'torrent' : (isHlsMediaUrl(o.url) || /\bHLS\b|mpegurl/i.test(o.player || '')) ? 'hls' : 'direct';
 
   const qualities = useMemo(() => {
     const set = new Set<number>();
@@ -346,8 +377,8 @@ export default function DownloadOptionsModal({
   const chip = (on: boolean) => `glass-button ${on ? 'glass-gold' : ''}`;
 
   return (
-    <div className="fixed inset-0 z-[200] grid place-items-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="Options de téléchargement" data-testid="download-modal" onClick={onClose}>
-      <div className="glass w-full max-w-md rounded-2xl p-5" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-[200] flex items-start justify-center overflow-y-auto bg-black/70 p-3 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label="Options de téléchargement" data-testid="download-modal" onClick={onClose}>
+      <div className="glass my-auto max-h-[calc(100vh-1.5rem)] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl p-4 sm:max-h-[calc(100vh-2rem)] sm:p-5" data-testid="download-modal-content" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-start justify-between gap-3">
           <div>
             <h3 className="text-lg font-semibold">Télécharger</h3>
