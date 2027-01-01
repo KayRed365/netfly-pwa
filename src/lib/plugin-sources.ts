@@ -47,6 +47,13 @@ export interface PluginRepoProgress {
   state: PluginRepoState;
 }
 
+export interface PluginSearchProgress {
+  repo: string;
+  queried: number;
+  total: number;
+  page: number;
+}
+
 interface PluginSearchResult { name?: string; url?: string }
 interface PluginSearchResponse {
   ok?: boolean;
@@ -213,6 +220,7 @@ async function pluginSourcesForRepo(
   opts: { title: string; season?: number; episode?: number },
   add: (s: PluginSource) => void,
   onState: (state: PluginRepoState) => void,
+  onProgress: (progress: PluginSearchProgress) => void,
 ): Promise<number> {
   onState('search');
   let emitted = 0;
@@ -236,6 +244,9 @@ async function pluginSourcesForRepo(
     }
     page++;
     onState('links');
+    const pageQueried = offset + (search.plugins || []).length;
+    const pageTotal = Math.max(pageQueried, Number(search.pluginCount || pageQueried));
+    onProgress({ repo, queried: Math.min(pageQueried, pageTotal), total: pageTotal, page });
 
     for (const s of search.sources || []) {
       if (s.url && isDirectUrl(s.url)) {
@@ -326,12 +337,14 @@ async function pluginSourcesForRepo(
 interface LiveHooks {
   onSource?: (s: PluginSource) => void;
   onRepoState?: (p: PluginRepoProgress) => void;
+  onRepoProgress?: (p: PluginSearchProgress) => void;
 }
 interface LiveCascade {
   key: string;
   startedAt: number;
   sources: PluginSource[];
   states: Record<string, string>;
+  progress: Record<string, Omit<PluginSearchProgress, 'repo'>>;
   listeners: Set<LiveHooks>;
   promise: Promise<number> | null;
   finished: boolean;
@@ -347,6 +360,7 @@ function liveKey(title: string, season?: number, episode?: number): string {
 function snapshotNotify(entry: LiveCascade, hooks: LiveHooks) {
   for (const s of entry.sources) hooks.onSource?.(s);
   for (const [repo, state] of Object.entries(entry.states)) hooks.onRepoState?.({ repo, state: state as PluginRepoState });
+  for (const [repo, progress] of Object.entries(entry.progress)) hooks.onRepoProgress?.({ repo, ...progress });
 }
 
 function runCascade(entry: LiveCascade, opts: { title: string; season?: number; episode?: number; repos: string[] }): Promise<number> {
@@ -367,6 +381,10 @@ function runCascade(entry: LiveCascade, opts: { title: string; season?: number; 
         return await pluginSourcesForRepo(repo, titleNorm, opts, add, (state) => {
           entry.states[repo] = state;
           for (const l of entry.listeners) l.onRepoState?.({ repo, state });
+        }, (progress) => {
+          const { repo: progressRepo, ...value } = progress;
+          entry.progress[progressRepo] = value;
+          for (const l of entry.listeners) l.onRepoProgress?.(progress);
         });
       } catch (e) {
         entry.states[repo] = 'fail';
@@ -429,7 +447,7 @@ export async function pluginSourcesForTitleLive(opts: {
   if (entry && (Date.now() - entry.startedAt > LIVE_TTL)) liveCascadeRegistry.delete(key);
   entry = liveCascadeRegistry.get(key);
   if (!entry) {
-    entry = { key, startedAt: Date.now(), sources: [], states: {}, listeners: new Set(), promise: null, finished: false, totalRepos: opts.repos.length };
+    entry = { key, startedAt: Date.now(), sources: [], states: {}, progress: {}, listeners: new Set(), promise: null, finished: false, totalRepos: opts.repos.length };
     liveCascadeRegistry.set(key, entry);
     runCascade(entry, opts);
   } else if (entry.finished && entry.sources.length === 0) {
