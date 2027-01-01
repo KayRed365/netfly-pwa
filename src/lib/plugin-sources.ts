@@ -217,7 +217,7 @@ async function pluginSourcesForRepo(
   // prioritaire, mais ses replis (Frenchstream, HDss, Wookafr…) sont
   // également exécutés quand son amont répond vide.
   const search = await getJson<PluginSearchResponse>(
-    `/plugin-search?${qs({ repo, title: opts.title, max: 6 })}`, SEARCH_TIMEOUT_MS);
+    `/plugin-search?${qs({ repo, title: opts.title, max: 8 })}`, SEARCH_TIMEOUT_MS);
   if (!search?.ok) { onState('fail'); return 0; }
   onState('links');
   let emitted = 0;
@@ -333,7 +333,7 @@ function runCascade(entry: LiveCascade, opts: { title: string; season?: number; 
   const titleNorm = norm(opts.title);
   const seen = new Set(entry.sources.map((s) => s.url));
   const add = (s: PluginSource) => {
-    if (!s.url || seen.has(s.url) || entry.sources.length >= 10) return;
+    if (!s.url || seen.has(s.url)) return;
     seen.add(s.url);
     entry.sources.push(s);
     for (const l of entry.listeners) l.onSource?.(s);
