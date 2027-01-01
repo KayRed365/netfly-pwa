@@ -28,7 +28,7 @@ import { seekOnProgress, seekOnSeeked, seekOnSeekStart, seekOnSkipRequested, see
 import '@/styles/player-bridge.css';
 import '@/styles/player-live.css';
 import { APK_URL } from '@/lib/native-download';
-import { resolveTorrentStream, isTorrentUrl } from '@/lib/native-torrent';
+import { prepareTorrentPlay, heartbeatTorrentPlay, stopTorrentPlay, isTorrentUrl } from '@/lib/native-torrent';
 import { isNativeShell } from '@/lib/native-shell';
 // P5.10 B-1.1 — le flux loopback du moteur torrent (127.0.0.1:<port>/torrents/…)
 // est un flux DIRECT. La copie locale d'isDirectStream ne le reconnaissait pas
@@ -173,6 +173,16 @@ type View='player'|'embed'|'extract'|'probe';
 
 export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,description,poster,onClose,onProgress,onEnded,onWatchParty,frameRef,onMessage,inline,onRetry,titleToken,season,episode,hasNext,onNextEpisode,loading,pipActive,pipStyle,pipDrag,onPipToggle,onEnterPip}:Props){
   const ownRef=useRef<HTMLIFrameElement|null>(null),ref=frameRef??ownRef;
+  const torrentPlayIdRef=useRef<string|null>(null);
+  const torrentFileNameRef=useRef<string|null>(null);
+  const torrentHeartbeatRef=useRef<number|null>(null);
+  useEffect(()=>()=>{
+    if(torrentHeartbeatRef.current!==null)window.clearInterval(torrentHeartbeatRef.current);
+    const playId=torrentPlayIdRef.current;
+    torrentPlayIdRef.current=null;
+    torrentFileNameRef.current=null;
+    if(playId)void stopTorrentPlay(playId).catch(error=>console.warn('[torrent] arrêt session PLAY échoué',error));
+  },[]);
   // CHANTIER 4 (QA 2026-12) : sources issues des plugins .cs3 du profil
   // (profile_repos), exécutées RÉELLEMENT côté serveur (BFF -> résolveur JVM
   // dex2jvm). Append à la FIN de la liste : elles apparaissent dans le menu
@@ -296,6 +306,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // le moteur préparait le flux (captures APK : erreur affichée avant le
   // player + écran noir 0:00/0:00). Overlay honnête + watchdog dédié 45 s.
   const [torrentStarting,setTorrentStarting]=useState(false);
+  const [torrentFailureReason,setTorrentFailureReason]=useState('');
   const lastTorrentRef=useRef(false);
   // Feature C (mission Phase 2) : torrents Stremio (Torrentio/MediaFusion/
   // Comet) ajoutés APPEND-ONLY au menu Sources — jamais de doublon d'URL, le
@@ -736,19 +747,37 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     let i=startI;
     // P5.10 B-1.4 : la nouvelle tentative n'est torrent que si le 1er
     // candidat l'est — l'overlay/messagerie torrent sont réinitialisés d'abord.
-    lastTorrentRef.current=false;setTorrentStarting(false);
+    lastTorrentRef.current=false;setTorrentStarting(false);setTorrentFailureReason('');
     // CHANTIER 15 (mission torrents) : une source torrent/magnet en shell natif
     // est résolue PAR LE MOTEUR librqbit AVANT lancement (stream loopback 206
     // Range). Hors natif, les torrents ne sont même pas dans la liste.
-    const torrentCandidate=listRef.current[startI];
+    let torrentCandidateIndex=startI;
+    let torrentCandidate=listRef.current[torrentCandidateIndex];
     if(torrentCandidate&&isTorrentUrl(torrentCandidate.url)){
+      let torrentAttempt=0;
+      // Un magnet peut échouer alors qu'un autre résultat Torrentio est sain.
+      // Tenter au plus trois magnets distincts avant le fallback vidéo direct.
+      while(torrentCandidate&&torrentAttempt<3){
       // P0-1 Fix 1.2 (5.11) : chaque étape du démarrage torrent est journalisée
       // dans le buffer in-app (Paramètres → Logs / carte d'échec → Copier les
       // logs) — diagnostic SANS ADB ni PowerShell.
-      logDiag('torrent', 'invoke torrent_add → pending', { source: torrentCandidate.url.slice(0, 80) });
-      const got=await resolveTorrentStream(torrentCandidate.url,title);
-      if(got){
-        logDiag('torrent', 'invoke torrent_add → ok', { infoHash: got.infoHash, streamUrl: got.streamUrl.slice(0, 60) });
+      logDiag('torrent', 'invoke torrent_prepare → pending', { source: torrentCandidate.url.slice(0, 80), title, season, episode });
+      let prepared: Awaited<ReturnType<typeof prepareTorrentPlay>> = null;
+      let prepareError = '';
+      try { prepared=await prepareTorrentPlay(torrentCandidate.url,title,season,episode); }
+      catch(error) {
+        prepareError=String(error).replace(/magnet:\?[^\s"]+/g,'[magnet]').slice(0,180);
+        logDiag('torrent','torrent_prepare → error',{reason:prepareError});
+      }
+      if(prepared?.status==='ready'){
+        const got={streamUrl:prepared.streamUrl,name:prepared.torrentName||prepared.fileName,torrentId:prepared.torrentId,playId:prepared.playId};
+        if(torrentHeartbeatRef.current!==null)window.clearInterval(torrentHeartbeatRef.current);
+        if(torrentPlayIdRef.current&&torrentPlayIdRef.current!==got.playId)void stopTorrentPlay(torrentPlayIdRef.current).catch(()=>{});
+        torrentPlayIdRef.current=got.playId;
+        torrentFileNameRef.current=prepared.fileName;
+        void heartbeatTorrentPlay(got.playId).catch(error=>console.warn('[torrent] heartbeat initial échoué',error));
+        torrentHeartbeatRef.current=window.setInterval(()=>{void heartbeatTorrentPlay(got.playId).catch(error=>console.warn('[torrent] heartbeat échoué',error));},10_000);
+        logDiag('torrent', 'torrent_prepare → ready', { playId: got.playId, torrentId: got.torrentId, file: prepared.fileName, fileIndex: prepared.fileIndex, streamUrl: got.streamUrl.slice(0, 60) });
         // P57 P0-2 (26/12) — LE TORRENT JOUE IMMÉDIATEMENT. L'ancien code se
         // contentait de setExtracted puis retombait dans la boucle while qui
         // relisait listRef.current[i] AVANT le flush React (l'URL y était
@@ -782,13 +811,37 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         setTorrentNativeAsk(torrentCandidate.label||'Torrent');
         setViewBoth('player');
         return;
+      } else if(prepared) {
+        const message=prepared.message;
+        logDiag('torrent', 'torrent_prepare → sélection/action requise', { status: prepared.status, message, candidates: prepared.status==='conflict'?undefined:prepared.candidates.length });
+        lastTorrentRef.current=false;setTorrentStarting(false);setFailed(true);setViewBoth('player');
+        toast.error(message);
+        return;
       } else {
-        logDiag('torrent', 'invoke torrent_add → échec', { source: torrentCandidate.url.slice(0, 80), native: isNativeShell() });
-        console.warn(`[torrent] résolution impossible pour « ${torrentCandidate.label||'Torrent'} » — bascule vers la source suivante`);
+        const reason=prepareError||'le moteur natif n’a pas récupéré les métadonnées ou les premières pièces';
+        logDiag('torrent', 'torrent_prepare → échec technique', { source: torrentCandidate.url.slice(0, 80), native: isNativeShell(), reason });
+        console.warn(`[torrent] torrent_prepare error reason=${reason} source=${torrentCandidate.label||'Torrent'}`);
         lastTorrentRef.current=false;setTorrentStarting(false);
+        let nextTorrent=-1;
+        for(let j=torrentCandidateIndex+1;j<listRef.current.length;j++){
+          if(isTorrentUrl(listRef.current[j].url)){nextTorrent=j;break;}
+        }
+        if(nextTorrent>=0&&torrentAttempt<2){
+          torrentAttempt++;
+          torrentCandidateIndex=nextTorrent;
+          torrentCandidate=listRef.current[nextTorrent];
+          logDiag('torrent','retry magnet alternatif',{attempt:torrentAttempt+1,source:torrentCandidate.url.slice(0,80)});
+          continue;
+        }
         let j=startI+1;
         while(j<listRef.current.length&&(!playable(listRef.current[j].url)||isTorrentUrl(listRef.current[j].url)))j++;
-        if(j<listRef.current.length){i=j;}else{setFailed(true);setViewBoth('player');return;}
+        if(j<listRef.current.length){i=j;}else{
+          setTorrentFailureReason(reason);
+          toast.error(`Ce torrent n'a pas pu démarrer (${reason}). Essayez une autre source.`);
+          setFailed(true);setViewBoth('player');return;
+        }
+        break;
+      }
       }
     }
     while(i>=0&&i<listRef.current.length&&token===goToken.current){
@@ -873,7 +926,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       // cascade en cours = pas de carte d'échec, la recherche continue.
       const casc=liveCascadeState(title,season,episode);
       if(!listRef.current.length&&casc&&casc.running&&casc.total>0){
-        console.warn("[play-fail] exhausted à liste vide (prévol clic) — cascade en cours, carte d'échec interdite");
+        console.info("[plugin-search] prévol en attente des résultats de la cascade — aucune carte d'échec affichée");
         return;
       }
       console.warn(`[play-fail] exhausted après ${skipped.size} source(s) testée(s) — aucune ne répond, carte d'échec affichée`);
@@ -909,13 +962,35 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // fonctionnait à l'instant (cascade mesurée sur Vikings : 11/12 sources
   // mortes upstream — sans ce retour, un clic = écran d'échec garanti).
   const lastGoodIdx=useRef<number|null>(null);
-  const next=useCallback(()=>{clearWatchdog();const cur=list[idxRef.current];if(cur){markDead(cur.url);console.warn(`[play-fail] source=${cur.label||'Source '+(idxRef.current+1)} url=${cur.url} status=0 reason=start-timeout`);}const i=idxRef.current+1;if(i<list.length){go(i);}else{
+  const next=useCallback(()=>{clearWatchdog();const cur=list[idxRef.current];if(cur){markDead(cur.url);console.warn(`[play-fail] source=${cur.label||'Source '+(idxRef.current+1)} url=${cur.url} status=0 reason=next-source`);}
+    // Live : aucune autre URL issue de la résolution précédente ne doit être
+    // rejouée (elle peut porter le même jeton expiré). Chaque échec repasse
+    // obligatoirement par le BFF pour obtenir une résolution fraîche.
+    if(kind==='live'){
+      if(onRetry&&liveReconnectsRef.current<3){
+        liveReconnectsRef.current+=1;
+        liveLastActivityRef.current=Date.now();
+        setLiveReconnecting(true);setLiveExhausted(false);setFailed(false);
+        try{
+          sessionStorage.setItem(liveRetryKeyRef.current,String(liveReconnectsRef.current));
+          sessionStorage.setItem('netfly_live_reconnecting',String(Date.now()));
+        }catch{/* stockage indisponible */}
+        console.warn(`[live] reconnexion ${liveReconnectsRef.current}/3 — nouvelle résolution BFF obligatoire`);
+        window.setTimeout(()=>onRetry(),1200);
+        return;
+      }
+      setLiveExhausted(true);
+      console.warn('[live] 3 résolutions fraîches épuisées — échec final');
+      setFailed(true);
+      return;
+    }
+    const i=idxRef.current+1;if(i<list.length){go(i);}else{
     // P0-REG (règle B) : à liste VIDE, la carte d'échec est illégale tant que
     // la cascade plugins n'a pas répondu — le watchdog 15 s tirait « Bientôt
     // disponible » à t+19 s alors que Movix livrait à t+35 s (mesuré réel).
     const casc=liveCascadeState(title,season,episode);
     if(!list.length&&casc&&casc.running&&casc.total>0){
-      console.warn("[play-fail] exhausted à liste vide — cascade plugin encore en cours : la recherche continue, carte d'échec interdite");
+      console.info("[plugin-search] cascade toujours en cours — aucune carte d'échec affichée");
       return;
     }
     const lg=lastGoodIdx.current;
@@ -926,7 +1001,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       setFrameSrc(computeFrameSrc(lg));setNonce(n=>n+1);setViewBoth('player');armWatchdog();
       return;
     }
-    console.warn(`[play-fail] exhausted après ${list.length} source(s) — carte d'échec affichée`);setFailed(true);}},[go,list,playable,computeFrameSrc,armWatchdog]);
+    console.warn(`[play-fail] exhausted après ${list.length} source(s) — carte d'échec affichée`);setFailed(true);}},[go,list,playable,computeFrameSrc,armWatchdog,kind,onRetry]);
   useEffect(()=>{nextRef.current=next;},[next]);
   // BUG 1 (QA réelle 2026-12) : l'initialisation ne rejoue qu'au CHANGEMENT du
   // set de sources (baseSig). Quand une extraction BFF remplace une iframe en
@@ -995,7 +1070,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         if(declared&&Math.abs(declared-h)>Math.max(48,Math.round(declared*0.12))){
           console.warn(`[quality-mismatch] source=${cur.label||''} url=${cur.url} label=${declared}p actual=${h}p`);
         }
-        pushSources();}break;}case'pick':{const i=Number(m.i);if(Number.isFinite(i)&&i>=0&&i<list.length)go(i);break;}case'skip-need':answerSkip(Number(m.d)||0);seekOnSkipRequested(Number(m.d)||0);break;case'subtitle-need':answerSubtitles();break;case'audio-need':answerAudio();break;case'sub-prefs':persistSubPrefs(m as {offset?:unknown;posX?:unknown;posY?:unknown});break;case'next-episode':onNextEpisode?.();break;case'watchparty':onWatchParty?.();break;case'seek-start':seekOnSeekStart(Number(m.t)||0);break;case'first-frame':ttffOnFirstFrame(Number(m.ms)||0,(m.live?'live':'vod'));break;case'progress':keepTime(m.t);if(kind==='live')liveLastActivityRef.current=Date.now();seekOnProgress(Number(m.t)||0);onProgress?.(Number(m.t)||0,(m.d as number|null)??null);break;case'seeked':case'pause':keepTime(m.t);if(m.netfly!=='pause')seekOnSeeked(Number(m.t)||0);if(m.netfly==='pause'){pausedRef.current=true;audioCtlRef.current?.pause();}else{pausedRef.current=false;audioCtlRef.current?.seek(Number(m.t)||undefined);}break;case'ended':audioCtlRef.current?.stop();onEnded?.();break;case'error':audioCtlRef.current?.pause();keepTime(m.t);if(pausedRef.current){console.warn('[error] ignoré pendant la pause (stall réseau) — le lecteur n\'est pas réinitialisé');break;}{const cur=list[idxRef.current];if(cur){markDeadVerified(cur.url);console.warn(`[play-fail] source=${cur.label||'Source '+(idxRef.current+1)} url=${cur.url} status=${(m as {code?:string}).code||''} reason=player-media-error`);}}seekOnError();if(viewRef.current==='player')next();break;case'close':onClose();break;}};window.addEventListener('message',onMsg);return()=>window.removeEventListener('message',onMsg);
+        pushSources();}break;}case'pick':{const i=Number(m.i);if(Number.isFinite(i)&&i>=0&&i<list.length)go(i);break;}case'skip-need':answerSkip(Number(m.d)||0);seekOnSkipRequested(Number(m.d)||0);break;case'subtitle-need':answerSubtitles();break;case'audio-need':answerAudio();break;case'sub-prefs':persistSubPrefs(m as {offset?:unknown;posX?:unknown;posY?:unknown});break;case'next-episode':onNextEpisode?.();break;case'watchparty':onWatchParty?.();break;case'seek-start':seekOnSeekStart(Number(m.t)||0);break;case'first-frame':ttffOnFirstFrame(Number(m.ms)||0,(m.live?'live':'vod'));break;case'progress':keepTime(m.t);if(kind==='live')liveLastActivityRef.current=Date.now();seekOnProgress(Number(m.t)||0);onProgress?.(Number(m.t)||0,(m.d as number|null)??null);break;case'seeked':case'pause':keepTime(m.t);if(m.netfly!=='pause')seekOnSeeked(Number(m.t)||0);if(m.netfly==='pause'){pausedRef.current=true;audioCtlRef.current?.pause();}else{pausedRef.current=false;audioCtlRef.current?.seek(Number(m.t)||undefined);}break;case'ended':audioCtlRef.current?.stop();onEnded?.();break;case'error':audioCtlRef.current?.pause();keepTime(m.t);if(pausedRef.current){console.warn('[error] ignoré pendant la pause (stall réseau) — le lecteur n\'est pas réinitialisé');break;}{const cur=list[idxRef.current];if(cur){markDeadVerified(cur.url);if(isLoopbackStream(cur.url)){const file=torrentFileNameRef.current||'unknown';const format=String(m.format||file.split('.').pop()||'unknown');const mediaCode=Number(m.detail||0);logDiag('torrent','media_error',{code:String(mediaCode||m.code||''),format,file,message:String(m.message||''),networkState:m.networkState,readyState:m.readyState,videoWidth:m.videoWidth,videoHeight:m.videoHeight,src:String(m.src||'').slice(0,160)});if(isAndroidShell()&&(mediaCode===3||mediaCode===4)){setTorrentStarting(false);setNativeAsk({url:cur.url,label:cur.label||'Torrent'});console.warn(`[torrent] MEDIA_ERROR code=${mediaCode} format=${format} file=${file} — secours ExoPlayer proposé`);break;}}const status=String((m as {code?:string}).code||'');const reason=status==='MEDIA_ERROR'?'player-media-error':status==='SOURCE_DEAD'?'player-source-dead':'player-error';console.warn(`[play-fail] source=${cur.label||'Source '+(idxRef.current+1)} url=${cur.url} status=${status} reason=${reason}`);}}seekOnError();if(viewRef.current==='player')next();break;case'close':onClose();break;}};window.addEventListener('message',onMsg);return()=>window.removeEventListener('message',onMsg);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[]);
   // CHANTIER 1 : en mode PiP flottant (pipActive), PAS de verrou de scroll ni
@@ -1100,6 +1175,10 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         return;
       }
       liveReconnectsRef.current+=1;
+      // Démarre une nouvelle fenêtre de surveillance : la résolution BFF
+      // peut prendre plusieurs secondes. Sans reset, le watchdog relançait
+      // onRetry toutes les 5 s avec le même flux encore en cours de résolution.
+      liveLastActivityRef.current=Date.now();
       try{
         sessionStorage.setItem(liveRetryKeyRef.current,String(liveReconnectsRef.current));
         sessionStorage.setItem('netfly_live_reconnecting',String(Date.now()));
@@ -1161,7 +1240,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   const frame=<>{view==='player'&&frameSrc&&iframeVisible&&<iframe key={`${frameSrc}#${nonce}`} ref={ref} src={frameSrc} title={title} className="pb-frame" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="origin" onLoad={()=>{frameLoadedRef.current=true;setFrameWaking(false);}}/>}{overlaySingle}{hosterMode&&<iframe key={`embed#${idx}`} src={cur.url} title={`${title} · ${cur.label||'lecteur'}`} className="pb-frame" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="no-referrer"/>}{/* Phase 5.1 (P1-2) + P0-1 Fix 1.1 (5.11) — UNE SEULE carte d'échec,
 qui ne coexiste JAMAIS avec un autre overlay (machine à états ci-dessus).
 Elle porte désormais « Copier les logs » (P0-1 Fix 1.2 : diagnostic sans
-ADB, exigé par la mission). */}{showFail&&<div className="pb-fail"><div className="pb-fail-card glass"><CalendarClock className="pb-fail-ico" strokeWidth={1.6}/><h3>{liveExhausted&&kind==='live'?'Impossible de se reconnecter au flux live':cur?(lastTorrentRef.current?'Le torrent n\u2019a pas démarré':'Aucune source ne répond'):(kind==='live'?'Aucune source ne répond pour le moment':'Bientôt disponible sur Netfly')}</h3><p>{liveExhausted&&kind==='live'?'3 reconnexions automatiques ont échoué — le jeton du flux est probablement mort. Réessaie (URL fraîche) ou choisis une autre source.':cur?(lastTorrentRef.current?'Le moteur torrent n\u2019a pas reçu de données à temps (peers peu nombreux, connexion lente ou cleartext loopback bloqué par un APK ancien). Réessaie — les torrents peu seedés peuvent prendre 1-2 minutes.':`Les ${list.length} sources de ce titre ne répondent pas pour l'instant. Réessaie dans un moment.`):(kind==='live'?'Les sources de cette chaîne ne répondent pas pour l\'instant. Le serveur a tout essayé — réessaie dans un moment.':'Ce titre n\u2019a pas encore de source sur Netfly.')}</p><div className="pb-fail-actions">{(cur||kind==='live')&&<button className="glass-button glass-gold" onClick={()=>{if(kind==='live'&&onRetry)onRetry();else retry();}} data-testid="pb-retry">Réessayer</button>}<button className="glass-button" onClick={()=>{void copyRecentLogs(200).then((ok)=>toast[ok?'success':'error'](ok?'Logs copiés — colle-les dans le rapport':'Copie impossible — Paramètres → Logs'));}} data-testid="pb-copy-logs">Copier les logs</button><button className="glass-button" onClick={onClose}>Fermer</button></div></div></div>}</>;
+ADB, exigé par la mission). */}{showFail&&<div className="pb-fail"><div className="pb-fail-card glass"><CalendarClock className="pb-fail-ico" strokeWidth={1.6}/><h3>{liveExhausted&&kind==='live'?'Impossible de se reconnecter au flux live':cur?((lastTorrentRef.current||torrentFailureReason)?'Torrent indisponible':'Aucune source ne répond'):(kind==='live'?'Aucune source ne répond pour le moment':'Bientôt disponible sur Netfly')}</h3><p>{liveExhausted&&kind==='live'?'3 reconnexions automatiques ont échoué — le jeton du flux est probablement mort. Réessaie (URL fraîche) ou choisis une autre source.':cur?((lastTorrentRef.current||torrentFailureReason)?`Ce torrent n'a pas pu démarrer (${torrentFailureReason||'erreur de lecture du flux'}). Essaie une autre source.`:`Les ${list.length} sources de ce titre ne répondent pas pour l'instant. Réessaie dans un moment.`):(kind==='live'?'Les sources de cette chaîne ne répondent pas pour l\'instant. Le serveur a tout essayé — réessaie dans un moment.':'Ce titre n\u2019a pas encore de source sur Netfly.')}</p><div className="pb-fail-actions">{(cur||kind==='live')&&<button className="glass-button glass-gold" onClick={()=>{if(kind==='live'&&onRetry)onRetry();else retry();}} data-testid="pb-retry">Réessayer</button>}<button className="glass-button" onClick={()=>{void copyRecentLogs(200).then((ok)=>toast[ok?'success':'error'](ok?'Logs copiés — colle-les dans le rapport':'Copie impossible — Paramètres → Logs'));}} data-testid="pb-copy-logs">Copier les logs</button><button className="glass-button" onClick={onClose}>Fermer</button></div></div></div>}</>;
   // BUG 1 (QA réelle 2026-12) : le menu Sources est TOUJOURS accessible (le
   // bouton ne dépend plus du mode hébergeur) — l'utilisateur peut choisir un
   // lecteur externe même quand un flux direct joue.

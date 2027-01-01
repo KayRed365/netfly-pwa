@@ -387,7 +387,13 @@ export async function resolveLiveStream(slug: string, opts?: { src?: string; tim
   }
   const timer = window.setTimeout(() => c.abort(), opts?.timeoutMs ?? 25_000);
   try {
-    const r = await fetch(`${API_BASE_URL}/v2/live/stream/${encodeURIComponent(slug)}${qs}`, { signal: c.signal });
+    // Une reconnexion doit toujours consulter le résolveur : ne pas rejouer
+    // une réponse HTTP mise en cache contenant un jeton de flux expiré.
+    const r = await fetch(`${API_BASE_URL}/v2/live/stream/${encodeURIComponent(slug)}${qs}`, {
+      signal: c.signal,
+      cache: 'no-store',
+      headers: { 'Cache-Control': 'no-cache' },
+    });
     window.clearTimeout(timer);
     const j = (await r.json()) as LiveStreamResolve;
     return j;

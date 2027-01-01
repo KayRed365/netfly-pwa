@@ -84,11 +84,11 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
   const [resolveInfo, setResolveInfo] = useState<LiveStreamResolve | null>(null);
   const [fav, setFav] = useState(() => isLiveFav(String(channel.slug || channel.newsid || channel.name)));
   const requestedRef = useRef<string | null>(null);
+  const lastResolvedUrlRef = useRef<string>('');
   const [nonce, setNonce] = useState(0);
   // Bloc E — « Réessayer » : incrémente pour relancer la résolution BFF
   // (requestedRef est remis à zéro, l'ancienne erreur est effacée).
   const [retryTick, setRetryTick] = useState(0);
-  const wakeRef = useRef(0);
   // Phase 4 (Bloc 3, 8.3) — ANNULATION : la résolution d'une source remplacée
   // (autre source cliquée, chaîne changée, fermeture) est abortée — plus de
   // fetch fantôme ni de réponse appliquée en retard sur un autre flux.
@@ -121,6 +121,43 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
       setSlow(false);
       setResolveInfo(v);
       if (v.ok && v.url) {
+        // Une reconnexion qui reçoit exactement la même URL ne compte pas comme
+        // un jeton frais : ne pas remonter le lecteur avec l'ancienne URL.
+        if (retryTick > 0 && v.url === lastResolvedUrlRef.current) {
+          const reason = 'Le résolveur a renvoyé la même URL signée';
+          setResolveError(reason);
+          console.warn(`[live] URL inchangée — tentative fraîche ${retryTick}/3 refusée`);
+          if (navigator.onLine && retryTick < 3) {
+            setWaking(true);
+            window.setTimeout(() => {
+              if (!alive) return;
+              setWaking(false);
+              setResolveError(null);
+              requestedRef.current = null;
+              setRetryTick((t) => Math.min(3, t + 1));
+            }, 1500);
+          }
+          return;
+        }
+        // Ne jamais journaliser le jeton signé : seulement l'hôte et le fait
+        // que l'URL reçue diffère réellement de la précédente.
+        let host = 'unknown';
+        try { host = new URL(v.url).host; } catch { /* URL invalide gérée par le lecteur */ }
+        if (retryTick > 0) {
+          console.info(`[live] reconnexion ${retryTick}/3 — nouvelle résolution BFF`, {
+            freshUrl: v.url !== lastResolvedUrlRef.current,
+            host,
+          });
+        } else {
+          console.info('[live] résolution initiale reçue', { host });
+        }
+        lastResolvedUrlRef.current = v.url;
+        // Une URL obtenue clôt la séquence de résolution ; le prochain incident
+        // repartira à 1/3 au lieu de cumuler les tentatives de la session.
+        if (retryTick > 0) {
+          requestedRef.current = `${slug}::${initialSrc || ''}::0`;
+          setRetryTick(0);
+        }
         const label = (initialSrc ? channel.sources?.find((s) => s.slug === initialSrc)?.label : undefined)
           || (v.active_source as LiveChannelSource | undefined)?.label
           || channel.name;
@@ -133,17 +170,17 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
         // recouverte par UNE reprise automatique annoncée : « Réveil du service
         // en cours… ». Les échecs métier (toutes sources mortes) restent des
         // échecs honnêtes avec bouton Réessayer.
-        const netish = !v.reason || /réveil|indisponib|timeout|réseau|network|502|503|504|abort/i.test(String(v.reason || v.error || ''));
-        if (netish && wakeRef.current < 1) {
-          wakeRef.current += 1;
+        const netish = !v.reason || /réveil|indisponib|timeout|réseau|network|401|403|unauthoriz|forbidden|expired|token|502|503|504|abort/i.test(String(v.reason || v.error || ''));
+        if (netish && navigator.onLine && retryTick < 3) {
           setWaking(true);
           window.setTimeout(() => {
             if (!alive) return;
             setWaking(false);
             setResolveError(null);
             requestedRef.current = null;
-            setRetryTick((t) => t + 1);
-          }, 6000);
+            console.warn(`[live] résolution fraîche échouée — nouvelle tentative ${retryTick + 1}/3`);
+            setRetryTick((t) => Math.min(3, t + 1));
+          }, 1500);
         }
       }
     });
@@ -153,9 +190,11 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
   // Bloc E — bouton « Réessayer » : nouvelle résolution propre.
   const retry = useCallback(() => {
     requestedRef.current = null;
+    setSources(null);
     setResolveError(null);
-    setRetryTick((t) => t + 1);
-  }, []);
+    console.warn('[live] demande de résolution fraîche du flux', { slug });
+    setRetryTick((t) => t >= 3 ? 0 : t + 1);
+  }, [slug]);
 
   // Changement de source (sélecteur) : re-résolution ciblée ?src=<slug>.
   // Phase 4 (Bloc 3, 8.3) — la résolution précédente encore en vol est ABORTÉE

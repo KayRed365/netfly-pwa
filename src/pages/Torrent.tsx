@@ -18,7 +18,7 @@ import {
   type MyTorrent,
 } from '@/lib/my-torrents';
 import {
-  downloadsList, downloadsDelete, downloadStart, downloadStatus, playOffline,
+  downloadsList, downloadsDelete, downloadStart, downloadHlsStart, downloadStatus, playOffline,
   torrentStatus, torrentPause, torrentResume, torrentFiles, torrentStreamUrl,
   downloadPause, downloadResume,
   type DownloadEntry, type DownloadStatus, type TorrentStatus, type TorrentFileInfo,
@@ -311,21 +311,10 @@ export default function Torrent() {
       toast.error('Le streaming torrent nécessite l\u2019app Netfly.');
       return;
     }
-    setWatchBusy(url);
-    const got = await resolveTorrentStream(url, label);
-    setWatchBusy('');
-    if (got) {
-      try {
-        sessionStorage.setItem('netfly_native_stream', got.streamUrl);
-        sessionStorage.setItem('netfly_native_stream_title', label || 'Torrent');
-        window.dispatchEvent(new CustomEvent('netfly:torrent-ready', { detail: { streamUrl: got.streamUrl, title: label } }));
-      } catch { /* ignore */ }
-      setPlaying({ url: got.streamUrl, title: label || 'Torrent' });
-      return;
-    }
-    // P0-4 : PLUS JAMAIS d'échec silencieux (pare-feu, lien mort, moteur busy).
-    setError('Torrent indisponible pour le moment. Si Windows a demandé d\u2019autoriser Netfly dans le pare-feu, accepte « Réseaux privés » puis réessaie.');
-    toast.error('Torrent indisponible pour le moment. Réessaie dans un instant.');
+    // La session progressive est créée par PlayerBridge via torrent_prepare.
+    // Ne pas appeler torrent_add ici : cette commande est réservée au téléchargement permanent.
+    setPlaying({ url, title: label || 'Torrent' });
+    return;
   }
 
   const watch = (t: MyTorrent) => watchFromUrl(t.magnet, t.title || t.rawName || 'Torrent');
@@ -341,14 +330,23 @@ export default function Torrent() {
         toast.error('Télécharger nécessite l\u2019app Netfly.');
         return;
       }
-      if (!isDirectStream(url)) {
-        setError('Ce flux ne peut pas être téléchargé (manifeste HLS = lecture en streaming).');
-        toast.error('Ce flux reste en streaming (HLS non téléchargeable).');
+      let hls = /(?:\.m3u8(?:[?#]|$)|mpegurl)/i.test(url);
+      if (!hls) {
+        try {
+          const inner = new URL(url, window.location.href).searchParams.get('url');
+          hls = !!inner && /(?:\.m3u8(?:[?#]|$)|mpegurl)/i.test(inner);
+        } catch { /* URL non analysable : conserver le test direct */ }
+      }
+      if (!hls && !isDirectStream(url)) {
+        setError('Ce flux ne peut pas être téléchargé directement par Netfly.');
+        toast.error('Format de téléchargement non pris en charge pour cette source.');
         return;
       }
       setDlBusy(url);
-      console.log(`[download] start {kind:"http", title:"${label}"}`);
-      const st = await downloadStart(url, label || 'telechargement');
+      console.log(`[download] start {kind:"${hls ? 'hls' : 'http'}", title:"${label}"}`);
+      const st = hls
+        ? await downloadHlsStart(url, label || 'telechargement')
+        : await downloadStart(url, label || 'telechargement');
       setDlBusy('');
       if (!st) {
         setError('Téléchargement impossible pour le moment. Réessaie dans un instant.');
@@ -823,8 +821,8 @@ export default function Torrent() {
           description complète + état/progression + DRILL-DOWN SÉRIE (liste
           des fichiers/épisodes téléchargés, chacun lisible via le moteur). */}
       {dlDetail && (
-        <div className="fixed inset-0 z-[200] grid place-items-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="Détail du téléchargement" data-testid="download-detail" onClick={() => setDlDetail(null)}>
-          <div className="glass w-full max-w-lg rounded-2xl p-5" onClick={(e) => e.stopPropagation()}>
+        <div className="fixed inset-0 z-[200] flex items-start justify-center overflow-y-auto bg-black/70 p-3 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label="Détail du téléchargement" data-testid="download-detail" onClick={() => setDlDetail(null)}>
+          <div className="glass my-auto max-h-[calc(100vh-1.5rem)] w-full max-w-lg overflow-y-auto overscroll-contain rounded-2xl p-4 sm:max-h-[calc(100vh-2rem)] sm:p-5" data-testid="download-detail-content" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-start justify-between gap-3">
               <h3 className="text-lg font-semibold">{dlDetail.name.replace(/^\[Torrent\]\s*/, '')}</h3>
               <button type="button" className="glass-button glass-round !h-9 !w-9 !p-0" aria-label="Fermer" onClick={() => setDlDetail(null)} data-testid="download-detail-close">

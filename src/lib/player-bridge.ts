@@ -1,7 +1,12 @@
 /** Contrat PWA <-> Player-netfly. */
 import { readActive, settingsOf } from '@/lib/profiles';
 
-export const PLAYER_URL=((import.meta.env.VITE_PLAYER_URL as string|undefined)||'https://netfly-player-production.up.railway.app').replace(/\/+$/,'');
+const PHASE_512_PREVIEW = typeof window !== 'undefined'
+  && window.location.hostname === 'deploy-preview-108--netflystreaming517.netlify.app';
+export const PLAYER_URL=(PHASE_512_PREVIEW
+  ? 'https://deploy-preview-41--netfly-player.netlify.app'
+  : ((import.meta.env.VITE_PLAYER_URL as string|undefined)||'https://netfly-player-production.up.railway.app')
+).replace(/\/+$/,'');
 export const PLAYER_ORIGIN=(()=>{try{return new URL(PLAYER_URL).origin}catch{return''}})();
 export type BridgeKind='movie'|'episode'|'live'|'trailer'; export interface BridgeSource{url:string;label?:string;lang?:string;quality?:string;referer?:string;
   /** Feature C — méta torrent Stremio (badge violet, tri, modal natif). */

@@ -8,6 +8,8 @@
  * et l'UI affiche « application native requise ».
  */
 
+import { logDiag } from '@/lib/telemetry';
+
 export interface DownloadEntry {
   name: string;
   size_bytes: number;
@@ -214,6 +216,8 @@ export async function downloadHlsStart(url: string, name: string): Promise<Downl
   try {
     return await t.core.invoke<DownloadStatus>('download_hls_start', { url, name });
   } catch (e) {
+    const reason = String((e as Error)?.message || e).slice(0, 240);
+    logDiag('download', 'HLS invoke failed', { reason, url: url.slice(0, 120), name });
     console.warn('[downloads] démarrage HLS impossible', e);
     return null;
   }
