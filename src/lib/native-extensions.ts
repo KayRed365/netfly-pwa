@@ -38,7 +38,7 @@ export interface ExtRepo {
 
 /** Dépôts intégrés (8) — GramFlix ajouté pour Senpai Stream côté serveur. */
 export const BUILTIN_REPOS: Array<Omit<ExtRepo, 'enabled' | 'builtin'> & { defaultEnabled: boolean }> = [
-  { url: 'https://raw.githubusercontent.com/tOntOnbOuLii/GramFlix/main/repo.json', name: 'GramFlix', note: 'Senpai Stream + providers FR (exécution serveur)', defaultEnabled: true },
+  { url: 'https://raw.githubusercontent.com/tOntOnbOuLii/GramFlix/main/repo.json', name: 'GramFlix', note: 'Senpai Stream + providers FR (exécution serveur)', defaultEnabled: false },
   // MISSION 2026-12-18 : AnimeX est devenu un dépôt INDONÉSIEN (plugins.json :
   // 17 plugins, language « id » exclusivement — preuve curl) : le filtre fr/en
   // de repo_install_all le vidait → « résultat vide, non mis en cache », dépôt
@@ -255,6 +255,23 @@ export async function loadProfileRepos(): Promise<ExtRepo[]> {
   // CHANTIER 2 : un profil créé avant le déménagement des dépôts intégrés
   // garde des URLs mortes en base — migration vers les URLs vivantes ici.
   if (stored && stored.length > 0) stored = await migrateDeadBuiltins(stored);
+
+  // GramFlix still serves its manifest, but its listed .cs3 archives return
+  // 404. Disable the builtin for new profiles and migrate old enabled profiles
+  // before any provider selection can attempt those downloads.
+  const gramFlixUrl = 'https://raw.githubusercontent.com/tOntOnbOuLii/GramFlix/main/repo.json';
+  const gramFlixStored = stored?.find((repo) => repo.url === gramFlixUrl);
+  if (gramFlixStored?.enabled) {
+    await storeRepo(gramFlixUrl, gramFlixStored.name || 'GramFlix', false);
+    if (nativeExtensionsAvailable()) {
+      await nativeExt.removeRepo(gramFlixUrl).catch((error) =>
+        console.warn('[extensions] nettoyage GramFlix impossible:', error)
+      );
+    }
+    stored = stored!.map((repo) => repo.url === gramFlixUrl ? { ...repo, enabled: false } : repo);
+    console.info('[extensions] GramFlix désactivé : archives .cs3 en HTTP 404');
+  }
+
   const byUrl = new Map<string, StoredRepo>((stored || []).map((s) => [s.url, s]));
 
   if (stored && stored.length === 0) {
