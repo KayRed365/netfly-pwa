@@ -174,7 +174,7 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
     requestedRef.current = null;
     setResolveError(null);
     console.warn('[live] demande de résolution fraîche du flux', { slug });
-    setRetryTick((t) => Math.min(3, t + 1));
+    setRetryTick((t) => t >= 3 ? 0 : t + 1);
   }, [slug]);
 
   // Changement de source (sélecteur) : re-résolution ciblée ?src=<slug>.
