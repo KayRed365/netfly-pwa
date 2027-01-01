@@ -245,12 +245,13 @@ export default function DownloadOptionsModal({
         const torrentUrls = new Set(hostList.map((o) => o.url));
         const extra = torrentList.filter((t) => !torrentUrls.has(t.url));
         const merged = [...hostList, ...extra];
+        const isHlsOption = (o: PlayOption) => isHlsMediaUrl(o.url) || /\bHLS\b|mpegurl/i.test(o.player || '');
         setOptions(merged);
         logDiag('download-modal', 'sources prêtes', {
           total: merged.length,
-          hls: merged.filter((o) => !isTorrentUrl(o.url) && (isHlsMediaUrl(o.url) || /\bHLS\b|mpegurl/i.test(o.player || ''))).length,
+          hls: merged.filter((o) => !isTorrentUrl(o.url) && isHlsOption(o)).length,
           torrents: merged.filter((o) => isTorrentUrl(o.url)).length,
-          direct: merged.filter((o) => !isTorrentUrl(o.url) && !isHlsMediaUrl(o.url)).length,
+          direct: merged.filter((o) => !isTorrentUrl(o.url) && !isHlsOption(o)).length,
         });
         setLoading(false);
       });
