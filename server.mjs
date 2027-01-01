@@ -1017,7 +1017,7 @@ function cacheRepoPlugins(repoUrl, plugins) {
 
 async function fetchRepoPluginLists(repoUrl) {
   const rj = await fetch(repoUrl, { signal: AbortSignal.timeout(15_000) });
-  if (!rj.ok) throw new Error(\`repo.json HTTP \${rj.status}\`);
+  if (!rj.ok) throw new Error(`repo.json HTTP ${rj.status}`);
   const meta = await rj.json();
   const lists = Array.isArray(meta.pluginLists) ? meta.pluginLists : [];
   const bodies = new Array(lists.length);
@@ -1030,9 +1030,9 @@ async function fetchRepoPluginLists(repoUrl) {
         const listUrl = new URL(String(lists[index]), repoUrl).href;
         const response = await fetch(listUrl, { signal: AbortSignal.timeout(15_000) });
         if (response.ok) bodies[index] = { url: listUrl, body: await response.json().catch(() => null) };
-        else console.warn(\`[plugin-repo] liste HTTP \${response.status}: \${listUrl.slice(0, 100)}\`);
+        else console.warn(`[plugin-repo] liste HTTP ${response.status}: ${listUrl.slice(0, 100)}`);
       } catch (e) {
-        console.warn(\`[plugin-repo] liste \${index + 1}/\${lists.length} indisponible : \${String(e && e.message).slice(0, 80)}\`);
+        console.warn(`[plugin-repo] liste ${index + 1}/${lists.length} indisponible : ${String(e && e.message).slice(0, 80)}`);
       }
     }
   });
@@ -1052,7 +1052,7 @@ async function fetchRepoPluginLists(repoUrl) {
       } catch { /* URL de plugin invalide : entrée ignorée, les autres restent disponibles. */ }
     }
   }
-  console.log(\`[plugin-repo] \${repoUrl.slice(0, 90)} : \${lists.length} liste(s), \${out.length} plugin(s) uniques\`);
+  console.log(`[plugin-repo] ${repoUrl.slice(0, 90)} : ${lists.length} liste(s), ${out.length} plugin(s) uniques`);
   return out;
 }
 
@@ -1066,7 +1066,7 @@ async function repoPlugins(repoUrl) {
 
   if (MEGAREPO_REPO_URL.test(repoUrl)) {
     const indexResponse = await fetch(MEGAREPO_INDEX_URL, { signal: AbortSignal.timeout(15_000) });
-    if (!indexResponse.ok) throw new Error(\`MegaRepo index HTTP \${indexResponse.status}\`);
+    if (!indexResponse.ok) throw new Error(`MegaRepo index HTTP ${indexResponse.status}`);
     const index = await indexResponse.json();
     if (!Array.isArray(index)) throw new Error('MegaRepo index invalide : tableau attendu');
 
@@ -1095,7 +1095,7 @@ async function repoPlugins(repoUrl) {
         try {
           results[index] = await fetchRepoPluginLists(childUrl);
         } catch (e) {
-          console.warn(\`[megarepo] dépôt enfant indisponible : \${childUrl.slice(0, 90)} (\${String(e && e.message).slice(0, 80)})\`);
+          console.warn(`[megarepo] dépôt enfant indisponible : ${childUrl.slice(0, 90)} (${String(e && e.message).slice(0, 80)})`);
           results[index] = [];
         }
       }
@@ -1111,7 +1111,7 @@ async function repoPlugins(repoUrl) {
         plugins.push(plugin);
       }
     }
-    console.log(\`[megarepo] \${repoUrls.length} dépôt(s) découverts, \${seenPlugins.size} plugin(s) uniques\`);
+    console.log(`[megarepo] ${repoUrls.length} dépôt(s) découverts, ${seenPlugins.size} plugin(s) uniques`);
     cacheRepoPlugins(repoUrl, plugins);
     return plugins;
   }
