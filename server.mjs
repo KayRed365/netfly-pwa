@@ -1097,17 +1097,17 @@ async function resolverPost(pathname, body, timeoutMs = 90_000) {
   if (!RESOLVER_JVM_URL) return { ok: false, error: 'résolveur non configuré' };
   await acquireResolverSlot();
   try {
-    const r = await fetch(\`${RESOLVER_JVM_URL}${pathname}\`, {
+    const r = await fetch(`${RESOLVER_JVM_URL}${pathname}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(RESOLVER_JVM_KEY ? { 'x-api-key': RESOLVER_JVM_KEY } : {}) },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     });
-    const j = await r.json().catch(() => ({ ok: false, error: \`réponse invalide (${r.status})\` }));
+    const j = await r.json().catch(() => ({ ok: false, error: `réponse invalide (${r.status})` }));
     return j;
   } finally {
     releaseResolverSlot();
-    console.log(\`[resolver-pool] active=${resolverActive}/${RESOLVER_MAX_CONCURRENCY} queued=${resolverWaiters.length}\`);
+    console.log(`[resolver-pool] active=${resolverActive}/${RESOLVER_MAX_CONCURRENCY} queued=${resolverWaiters.length}`);
   }
 }
 async function handlePluginSearch(req, res) {
