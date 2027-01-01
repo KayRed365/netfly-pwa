@@ -15,6 +15,8 @@ type TauriWindow = Window & {
 type BridgeResponse<T = unknown> = { ok: boolean; result?: T; error?: { code?: string; message?: string; details?: string } };
 type SearchPayload = { event?: string; plugin?: string; results?: Array<{ name?: string; title?: string; url?: string; data?: string }> };
 type SearchEnvelope = SearchPayload & { data?: SearchPayload };
+type NativeSearchHit = { plugin: string; pluginPath: string; data: string; name: string };
+type NativeSearchCacheEntry = { at: number; hits: NativeSearchHit[] };
 
 /** Réponse `loadLinks()` du pont -> toutes les sources (directes marquées, lecteurs externes conservés). */
 export function normalizeNativeLinks(result: unknown): ExtractedSource[] {
@@ -45,6 +47,8 @@ const MAX_NATIVE_SEARCH_PLUGINS = 20;
 const MAX_NATIVE_LINKS = 8;
 const NATIVE_LINK_TIMEOUT_MS = 5_000;
 const NATIVE_LINK_WAIT_MS = 6_000;
+const NATIVE_SEARCH_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const NATIVE_SEARCH_CACHE_PREFIX = 'netfly_native_search_v1:';
 
 /** Sélection équilibrée des providers actifs FR/EN, sans lancer les 814 plugins. */
 async function selectRelevantPlugins(installed: InstalledPlugin[]): Promise<InstalledPlugin[]> {
@@ -100,10 +104,10 @@ async function invokeWithTimeout<T>(cmd: string, args: Record<string, unknown>, 
   }
 }
 
-async function searchInstalled(plugins: InstalledPlugin[], query: string, timeoutMs = 10_000) {
+async function searchInstalled(plugins: InstalledPlugin[], query: string, timeoutMs = 10_000): Promise<NativeSearchHit[]> {
   const t = tauri();
-  if (!t?.event?.listen) return [] as Array<{ plugin: string; pluginPath: string; data: string; name: string }>;
-  const found: Array<{ plugin: string; pluginPath: string; data: string; name: string }> = [];
+  if (!t?.event?.listen) return [];
+  const found: NativeSearchHit[] = [];
   const byName = new Map(plugins.map((p) => [p.name, p]));
   let off: (() => void) | null = null;
   try {
@@ -131,6 +135,54 @@ async function searchInstalled(plugins: InstalledPlugin[], query: string, timeou
   return found.filter((x) => { const k = `${x.pluginPath}|${x.data}`; if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 8);
 }
 
+function nativeSearchCacheKey(query: { title: string; originalTitle?: string; season?: number; episode?: number }, selected: InstalledPlugin[]): string {
+  const material = JSON.stringify({
+    title: query.title.trim().toLowerCase(),
+    originalTitle: query.originalTitle?.trim().toLowerCase() || '',
+    season: query.season ?? null,
+    episode: query.episode ?? null,
+    plugins: selected.map((p) => `${p.installedPath}|${p.name}`).sort(),
+  });
+  let hash = 2166136261;
+  for (let i = 0; i < material.length; i++) {
+    hash ^= material.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${NATIVE_SEARCH_CACHE_PREFIX}${(hash >>> 0).toString(36)}`;
+}
+
+function readNativeSearchCache(key: string): NativeSearchHit[] | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const entry = JSON.parse(raw) as NativeSearchCacheEntry;
+    if (!entry || !Number.isFinite(entry.at) || Date.now() - entry.at > NATIVE_SEARCH_CACHE_TTL_MS || !Array.isArray(entry.hits) || !entry.hits.length) {
+      localStorage.removeItem(key);
+      return null;
+    }
+    return entry.hits.filter((h) => !!h.pluginPath && !!h.data && !!h.plugin);
+  } catch {
+    return null;
+  }
+}
+
+function writeNativeSearchCache(key: string, hits: NativeSearchHit[]): void {
+  if (!hits.length) return;
+  try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), hits } satisfies NativeSearchCacheEntry)); } catch { /* quota / privacy mode */ }
+}
+
+async function loadLinksForHits(hits: NativeSearchHit[]): Promise<ExtractedSource[]> {
+  const linkResults = await Promise.all(hits.slice(0, MAX_NATIVE_LINKS).map(async (h) => {
+    const res = await invokeWithTimeout<BridgeResponse>(
+      'jvm_load_links',
+      { pluginPath: h.pluginPath, data: h.data, timeoutMs: NATIVE_LINK_TIMEOUT_MS },
+      NATIVE_LINK_WAIT_MS,
+    );
+    return res?.ok ? normalizeNativeLinks(res.result).map((s) => ({ ...s, provider: h.plugin })) : [];
+  }));
+  return linkResults.flat();
+}
+
 export async function nativeDirectSources(query: { title: string; originalTitle?: string; season?: number; episode?: number }): Promise<ExtractedSource[]> {
   if (!nativeExtensionsAvailable() || !query.title) return [];
   const installed = (await nativeExt.installed().catch(() => [])).filter((p) => !!p.installedPath);
@@ -138,32 +190,44 @@ export async function nativeDirectSources(query: { title: string; originalTitle?
   const selected = await selectRelevantPlugins(installed);
   if (!selected.length) return [];
   const terms = [query.title, query.originalTitle].filter(Boolean) as string[];
-  const links: ExtractedSource[] = [];
+  const cacheKey = nativeSearchCacheKey(query, selected);
+  const cachedHits = typeof localStorage !== 'undefined' ? readNativeSearchCache(cacheKey) : null;
+  let totalHits = 0;
+
+  if (cachedHits?.length) {
+    console.info(`[plugin-search] cache hit 24h — ${cachedHits.length} résultat(s) de recherche`);
+    const cachedLinks = await loadLinksForHits(cachedHits);
+    if (cachedLinks.length) {
+      console.info(`[native-sources] cache 24h loadLinks ${cachedHits.length} hit(s) -> ${cachedLinks.length} flux pour « ${query.title} »`);
+      return dedupeSources(cachedLinks).slice(0, 12);
+    }
+    try { localStorage.removeItem(cacheKey); } catch { /* stockage indisponible */ }
+    console.info('[plugin-search] cache hit périmé côté loadLinks — nouvelle recherche');
+  }
+
   // Recherche par lots de 8 : le moteur Android garde 4 workers simultanés.
   // Deux vagues de 4,5 s maximum puis loadLinks en parallèle (5 s).
   // Si un lot ne produit rien, le suivant est tenté sans attendre les 20 d'un coup.
-  for (let offset = 0; offset < selected.length && !links.length; offset += MAX_NATIVE_LINKS) {
+  for (let offset = 0; offset < selected.length; offset += MAX_NATIVE_LINKS) {
     const batch = selected.slice(offset, offset + MAX_NATIVE_LINKS);
-    let batchHits: Awaited<ReturnType<typeof searchInstalled>> = [];
+    let batchHits: NativeSearchHit[] = [];
     for (const term of terms.slice(0, 2)) {
       batchHits = await searchInstalled(batch, term);
       if (batchHits.length) break;
     }
     if (!batchHits.length) continue;
-    const linkResults = await Promise.all(batchHits.slice(0, MAX_NATIVE_LINKS).map(async (h) => {
-      const res = await invokeWithTimeout<BridgeResponse>(
-        'jvm_load_links',
-        { pluginPath: h.pluginPath, data: h.data, timeoutMs: NATIVE_LINK_TIMEOUT_MS },
-        NATIVE_LINK_WAIT_MS,
-      );
-      return res?.ok ? normalizeNativeLinks(res.result).map((s) => ({ ...s, provider: h.plugin })) : [];
-    }));
-    links.push(...linkResults.flat());
+    totalHits += batchHits.length;
+    writeNativeSearchCache(cacheKey, batchHits);
+    const links = await loadLinksForHits(batchHits);
     console.info(`[native-sources] lot ${Math.floor(offset / MAX_NATIVE_LINKS) + 1} : ${batch.length} plugin(s), ${links.length} flux`);
+    if (links.length) {
+      console.log(`[native-sources] loadLinks ${totalHits} plugin(s) interrogé(s) -> ${links.length} flux direct(s) pour « ${query.title} »`);
+      return dedupeSources(links).slice(0, 12);
+    }
+    try { localStorage.removeItem(cacheKey); } catch { /* stockage indisponible */ }
   }
-  // Preuve CI (app.log) : la chaîne plugin -> loadLinks -> sources directes.
-  console.log(`[native-sources] loadLinks ${hits.length} plugin(s) interrogé(s) -> ${links.length} flux direct(s) pour « ${query.title} »`);
-  return dedupeSources(links).slice(0, 12);
+  console.log(`[native-sources] loadLinks ${totalHits} plugin(s) interrogé(s) -> 0 flux direct(s) pour « ${query.title} »`);
+  return [];
 }
 
 void isDirectStream;
