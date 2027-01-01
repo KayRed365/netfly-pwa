@@ -1,4 +1,4 @@
-import { nativeExtensionsAvailable, nativeExt, loadProfileRepos, type InstalledPlugin } from '@/lib/native-extensions';
+import { nativeExtensionsAvailable, nativeExt, loadProfileRepos, setRepoEnabled, type InstalledPlugin } from '@/lib/native-extensions';
 import { dedupeSources, type ExtractedSource } from '@/lib/extractors';
 import { isDirectStream, normalizeNativeLinks as normalizePure } from '@/lib/native-sources-pure';
 
@@ -241,7 +241,15 @@ async function ensureRelevantPlugins(): Promise<InstalledPlugin[]> {
     try {
       await nativeExt.installSelected(repoUrl, names);
     } catch (error) {
-      console.warn(`[native-sources] installation ciblée échouée pour ${repoUrl}:`, error);
+      const reason = String(error);
+      console.warn(`[native-sources] installation ciblée échouée pour ${repoUrl}:`, reason);
+      const failedRepo = repos.find((repo) => repo.url === repoUrl);
+      if (failedRepo?.name === 'GramFlix' && /\\b404\\b/.test(reason)) {
+        await setRepoEnabled(failedRepo, false).catch((disableError) =>
+          console.warn('[native-sources] désactivation GramFlix après 404 impossible:', disableError)
+        );
+        console.warn('[native-sources] GramFlix désactivé automatiquement après HTTP 404 sur ses archives .cs3');
+      }
     }
   }));
 
