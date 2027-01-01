@@ -50,6 +50,8 @@ export interface PluginRepoProgress {
 interface PluginSearchResult { name?: string; url?: string }
 interface PluginSearchResponse {
   ok?: boolean;
+  nextOffset?: number | null;
+  pluginCount?: number;
   plugins?: Array<{ plugin?: string; pluginUrl?: string; ok?: boolean; results?: PluginSearchResult[] }>;
   sources?: Array<{ url?: string; hoster?: string; type?: string; direct?: boolean }>;
 }
@@ -213,80 +215,98 @@ async function pluginSourcesForRepo(
   onState: (state: PluginRepoState) => void,
 ): Promise<number> {
   onState('search');
-  // CHANTIER 12 (recadrage 19/12) : plusieurs plugins par dépôt — Senpai Stream
-  // prioritaire, mais ses replis (Frenchstream, HDss, Wookafr…) sont
-  // également exécutés quand son amont répond vide.
-  const search = await getJson<PluginSearchResponse>(
-    `/plugin-search?${qs({ repo, title: opts.title, max: 8 })}`, SEARCH_TIMEOUT_MS);
-  if (!search?.ok) { onState('fail'); return 0; }
-  onState('links');
   let emitted = 0;
-  // 1. Flux directs déjà présents dans les résultats (plugins IPTV/M3U8) —
-  //    disponibles DÈS la réponse du search : livrés tout de suite.
-  for (const s of search.sources || []) {
-    if (s.url && isDirectUrl(s.url)) {
-      add({ url: s.url, hoster: s.hoster || 'Plugin', provider: s.hoster || 'Plugin',
-            type: /\.m3u8/i.test(s.url) ? 'hls' : 'mp4', direct: true, lang: 'VO' });
-      emitted++;
+  let offset = 0;
+  let page = 0;
+  const pageSize = 16;
+  const seenPluginUrls = new Set<string>();
+
+  // Parcours paginé : aucune liste de plugins du dépôt n'est abandonnée
+  // après les huit premiers. Chaque page est traitée avant de demander la
+  // suivante afin de publier les premières sources dès qu'elles arrivent.
+  for (;;) {
+    const search = await getJson<PluginSearchResponse>(
+      `/plugin-search?${qs({ repo, title: opts.title, max: pageSize, offset })}`,
+      SEARCH_TIMEOUT_MS,
+    );
+    if (!search?.ok) {
+      if (page === 0) { onState('fail'); return emitted; }
+      console.warn(`[plugin-sources] page ${page + 1} indisponible pour ${repo} (offset=${offset})`);
+      break;
     }
-  }
-  // 2. Résultats correspondant au titre -> load -> loadLinks, en parallèle.
-  const chains = (search.plugins || [])
-    .map((p) => ({ pluginUrl: p.pluginUrl || '', p }))
-    .filter((c) => !!c.pluginUrl && !!matchResult(c.p.results || [], titleNorm)?.url);
-  const runChain = async (c: { pluginUrl: string; p: { plugin?: string; pluginUrl?: string; results?: PluginSearchResult[] } }) => {
-    const hit = matchResult(c.p.results || [], titleNorm);
-    if (!hit?.url) return;
-    const load = await getJson<PluginLoadResponse>(
-      `/plugin-load?${qs({ plugin: c.pluginUrl, data: hit.url, title: opts.title })}`, LOAD_TIMEOUT_MS);
-    if (!load?.ok) return;
-    const data = opts.season != null && opts.episode != null
-      ? pickEpisode(load.episodes || [], opts.season, opts.episode)
-      : load.playableData || pickEpisode(load.episodes || [], opts.season, opts.episode);
-    if (!data) return;
-    const links = await getJson<PluginLinksResponse>(
-      `/plugin-links?${qs({ plugin: c.pluginUrl, data, title: opts.title })}`, LINKS_TIMEOUT_MS);
-    const name = c.p.plugin || 'Plugin';
-    let linkEmitted = false;
-    for (const s of links?.sources || []) {
-      if (!s.url) continue;
-      if (isDirectUrl(s.url)) {
-        add({ url: s.url, hoster: name, provider: name, type: /\.m3u8/i.test(s.url) ? 'hls' : 'mp4',
-              direct: true, quality: s.quality || undefined, lang: s.lang || undefined,
-              // P0-REG : referer exigé par l'hébergeur (renvoyé par le
-              // résolveur) ; repli = origine de la page du résultat search.
-              referer: s.referer || originOf(hit.url) || undefined });
-        emitted++; linkEmitted = true;
+    page++;
+    onState('links');
+
+    for (const s of search.sources || []) {
+      if (s.url && isDirectUrl(s.url)) {
+        add({ url: s.url, hoster: s.hoster || 'Plugin', provider: s.hoster || 'Plugin',
+          type: /\.m3u8/i.test(s.url) ? 'hls' : 'mp4', direct: true, lang: 'VO' });
+        emitted++;
       }
     }
-    // Repli documenté : le plugin a répondu (search + load réels) mais
-    // n'émet pas de flux — le panneau de l'épisode reste proposé, marqué
-    // « plugin », comme un lecteur hébergeur en dernier recours.
-    // CI 50334993951 + mission 19/12 : le repli n'est ajouté QUE si la page
-    // répond réellement (/probe) — nebryx.fr (amont Senpai) est mort (DNS
-    // introuvable, preuve curl 19/12) : montrer son embed ne servirait à rien.
-    if (!linkEmitted) {
-      try {
-        const u = String(JSON.parse(data)?.url || data);
-        if (/^https?:\/\//i.test(u)) {
-          const pr = await getJson<{ ok?: boolean }>(`/probe?u=${encodeURIComponent(u)}`, 20_000);
-          if (pr?.ok) { add({ url: u, hoster: name, provider: name, type: 'embed', direct: false }); emitted++; }
-          else console.log(`[plugin-sources] repli écarté (page morte) : ${u.slice(0, 80)}`);
+
+    const chains = (search.plugins || [])
+      .filter((p) => {
+        const url = p.pluginUrl || '';
+        if (!url || seenPluginUrls.has(url)) return false;
+        seenPluginUrls.add(url);
+        return !!matchResult(p.results || [], titleNorm)?.url;
+      })
+      .map((p) => ({ pluginUrl: p.pluginUrl || '', p }));
+
+    const runChain = async (c: { pluginUrl: string; p: { plugin?: string; pluginUrl?: string; results?: PluginSearchResult[] } }) => {
+      const hit = matchResult(c.p.results || [], titleNorm);
+      if (!hit?.url) return;
+      const load = await getJson<PluginLoadResponse>(
+        `/plugin-load?${qs({ plugin: c.pluginUrl, data: hit.url, title: opts.title })}`, LOAD_TIMEOUT_MS);
+      if (!load?.ok) return;
+      const data = opts.season != null && opts.episode != null
+        ? pickEpisode(load.episodes || [], opts.season, opts.episode)
+        : load.playableData || pickEpisode(load.episodes || [], opts.season, opts.episode);
+      if (!data) return;
+      const links = await getJson<PluginLinksResponse>(
+        `/plugin-links?${qs({ plugin: c.pluginUrl, data, title: opts.title })}`, LINKS_TIMEOUT_MS);
+      const name = c.p.plugin || 'Plugin';
+      let linkEmitted = false;
+      for (const s of links?.sources || []) {
+        if (!s.url) continue;
+        if (isDirectUrl(s.url)) {
+          add({ url: s.url, hoster: name, provider: name, type: /\.m3u8/i.test(s.url) ? 'hls' : 'mp4',
+            direct: true, quality: s.quality || undefined, lang: s.lang || undefined,
+            referer: s.referer || originOf(hit.url) || undefined });
+          emitted++; linkEmitted = true;
         }
-      } catch { /* data non JSON : ignoré */ }
-    }
-  };
-  // Pool de 3 : la charge résolveur reste polie, la latence ne s'empile plus.
-  let cursor = 0;
-  const workers = Array.from({ length: Math.min(3, chains.length) }, async () => {
-    for (;;) {
-      const next = chains[cursor++];
-      if (!next) return;
-      try { await runChain(next); } catch { /* un plugin qui échoue n'arrête pas les autres */ }
-    }
-  });
-  await Promise.allSettled(workers);
+      }
+      if (!linkEmitted) {
+        try {
+          const u = String(JSON.parse(data)?.url || data);
+          if (/^https?:\/\//i.test(u)) {
+            const pr = await getJson<{ ok?: boolean }>(`/probe?u=${encodeURIComponent(u)}`, 20_000);
+            if (pr?.ok) { add({ url: u, hoster: name, provider: name, type: 'embed', direct: false }); emitted++; }
+            else console.log(`[plugin-sources] repli écarté (page morte) : ${u.slice(0, 80)}`);
+          }
+        } catch { /* data non JSON : ignoré */ }
+      }
+    };
+
+    // Trois chaînes load -> links à la fois : les recherches sont élargies,
+    // sans ouvrir une tempête de requêtes sur le résolveur.
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(3, chains.length) }, async () => {
+      for (;;) {
+        const next = chains[cursor++];
+        if (!next) return;
+        try { await runChain(next); } catch { /* un plugin en échec n'arrête pas les autres */ }
+      }
+    });
+    await Promise.allSettled(workers);
+
+    if (search.nextOffset == null || search.nextOffset <= offset) break;
+    offset = search.nextOffset;
+  }
+
   onState(emitted > 0 ? 'done' : 'fail');
+  console.log(`[plugin-sources] ${repo} : ${page} page(s) de plugins parcourue(s), ${emitted} source(s) émises`);
   return emitted;
 }
 
