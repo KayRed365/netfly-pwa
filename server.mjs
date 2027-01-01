@@ -1007,23 +1007,30 @@ function pluginNameOf(url) {
   catch { return 'plugin'; }
 }
 
-async function repoPlugins(repoUrl) {
-  const hit = repoPluginsCache.get(repoUrl);
-  if (hit && Date.now() - hit.t < PLUGIN_CACHE_TTL) return hit.plugins;
+const MEGAREPO_INDEX_URL = 'https://raw.githubusercontent.com/recloudstream/cs-repos/master/repos-db.json';
+const MEGAREPO_REPO_URL = /githubusercontent\.com\/self-similarity\/MegaRepo\/.*repo\.json/i;
+
+function cacheRepoPlugins(repoUrl, plugins) {
+  repoPluginsCache.set(repoUrl, { t: Date.now(), plugins });
+  if (repoPluginsCache.size > 40) repoPluginsCache.delete(repoPluginsCache.keys().next().value);
+}
+
+async function fetchRepoPluginLists(repoUrl) {
   const rj = await fetch(repoUrl, { signal: AbortSignal.timeout(15_000) });
   if (!rj.ok) throw new Error(`repo.json HTTP ${rj.status}`);
   const meta = await rj.json();
   const lists = Array.isArray(meta.pluginLists) ? meta.pluginLists : [];
   const bodies = new Array(lists.length);
   let cursor = 0;
-  // Toutes les listes sont chargées, mais jamais en concurrence illimitée.
   const workers = Array.from({ length: Math.min(8, lists.length) }, async () => {
     for (;;) {
       const index = cursor++;
       if (index >= lists.length) return;
       try {
-        const lj = await fetch(lists[index], { signal: AbortSignal.timeout(15_000) });
-        if (lj.ok) bodies[index] = await lj.json().catch(() => null);
+        const listUrl = new URL(String(lists[index]), repoUrl).href;
+        const response = await fetch(listUrl, { signal: AbortSignal.timeout(15_000) });
+        if (response.ok) bodies[index] = { url: listUrl, body: await response.json().catch(() => null) };
+        else console.warn(`[plugin-repo] liste HTTP ${response.status}: ${listUrl.slice(0, 100)}`);
       } catch (e) {
         console.warn(`[plugin-repo] liste ${index + 1}/${lists.length} indisponible : ${String(e && e.message).slice(0, 80)}`);
       }
@@ -1033,20 +1040,85 @@ async function repoPlugins(repoUrl) {
 
   const out = [];
   const seen = new Set();
-  for (const body of bodies) {
-    if (!Array.isArray(body)) continue;
-    for (const p of body) {
-      if (p && typeof p.url === 'string' && /^https?:\/\//i.test(p.url) &&
-          /\.cs3(?:$|\?)/i.test(p.url) && p.status !== 0 && !seen.has(p.url)) {
-        seen.add(p.url);
-        out.push({ name: String(p.name || pluginNameOf(p.url)), url: p.url });
-      }
+  for (const item of bodies) {
+    if (!Array.isArray(item?.body)) continue;
+    for (const p of item.body) {
+      if (!p || typeof p.url !== 'string' || p.status === 0) continue;
+      try {
+        const pluginUrl = new URL(p.url, item.url).href;
+        if (!/^https?:\/\//i.test(pluginUrl) || !/\.cs3(?:$|\?)/i.test(pluginUrl) || seen.has(pluginUrl)) continue;
+        seen.add(pluginUrl);
+        out.push({ name: String(p.name || pluginNameOf(pluginUrl)), url: pluginUrl });
+      } catch { /* URL de plugin invalide : entrée ignorée, les autres restent disponibles. */ }
     }
   }
   console.log(`[plugin-repo] ${repoUrl.slice(0, 90)} : ${lists.length} liste(s), ${out.length} plugin(s) uniques`);
-  repoPluginsCache.set(repoUrl, { t: Date.now(), plugins: out });
-  if (repoPluginsCache.size > 40) repoPluginsCache.delete(repoPluginsCache.keys().next().value);
   return out;
+}
+
+/** Charge les plugins d'un dépôt CloudStream standard, ou développe MegaRepo
+ * en dépôts concrets depuis son index communautaire (chaînes et objets {url}).
+ * Les erreurs d'un dépôt enfant sont partielles : elles ne masquent pas les
+ * autres dépôts ni leurs plugins. Seules les métadonnées sont conservées ici. */
+async function repoPlugins(repoUrl) {
+  const hit = repoPluginsCache.get(repoUrl);
+  if (hit && Date.now() - hit.t < PLUGIN_CACHE_TTL) return hit.plugins;
+
+  if (MEGAREPO_REPO_URL.test(repoUrl)) {
+    const indexResponse = await fetch(MEGAREPO_INDEX_URL, { signal: AbortSignal.timeout(15_000) });
+    if (!indexResponse.ok) throw new Error(`MegaRepo index HTTP ${indexResponse.status}`);
+    const index = await indexResponse.json();
+    if (!Array.isArray(index)) throw new Error('MegaRepo index invalide : tableau attendu');
+
+    const repoUrls = [];
+    const seenRepos = new Set();
+    for (const entry of index) {
+      const raw = typeof entry === 'string' ? entry : entry && typeof entry.url === 'string' ? entry.url : '';
+      if (!raw) continue;
+      try {
+        const url = new URL(raw).href;
+        if (url.startsWith('https://') && /\.json(?:$|\?)/i.test(url) &&
+            !MEGAREPO_REPO_URL.test(url) && !seenRepos.has(url)) {
+          seenRepos.add(url);
+          repoUrls.push(url);
+        }
+      } catch { /* entrées invalides ignorées */ }
+    }
+
+    const results = new Array(repoUrls.length);
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(4, repoUrls.length) }, async () => {
+      for (;;) {
+        const index = cursor++;
+        if (index >= repoUrls.length) return;
+        const childUrl = repoUrls[index];
+        try {
+          results[index] = await fetchRepoPluginLists(childUrl);
+        } catch (e) {
+          console.warn(`[megarepo] dépôt enfant indisponible : ${childUrl.slice(0, 90)} (${String(e && e.message).slice(0, 80)})`);
+          results[index] = [];
+        }
+      }
+    });
+    await Promise.all(workers);
+
+    const plugins = [];
+    const seenPlugins = new Set();
+    for (const list of results) {
+      for (const plugin of list || []) {
+        if (seenPlugins.has(plugin.url)) continue;
+        seenPlugins.add(plugin.url);
+        plugins.push(plugin);
+      }
+    }
+    console.log(`[megarepo] ${repoUrls.length} dépôt(s) découverts, ${seenPlugins.size} plugin(s) uniques`);
+    cacheRepoPlugins(repoUrl, plugins);
+    return plugins;
+  }
+
+  const plugins = await fetchRepoPluginLists(repoUrl);
+  cacheRepoPlugins(repoUrl, plugins);
+  return plugins;
 }
 
 /** Priorité mission : Senpai Stream en tête, ensuite les autres (ordre stable).
