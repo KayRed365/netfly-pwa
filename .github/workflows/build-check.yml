@@ -151,10 +151,12 @@ jobs:
 
       - name: Downloads natifs — vérifier APK R2 et EXE versionné GitHub
         if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           APK_URL="https://netfly.netflyapp.workers.dev/download/android/netfly-latest-arm64.apk"
-          RELEASE_JSON="$(curl -fsSL --retry 3 --retry-delay 2 https://api.github.com/repos/KayRed365/netfly-native/releases/tags/native-latest)"
+          RELEASE_JSON="$(curl -fsSL --retry 3 --retry-delay 2 -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/KayRed365/netfly-native/releases/tags/native-latest)"
           EXE_URL="$(node -e 'const r=JSON.parse(process.argv[1]);const a=(r.assets||[]).find(x=>/^Netfly_.*_x64-setup\.exe$/.test(x.name));if(!a)throw new Error("No versioned x64 installer in native-latest release");console.log(a.browser_download_url)' "$RELEASE_JSON")"
           APK_STATUS="$(curl -sS -L -r 0-0 -o /dev/null -w '%{http_code}' "$APK_URL")"
           EXE_STATUS="$(curl -sS -L -r 0-0 -o /dev/null -w '%{http_code}' "$EXE_URL")"
