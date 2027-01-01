@@ -180,6 +180,13 @@ const TYPES: string[] = [];
 
 export const nativeExt = {
   installed: () => invoke<InstalledPlugin[]>('repo_installed_plugins'),
+  // Read repository metadata without downloading every .cs3 file.
+  listPlugins: (repoUrl: string) =>
+    invoke<InstalledPlugin[]>('repo_list_plugins', { repoUrl, languages: LANGS, types: TYPES }),
+  // Install only the providers selected for the current title. Rust keeps the
+  // same four-download concurrency and repository conflict protections.
+  installSelected: (repoUrl: string, selectedNames: string[]) =>
+    invoke<InstalledPlugin[]>('repo_install_all', { repoUrl, languages: LANGS, types: TYPES, force: false, selectedNames }),
   installAll: (repoUrl: string, force = false) =>
     invoke<InstalledPlugin[]>('repo_install_all', { repoUrl, languages: LANGS, types: TYPES, force }),
   removeRepo: (repoUrl: string) => invoke<number>('repo_remove_repo', { repoUrl }),
@@ -300,8 +307,13 @@ export function validateRepoUrl(url: string): string | null {
 export async function setRepoEnabled(repo: ExtRepo, enabled: boolean): Promise<void> {
   await storeRepo(repo.url, repo.name, enabled);
   if (!nativeExtensionsAvailable()) return;
-  if (enabled) await nativeExt.installAll(repo.url);
-  else await nativeExt.removeRepo(repo.url);
+  if (enabled) {
+    // No bulk download on toggle: relevant providers are installed lazily
+    // when a title is searched.
+    console.info(`[extensions] ${repo.name} activé — installation des providers à la demande`);
+  } else {
+    await nativeExt.removeRepo(repo.url);
+  }
 }
 
 /** Ajoute un dépôt personnalisé, activé, et lance son téléchargement. */
@@ -313,9 +325,11 @@ export async function addCustomRepo(url: string, name: string): Promise<{ ok: bo
   if (!ok) return { ok: false, error: "Impossible d'enregistrer le dépôt sur ton compte." };
   if (nativeExtensionsAvailable()) {
     try {
-      await nativeExt.installAll(clean, true);
+      // Validate and cache the manifest only; .cs3 files are installed when
+      // their providers are selected for an actual title search.
+      await nativeExt.listPlugins(clean);
     } catch (e) {
-      return { ok: false, error: `Dépôt enregistré, mais le téléchargement a échoué : ${String(e)}` };
+      return { ok: false, error: `Dépôt enregistré, mais le manifeste est inaccessible : ${String(e)}` };
     }
   }
   return { ok: true };
@@ -393,15 +407,10 @@ async function reconcileNow(repos: ExtRepo[]): Promise<ReconcileReport> {
       failures.push({ repo: r.name, error: readableError(e) });
     }
   }
+  // Enabled repositories are NOT bulk-installed here. Their metadata is
+  // fetched only when a title search needs providers; this avoids downloading
+  // hundreds of unused .cs3 files during app/profile startup.
   let installedCount = 0;
-  for (const r of repos.filter((x) => x.enabled)) {
-    // eslint-disable-next-line no-await-in-loop
-    try {
-      await nativeExt.installAll(r.url);
-    } catch (e) {
-      failures.push({ repo: r.name, error: readableError(e) });
-    }
-  }
   try {
     installedCount = (await nativeExt.installed()).length;
   } catch (e) {
