@@ -1206,14 +1206,14 @@ ADB, exigé par la mission). */}{showFail&&<div className="pb-fail"><div classNa
   // « Sources en cours : X/Y plugins » tant que des dépôts n'ont pas répondu,
   // et « Chargement des sources… » quand aucune source n'est encore arrivée
   // (plus de placeholder « 1 source » qui faisait croire à une liste définitive).
-  const pluginsPending=pluginProg.pluginsQueried<pluginProg.pluginsTotal || pluginProg.reposDone<pluginProg.reposTotal;
+  const pluginsPending=pluginProg.reposDone<pluginProg.reposTotal;
   const pluginProgressLabel=pluginProg.pluginsTotal>0
-    ?`plugins recherchés : ${pluginProg.pluginsQueried}/${pluginProg.pluginsTotal}`
+    ?`plugins parcourus : ${pluginProg.pluginsQueried}/${pluginProg.pluginsTotal}`
     :`dépôts interrogés : ${pluginProg.reposDone}/${pluginProg.reposTotal}`;
   const counterText=pluginsPending
     ?(list.length?`${fr(list.length,'source','sources')} · ${pluginProgressLabel} · dépôts terminés : ${pluginProg.reposDone}/${pluginProg.reposTotal}`
                   :`Recherche des sources… (${pluginProgressLabel})`)
-    :(list.length?`${fr(list.length,'source','sources')} (${fr(directCount,'directe','directes')}, ${fr(externalCount,'externe','externes')})`:'');
+    :(list.length?`${fr(list.length,'source','sources')} (${fr(directCount,'directe','directes')}, ${fr(externalCount,'externe','externes')})${pluginProg.pluginsTotal>pluginProg.pluginsQueried?` · ${pluginProgressLabel}`:''}`:'');
   // Libellé nettoyé : le statut est porté par le badge, pas par le texte.
   const menuLabel=(s:BridgeSource,fallback:string)=>{const parts=(s.label||fallback).split('·').map(p=>p.trim()).filter(p=>p&&!/^(flux direct|flux extrait|lecteur externe|lecteur)$/i.test(p)&&!/^(\d{3,4})p$/i.test(p));return parts.join(' · ')||fallback;};
   const resLabel=(s:BridgeSource)=>{const h=heightOf(s);return h?`${h}p · `:'';};
