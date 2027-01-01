@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('@/integrations/supabase/client', () => ({ supabase: {}, isSupabaseConfigured: false }));
+vi.mock('@/lib/account', () => ({ sessionToken: () => null }));
 import { DEFAULT_SETTINGS, settingsOf, type Profile } from '../profiles';
 
 const profile = (settings?: Profile['settings']) =>
