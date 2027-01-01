@@ -798,9 +798,15 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         setTorrentNativeAsk(torrentCandidate.label||'Torrent');
         setViewBoth('player');
         return;
+      } else if(prepared) {
+        const message=prepared.message;
+        logDiag('torrent', 'torrent_prepare → sélection/action requise', { status: prepared.status, message, candidates: prepared.status==='conflict'?undefined:prepared.candidates.length });
+        lastTorrentRef.current=false;setTorrentStarting(false);setFailed(true);setViewBoth('player');
+        toast.error(message);
+        return;
       } else {
-        logDiag('torrent', 'torrent_prepare → échec', { source: torrentCandidate.url.slice(0, 80), native: isNativeShell(), status: prepared?.status || 'error', message: prepared && prepared.status!=='ready' ? prepared.message : undefined });
-        console.warn(`[torrent] résolution impossible pour « ${torrentCandidate.label||'Torrent'} » — bascule vers la source suivante`);
+        logDiag('torrent', 'torrent_prepare → échec technique', { source: torrentCandidate.url.slice(0, 80), native: isNativeShell() });
+        console.warn(`[torrent] préparation impossible pour « ${torrentCandidate.label||'Torrent'} »`);
         lastTorrentRef.current=false;setTorrentStarting(false);
         let j=startI+1;
         while(j<listRef.current.length&&(!playable(listRef.current[j].url)||isTorrentUrl(listRef.current[j].url)))j++;
