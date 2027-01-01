@@ -84,6 +84,7 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
   const [resolveInfo, setResolveInfo] = useState<LiveStreamResolve | null>(null);
   const [fav, setFav] = useState(() => isLiveFav(String(channel.slug || channel.newsid || channel.name)));
   const requestedRef = useRef<string | null>(null);
+  const lastResolvedUrlRef = useRef<string>('');
   const [nonce, setNonce] = useState(0);
   // Bloc E — « Réessayer » : incrémente pour relancer la résolution BFF
   // (requestedRef est remis à zéro, l'ancienne erreur est effacée).
@@ -121,6 +122,19 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
       setSlow(false);
       setResolveInfo(v);
       if (v.ok && v.url) {
+        // Ne jamais journaliser le jeton signé : seulement l'hôte et le fait
+        // que l'URL reçue diffère réellement de la précédente.
+        let host = 'unknown';
+        try { host = new URL(v.url).host; } catch { /* URL invalide gérée par le lecteur */ }
+        if (retryTick > 0) {
+          console.info(`[live] reconnexion ${retryTick}/3 — nouvelle résolution BFF`, {
+            freshUrl: v.url !== lastResolvedUrlRef.current,
+            host,
+          });
+        } else {
+          console.info('[live] résolution initiale reçue', { host });
+        }
+        lastResolvedUrlRef.current = v.url;
         const label = (initialSrc ? channel.sources?.find((s) => s.slug === initialSrc)?.label : undefined)
           || (v.active_source as LiveChannelSource | undefined)?.label
           || channel.name;
@@ -154,8 +168,9 @@ export default function LivePlayer({ channel, epg, onClose, onWatchParty, initia
   const retry = useCallback(() => {
     requestedRef.current = null;
     setResolveError(null);
+    console.warn('[live] demande de résolution fraîche du flux', { slug });
     setRetryTick((t) => t + 1);
-  }, []);
+  }, [slug]);
 
   // Changement de source (sélecteur) : re-résolution ciblée ?src=<slug>.
   // Phase 4 (Bloc 3, 8.3) — la résolution précédente encore en vol est ABORTÉE
