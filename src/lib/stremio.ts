@@ -67,6 +67,7 @@ export async function stremioStreams(opts: { token?: string; imdbId?: string; ki
   if (pending) return pending;
 
   const request = (async(): Promise<StremioTorrent[]> => {
+    const startedAt = Date.now();
     try {
       const qs = new URLSearchParams({ kind: opts.kind });
       if (opts.token) qs.set('token', opts.token);
@@ -79,6 +80,7 @@ export async function stremioStreams(opts: { token?: string; imdbId?: string; ki
       if (!r.ok) { console.warn(`[stremio] BFF HTTP ${r.status} pour token=${opts.token ? 'oui' : 'non'} type=${opts.kind}`); return []; }
       const j = await r.json();
       const list: StremioTorrent[] = Array.isArray(j.streams) ? j.streams : [];
+      console.log(`[stremio] BFF ${list.length} torrent(s) en ${Date.now() - startedAt}ms (HTTP ${r.status}, ${opts.kind})`);
       if (!list.length) console.warn(`[stremio] BFF réponse vide pour ${opts.token ? 'token' : opts.imdbId} type=${opts.kind}`, j);
       if (list.length) stremioCache.set(ck, { at: Date.now(), data: list });
       return list;
