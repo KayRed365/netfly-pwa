@@ -188,8 +188,10 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // Chaque dépôt change d'état (search -> links -> done|fail) : le compteur
   // compte les dépôts ARRIVÉS AU BOUT (done|fail), pas chaque transition.
   const repoStatesRef=useRef<Record<string,string>>({});
-  const repoProgressRef=useRef<Record<string,{queried:number;total:number}>>({});
-  const [pluginProg,setPluginProg]=useState<{reposTotal:number;reposDone:number;pluginsTotal:number;pluginsQueried:number}>({reposTotal:0,reposDone:0,pluginsTotal:0,pluginsQueried:0});
+  type RepoPluginAudit={queried:number;total:number;responded:number;failed:number;candidates:number;matched:number;loadsAttempted:number;loadsSucceeded:number;linksAttempted:number;linksSucceeded:number;directSources:number};
+  const repoProgressRef=useRef<Record<string,RepoPluginAudit>>({});
+  const emptyPluginProg={reposTotal:0,reposDone:0,pluginsTotal:0,pluginsQueried:0,pluginsResponded:0,pluginsFailed:0,candidates:0,matched:0,loadsAttempted:0,loadsSucceeded:0,linksAttempted:0,linksSucceeded:0,directSources:0};
+  const [pluginProg,setPluginProg]=useState(emptyPluginProg);
   const pluginDoneRef=useRef<string>('');
   useEffect(()=>{
     const key=`${title}|${kind}|${season||0}x${episode||0}`;
@@ -211,7 +213,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         // ne repart JAMAIS de zéro (règle « Fermer ne tue pas la recherche »).
         repoStatesRef.current={};
         repoProgressRef.current={};
-        setPluginProg({reposTotal:enabled.length,reposDone:0,pluginsTotal:0,pluginsQueried:0});
+        setPluginProg({...emptyPluginProg,reposTotal:enabled.length});
         let appended=0;
         await pluginSourcesForTitleLive({title,season,episode,repos:enabled},{
           onSource:(p)=>{
@@ -237,11 +239,10 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
           },
           onRepoProgress:(r)=>{
             if(!alive)return;
-            repoProgressRef.current[r.repo]={queried:r.queried,total:r.total};
+            repoProgressRef.current[r.repo]={queried:r.queried,total:r.total,responded:r.responded,failed:r.failed,candidates:r.candidates,matched:r.matched,loadsAttempted:r.loadsAttempted,loadsSucceeded:r.loadsSucceeded,linksAttempted:r.linksAttempted,linksSucceeded:r.linksSucceeded,directSources:r.directSources};
             const values=Object.values(repoProgressRef.current);
-            const pluginsQueried=values.reduce((n,v)=>n+v.queried,0);
-            const pluginsTotal=values.reduce((n,v)=>n+v.total,0);
-            setPluginProg(p=>({ ...p, pluginsQueried, pluginsTotal }));
+            const sum=(key:keyof RepoPluginAudit)=>values.reduce((n,v)=>n+v[key],0);
+            setPluginProg(p=>({...p,pluginsQueried:sum('queried'),pluginsTotal:sum('total'),pluginsResponded:sum('responded'),pluginsFailed:sum('failed'),candidates:sum('candidates'),matched:sum('matched'),loadsAttempted:sum('loadsAttempted'),loadsSucceeded:sum('loadsSucceeded'),linksAttempted:sum('linksAttempted'),linksSucceeded:sum('linksSucceeded'),directSources:sum('directSources')}));
           },
         });
         if(alive&&appended)console.log(`[plugin-sources] ${appended} source(s) plugin pour « ${title} »`);
@@ -1207,7 +1208,7 @@ ADB, exigé par la mission). */}{showFail&&<div className="pb-fail"><div classNa
   // (plus de placeholder « 1 source » qui faisait croire à une liste définitive).
   const pluginsPending=pluginProg.reposDone<pluginProg.reposTotal;
   const pluginProgressLabel=pluginProg.pluginsTotal>0
-    ?`plugins parcourus : ${pluginProg.pluginsQueried}/${pluginProg.pluginsTotal}`
+    ?`plugins : ${pluginProg.pluginsQueried}/${pluginProg.pluginsTotal} · ${pluginProg.pluginsResponded} OK / ${pluginProg.pluginsFailed} échecs · ${pluginProg.candidates} candidats · ${pluginProg.directSources} flux directs`
     :`dépôts interrogés : ${pluginProg.reposDone}/${pluginProg.reposTotal}`;
   const counterText=pluginsPending
     ?(list.length?`${fr(list.length,'source','sources')} · ${pluginProgressLabel} · dépôts terminés : ${pluginProg.reposDone}/${pluginProg.reposTotal}`

@@ -52,6 +52,15 @@ export interface PluginSearchProgress {
   queried: number;
   total: number;
   page: number;
+  responded: number;
+  failed: number;
+  candidates: number;
+  matched: number;
+  loadsAttempted: number;
+  loadsSucceeded: number;
+  linksAttempted: number;
+  linksSucceeded: number;
+  directSources: number;
 }
 
 interface PluginSearchResult { name?: string; url?: string }
@@ -209,11 +218,40 @@ async function allCachedDead(sources: PluginSource[]): Promise<boolean> {
   } catch { return false; }
 }
 
+// Pool partagé de résolution load()->links : les dépôts ne créent pas chacun
+// leur propre pool. Les recherches de tous les plugins peuvent continuer à
+// paginer pendant que ce pool résout les candidats, sans tempête de requêtes.
+const PLUGIN_CHAIN_CONCURRENCY = 8;
+const pluginChainQueue: Array<() => void> = [];
+let activePluginChains = 0;
+
+function pumpPluginChains() {
+  while (activePluginChains < PLUGIN_CHAIN_CONCURRENCY && pluginChainQueue.length) {
+    const start = pluginChainQueue.shift();
+    if (start) start();
+  }
+}
+
+function schedulePluginChain(task: () => Promise<void>): Promise<void> {
+  return new Promise((resolve) => {
+    pluginChainQueue.push(() => {
+      activePluginChains++;
+      void task().catch((e) => {
+        console.log(`[plugin-sources] chaîne plugin échec : ${String(e).slice(0, 90)}`);
+      }).finally(() => {
+        activePluginChains = Math.max(0, activePluginChains - 1);
+        resolve();
+        pumpPluginChains();
+      });
+    });
+    pumpPluginChains();
+  });
+}
+
 /** Chaîne plugin complète pour UN dépôt (search -> load -> loadLinks).
- * Chaque source produite appelle `add` IMMÉDIATEMENT (cascade P0-2) — plus
- * d'accumulation jusqu'à la fin du dépôt. Les chaînes load->links des plugins
- * appariés tournent en parallèle (pool 3) : un plugin lent ne retarde plus
- * les autres. */
+ * Chaque source produite appelle `add` IMMÉDIATEMENT (cascade P0-2). La
+ * pagination search continue pendant les résolutions load->links, confiées
+ * au pool global partagé de 8 tâches défini juste au-dessus. */
 async function pluginSourcesForRepo(
   repo: string,
   titleNorm: string,
@@ -228,10 +266,77 @@ async function pluginSourcesForRepo(
   let page = 0;
   const pageSize = 16;
   const seenPluginUrls = new Set<string>();
+  const seenDirectUrls = new Set<string>();
+  const stats = {
+    responded: 0, failed: 0, candidates: 0, matched: 0,
+    loadsAttempted: 0, loadsSucceeded: 0, linksAttempted: 0,
+    linksSucceeded: 0, directSources: 0,
+  };
+  const pendingChains: Promise<void>[] = [];
+  let queried = 0;
+  let total = 0;
+  const emitProgress = () => onProgress({ repo, queried, total, page, ...stats });
+  const countDirect = (url: string) => {
+    if (seenDirectUrls.has(url)) return;
+    seenDirectUrls.add(url);
+    stats.directSources++;
+  };
 
-  // Parcours paginé : aucune liste de plugins du dépôt n'est abandonnée
-  // après les huit premiers. Chaque page est traitée avant de demander la
-  // suivante afin de publier les premières sources dès qu'elles arrivent.
+  const runChain = async (c: { pluginUrl: string; p: { plugin?: string; pluginUrl?: string; results?: PluginSearchResult[] } }) => {
+    const hit = matchResult(c.p.results || [], titleNorm);
+    if (!hit?.url) return;
+    stats.loadsAttempted++;
+    emitProgress();
+    const load = await getJson<PluginLoadResponse>(
+      `/plugin-load?${qs({ plugin: c.pluginUrl, data: hit.url, title: opts.title })}`, LOAD_TIMEOUT_MS);
+    if (!load?.ok) return;
+    stats.loadsSucceeded++;
+    const data = opts.season != null && opts.episode != null
+      ? pickEpisode(load.episodes || [], opts.season, opts.episode)
+      : load.playableData || pickEpisode(load.episodes || [], opts.season, opts.episode);
+    if (!data) return;
+    stats.linksAttempted++;
+    emitProgress();
+    const links = await getJson<PluginLinksResponse>(
+      `/plugin-links?${qs({ plugin: c.pluginUrl, data, title: opts.title })}`, LINKS_TIMEOUT_MS);
+    if (links?.ok) stats.linksSucceeded++;
+    const name = c.p.plugin || 'Plugin';
+    let linkEmitted = false;
+    for (const s of links?.sources || []) {
+      if (!s.url) continue;
+      if (isDirectUrl(s.url)) {
+        countDirect(s.url);
+        add({ url: s.url, hoster: name, provider: name, type: /\.m3u8/i.test(s.url) ? 'hls' : 'mp4',
+          direct: true, quality: s.quality || undefined, lang: s.lang || undefined,
+          referer: s.referer || originOf(hit.url) || undefined });
+        emitted++; linkEmitted = true;
+      }
+    }
+    if (!linkEmitted) {
+      try {
+        const u = String(JSON.parse(data)?.url || data);
+        if (/^https?:\/\//i.test(u)) {
+          const pr = await getJson<{ ok?: boolean }>(`/probe?u=${encodeURIComponent(u)}`, 20_000);
+          if (pr?.ok) { add({ url: u, hoster: name, provider: name, type: 'embed', direct: false }); emitted++; }
+          else console.log(`[plugin-sources] repli écarté (page morte) : ${u.slice(0, 80)}`);
+        }
+      } catch { /* data non JSON : ignoré */ }
+    }
+    emitProgress();
+  };
+
+  const scheduleChain = (c: { pluginUrl: string; p: { plugin?: string; pluginUrl?: string; results?: PluginSearchResult[] } }) => {
+    const task = schedulePluginChain(async () => {
+      try { await runChain(c); }
+      finally { emitProgress(); }
+    });
+    pendingChains.push(task);
+  };
+
+  // Recherche et résolution sont pipelinées : on n'attend plus la fin de
+  // load()->links d'une page pour demander la page de recherche suivante.
+  // La file de chaînes reste bornée à 8 par dépôt ; le BFF applique en plus
+  // son sémaphore JVM global à 8 opérations simultanées pour tous les dépôts.
   for (;;) {
     const search = await getJson<PluginSearchResponse>(
       `/plugin-search?${qs({ repo, title: opts.title, max: pageSize, offset })}`,
@@ -244,19 +349,23 @@ async function pluginSourcesForRepo(
     }
     page++;
     onState('links');
-    const pageQueried = offset + (search.plugins || []).length;
-    const pageTotal = Math.max(pageQueried, Number(search.pluginCount || pageQueried));
-    onProgress({ repo, queried: Math.min(pageQueried, pageTotal), total: pageTotal, page });
+    const pagePlugins = search.plugins || [];
+    queried = offset + pagePlugins.length;
+    total = Math.max(queried, Number(search.pluginCount || queried));
+    stats.responded += pagePlugins.filter((p) => p.ok === true).length;
+    stats.failed += pagePlugins.filter((p) => p.ok !== true).length;
+    stats.candidates += pagePlugins.reduce((n, p) => n + (p.results || []).length, 0);
 
     for (const s of search.sources || []) {
       if (s.url && isDirectUrl(s.url)) {
+        countDirect(s.url);
         add({ url: s.url, hoster: s.hoster || 'Plugin', provider: s.hoster || 'Plugin',
           type: /\.m3u8/i.test(s.url) ? 'hls' : 'mp4', direct: true, lang: 'VO' });
         emitted++;
       }
     }
 
-    const chains = (search.plugins || [])
+    const chains = pagePlugins
       .filter((p) => {
         const url = p.pluginUrl || '';
         if (!url || seenPluginUrls.has(url)) return false;
@@ -264,63 +373,20 @@ async function pluginSourcesForRepo(
         return !!matchResult(p.results || [], titleNorm)?.url;
       })
       .map((p) => ({ pluginUrl: p.pluginUrl || '', p }));
+    stats.matched += chains.length;
+    emitProgress();
 
-    const runChain = async (c: { pluginUrl: string; p: { plugin?: string; pluginUrl?: string; results?: PluginSearchResult[] } }) => {
-      const hit = matchResult(c.p.results || [], titleNorm);
-      if (!hit?.url) return;
-      const load = await getJson<PluginLoadResponse>(
-        `/plugin-load?${qs({ plugin: c.pluginUrl, data: hit.url, title: opts.title })}`, LOAD_TIMEOUT_MS);
-      if (!load?.ok) return;
-      const data = opts.season != null && opts.episode != null
-        ? pickEpisode(load.episodes || [], opts.season, opts.episode)
-        : load.playableData || pickEpisode(load.episodes || [], opts.season, opts.episode);
-      if (!data) return;
-      const links = await getJson<PluginLinksResponse>(
-        `/plugin-links?${qs({ plugin: c.pluginUrl, data, title: opts.title })}`, LINKS_TIMEOUT_MS);
-      const name = c.p.plugin || 'Plugin';
-      let linkEmitted = false;
-      for (const s of links?.sources || []) {
-        if (!s.url) continue;
-        if (isDirectUrl(s.url)) {
-          add({ url: s.url, hoster: name, provider: name, type: /\.m3u8/i.test(s.url) ? 'hls' : 'mp4',
-            direct: true, quality: s.quality || undefined, lang: s.lang || undefined,
-            referer: s.referer || originOf(hit.url) || undefined });
-          emitted++; linkEmitted = true;
-        }
-      }
-      if (!linkEmitted) {
-        try {
-          const u = String(JSON.parse(data)?.url || data);
-          if (/^https?:\/\//i.test(u)) {
-            const pr = await getJson<{ ok?: boolean }>(`/probe?u=${encodeURIComponent(u)}`, 20_000);
-            if (pr?.ok) { add({ url: u, hoster: name, provider: name, type: 'embed', direct: false }); emitted++; }
-            else console.log(`[plugin-sources] repli écarté (page morte) : ${u.slice(0, 80)}`);
-          }
-        } catch { /* data non JSON : ignoré */ }
-      }
-    };
-
-    // Trois chaînes load -> links à la fois : les recherches sont élargies,
-    // sans ouvrir une tempête de requêtes sur le résolveur.
-    let cursor = 0;
-    const workers = Array.from({ length: Math.min(3, chains.length) }, async () => {
-      for (;;) {
-        const next = chains[cursor++];
-        if (!next) return;
-        try { await runChain(next); } catch { /* un plugin en échec n'arrête pas les autres */ }
-      }
-    });
-    await Promise.allSettled(workers);
+    for (const chain of chains) scheduleChain(chain);
 
     if (search.nextOffset == null || search.nextOffset <= offset) break;
     offset = search.nextOffset;
   }
 
+  await Promise.allSettled(pendingChains);
   onState(emitted > 0 ? 'done' : 'fail');
-  console.log(`[plugin-sources] ${repo} : ${page} page(s) de plugins parcourue(s), ${emitted} source(s) émises`);
+  console.log(`[plugin-sources] ${repo} : ${page} page(s), ${queried}/${total} plugin(s) interrogé(s), ${stats.responded} réponse(s), ${stats.candidates} candidat(s), ${emitted} source(s) émises`);
   return emitted;
 }
-
 /**
  * CASCADE TEMPS RÉEL (P0-2) : chaque source plugin est livrée via `onSource`
  * dès qu'elle existe — l'UI l'append sans attendre les autres dépôts.
