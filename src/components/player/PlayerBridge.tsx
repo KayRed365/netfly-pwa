@@ -28,7 +28,7 @@ import { seekOnProgress, seekOnSeeked, seekOnSeekStart, seekOnSkipRequested, see
 import '@/styles/player-bridge.css';
 import '@/styles/player-live.css';
 import { APK_URL } from '@/lib/native-download';
-import { resolveTorrentStream, isTorrentUrl } from '@/lib/native-torrent';
+import { prepareTorrentPlay, heartbeatTorrentPlay, stopTorrentPlay, isTorrentUrl } from '@/lib/native-torrent';
 import { isNativeShell } from '@/lib/native-shell';
 // P5.10 B-1.1 — le flux loopback du moteur torrent (127.0.0.1:<port>/torrents/…)
 // est un flux DIRECT. La copie locale d'isDirectStream ne le reconnaissait pas
@@ -173,6 +173,14 @@ type View='player'|'embed'|'extract'|'probe';
 
 export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,description,poster,onClose,onProgress,onEnded,onWatchParty,frameRef,onMessage,inline,onRetry,titleToken,season,episode,hasNext,onNextEpisode,loading,pipActive,pipStyle,pipDrag,onPipToggle,onEnterPip}:Props){
   const ownRef=useRef<HTMLIFrameElement|null>(null),ref=frameRef??ownRef;
+  const torrentPlayIdRef=useRef<string|null>(null);
+  const torrentHeartbeatRef=useRef<number|null>(null);
+  useEffect(()=>()=>{
+    if(torrentHeartbeatRef.current!==null)window.clearInterval(torrentHeartbeatRef.current);
+    const playId=torrentPlayIdRef.current;
+    torrentPlayIdRef.current=null;
+    if(playId)void stopTorrentPlay(playId).catch(error=>console.warn('[torrent] arrêt session PLAY échoué',error));
+  },[]);
   // CHANTIER 4 (QA 2026-12) : sources issues des plugins .cs3 du profil
   // (profile_repos), exécutées RÉELLEMENT côté serveur (BFF -> résolveur JVM
   // dex2jvm). Append à la FIN de la liste : elles apparaissent dans le menu
@@ -745,10 +753,18 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       // P0-1 Fix 1.2 (5.11) : chaque étape du démarrage torrent est journalisée
       // dans le buffer in-app (Paramètres → Logs / carte d'échec → Copier les
       // logs) — diagnostic SANS ADB ni PowerShell.
-      logDiag('torrent', 'invoke torrent_add → pending', { source: torrentCandidate.url.slice(0, 80) });
-      const got=await resolveTorrentStream(torrentCandidate.url,title);
-      if(got){
-        logDiag('torrent', 'invoke torrent_add → ok', { infoHash: got.infoHash, streamUrl: got.streamUrl.slice(0, 60) });
+      logDiag('torrent', 'invoke torrent_prepare → pending', { source: torrentCandidate.url.slice(0, 80), title, season, episode });
+      let prepared: Awaited<ReturnType<typeof prepareTorrentPlay>> = null;
+      try { prepared=await prepareTorrentPlay(torrentCandidate.url,title,season,episode); }
+      catch(error) { logDiag('torrent','torrent_prepare → error',{error:String(error)}); }
+      if(prepared?.status==='ready'){
+        const got={streamUrl:prepared.streamUrl,name:prepared.torrentName||prepared.fileName,infoHash:prepared.torrentId,playId:prepared.playId};
+        if(torrentHeartbeatRef.current!==null)window.clearInterval(torrentHeartbeatRef.current);
+        if(torrentPlayIdRef.current&&torrentPlayIdRef.current!==got.playId)void stopTorrentPlay(torrentPlayIdRef.current).catch(()=>{});
+        torrentPlayIdRef.current=got.playId;
+        void heartbeatTorrentPlay(got.playId).catch(error=>console.warn('[torrent] heartbeat initial échoué',error));
+        torrentHeartbeatRef.current=window.setInterval(()=>{void heartbeatTorrentPlay(got.playId).catch(error=>console.warn('[torrent] heartbeat échoué',error));},10_000);
+        logDiag('torrent', 'torrent_prepare → ready', { playId: got.playId, infoHash: got.infoHash, file: prepared.fileName, streamUrl: got.streamUrl.slice(0, 60) });
         // P57 P0-2 (26/12) — LE TORRENT JOUE IMMÉDIATEMENT. L'ancien code se
         // contentait de setExtracted puis retombait dans la boucle while qui
         // relisait listRef.current[i] AVANT le flush React (l'URL y était
@@ -783,7 +799,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         setViewBoth('player');
         return;
       } else {
-        logDiag('torrent', 'invoke torrent_add → échec', { source: torrentCandidate.url.slice(0, 80), native: isNativeShell() });
+        logDiag('torrent', 'torrent_prepare → échec', { source: torrentCandidate.url.slice(0, 80), native: isNativeShell(), status: prepared?.status || 'error', message: prepared && prepared.status!=='ready' ? prepared.message : undefined });
         console.warn(`[torrent] résolution impossible pour « ${torrentCandidate.label||'Torrent'} » — bascule vers la source suivante`);
         lastTorrentRef.current=false;setTorrentStarting(false);
         let j=startI+1;
