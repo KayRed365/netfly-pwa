@@ -1036,8 +1036,8 @@ async function repoPlugins(repoUrl) {
   for (const body of bodies) {
     if (!Array.isArray(body)) continue;
     for (const p of body) {
-      if (p && typeof p.url === 'string' && /^https?:\\/\\//i.test(p.url) &&
-          /\\.cs3(?:$|\\?)/i.test(p.url) && p.status !== 0 && !seen.has(p.url)) {
+      if (p && typeof p.url === 'string' && /^https?:\/\//i.test(p.url) &&
+          /\.cs3(?:$|\?)/i.test(p.url) && p.status !== 0 && !seen.has(p.url)) {
         seen.add(p.url);
         out.push({ name: String(p.name || pluginNameOf(p.url)), url: p.url });
       }
