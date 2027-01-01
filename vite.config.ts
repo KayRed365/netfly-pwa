@@ -100,7 +100,7 @@ export default defineConfig(({ mode }) => {
     target: 'es2015',
     // esbuild minification can emit ambiguous `?.175` from `? .175` ternaries;
     // Chromium 66 parses that as invalid optional-chaining syntax.
-    minify: false,
+    minify: false, // temporary compatibility gate until Android 9 smoke is green
     sourcemap: false,
     chunkSizeWarningLimit: 2000,
     rollupOptions: {
