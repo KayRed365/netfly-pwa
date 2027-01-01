@@ -758,13 +758,13 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       try { prepared=await prepareTorrentPlay(torrentCandidate.url,title,season,episode); }
       catch(error) { logDiag('torrent','torrent_prepare → error',{error:String(error)}); }
       if(prepared?.status==='ready'){
-        const got={streamUrl:prepared.streamUrl,name:prepared.torrentName||prepared.fileName,infoHash:prepared.torrentId,playId:prepared.playId};
+        const got={streamUrl:prepared.streamUrl,name:prepared.torrentName||prepared.fileName,torrentId:prepared.torrentId,playId:prepared.playId};
         if(torrentHeartbeatRef.current!==null)window.clearInterval(torrentHeartbeatRef.current);
         if(torrentPlayIdRef.current&&torrentPlayIdRef.current!==got.playId)void stopTorrentPlay(torrentPlayIdRef.current).catch(()=>{});
         torrentPlayIdRef.current=got.playId;
         void heartbeatTorrentPlay(got.playId).catch(error=>console.warn('[torrent] heartbeat initial échoué',error));
         torrentHeartbeatRef.current=window.setInterval(()=>{void heartbeatTorrentPlay(got.playId).catch(error=>console.warn('[torrent] heartbeat échoué',error));},10_000);
-        logDiag('torrent', 'torrent_prepare → ready', { playId: got.playId, infoHash: got.infoHash, file: prepared.fileName, streamUrl: got.streamUrl.slice(0, 60) });
+        logDiag('torrent', 'torrent_prepare → ready', { playId: got.playId, torrentId: got.torrentId, file: prepared.fileName, fileIndex: prepared.fileIndex, streamUrl: got.streamUrl.slice(0, 60) });
         // P57 P0-2 (26/12) — LE TORRENT JOUE IMMÉDIATEMENT. L'ancien code se
         // contentait de setExtracted puis retombait dans la boucle while qui
         // relisait listRef.current[i] AVANT le flush React (l'URL y était
