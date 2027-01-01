@@ -112,6 +112,34 @@ describe('native torrent PLAY bridge', () => {
     expect(b?.playId).toBe('play-hp');
   });
 
+  it('stops a PLAY result that arrives after the user changed source', async () => {
+    let resolvePrepare!: (value: unknown) => void;
+    invoke.mockImplementation(async (command: string) => {
+      if (command === 'torrent_prepare') return new Promise((resolve) => { resolvePrepare = resolve; });
+      return true;
+    });
+
+    let isCurrent = true;
+    const current = vi.fn(() => isCurrent);
+    const pending = resolveTorrentStream(
+      'magnet:?xt=urn:btih:stale0123456789',
+      'Harry Potter',
+      { kind: 'series', season: 1, episode: 2 },
+      current,
+    );
+    await Promise.resolve();
+    isCurrent = false;
+    resolvePrepare({
+      status: 'ready', play_id: 'play-stale', torrent_id: 'torrent-stale',
+      stream_url: 'http://127.0.0.1:8787/stream/stale/file-0', file_index: 0,
+      file_name: 'Harry.Potter.S01E02.mkv', torrent_name: 'Harry Potter', already_active: false,
+    });
+
+    await expect(pending).resolves.toBeNull();
+    expect(invoke).toHaveBeenCalledWith('torrent_play_stop', { playId: 'play-stale' });
+    expect(setIntervalMock).not.toHaveBeenCalled();
+  });
+
   it('stops the PLAY session and clears its heartbeat', async () => {
     invoke.mockImplementation(async (command: string) => {
       if (command === 'torrent_prepare') {
