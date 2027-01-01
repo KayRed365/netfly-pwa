@@ -75,7 +75,7 @@ export default function Extensions() {
       .onProgress((p) => {
         setProgress(p);
         if (!p.ok) {
-          const detail = `${p.repo.split('/').filter(Boolean).slice(-2, -1)[0] || 'Dépôt'} · ${p.name || 'plugin'} : ${p.error || 'installation impossible'}`;
+          const detail = `${p.repo.split('/').filter(Boolean).slice(-3, -2)[0] || 'Dépôt'} · ${p.name || 'plugin'} : ${p.error || 'installation impossible'}`;
           setWarnings((current) => current.includes(detail) ? current : [...current, detail]);
         }
         if (p.total > 0 && p.done >= p.total) {
