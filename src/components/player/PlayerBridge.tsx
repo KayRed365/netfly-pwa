@@ -306,6 +306,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // le moteur préparait le flux (captures APK : erreur affichée avant le
   // player + écran noir 0:00/0:00). Overlay honnête + watchdog dédié 45 s.
   const [torrentStarting,setTorrentStarting]=useState(false);
+  const [torrentFailureReason,setTorrentFailureReason]=useState('');
   const lastTorrentRef=useRef(false);
   // Feature C (mission Phase 2) : torrents Stremio (Torrentio/MediaFusion/
   // Comet) ajoutés APPEND-ONLY au menu Sources — jamais de doublon d'URL, le
@@ -746,7 +747,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
     let i=startI;
     // P5.10 B-1.4 : la nouvelle tentative n'est torrent que si le 1er
     // candidat l'est — l'overlay/messagerie torrent sont réinitialisés d'abord.
-    lastTorrentRef.current=false;setTorrentStarting(false);
+    lastTorrentRef.current=false;setTorrentStarting(false);setTorrentFailureReason('');
     // CHANTIER 15 (mission torrents) : une source torrent/magnet en shell natif
     // est résolue PAR LE MOTEUR librqbit AVANT lancement (stream loopback 206
     // Range). Hors natif, les torrents ne sont même pas dans la liste.
@@ -762,8 +763,12 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
       // logs) — diagnostic SANS ADB ni PowerShell.
       logDiag('torrent', 'invoke torrent_prepare → pending', { source: torrentCandidate.url.slice(0, 80), title, season, episode });
       let prepared: Awaited<ReturnType<typeof prepareTorrentPlay>> = null;
+      let prepareError = '';
       try { prepared=await prepareTorrentPlay(torrentCandidate.url,title,season,episode); }
-      catch(error) { logDiag('torrent','torrent_prepare → error',{error:String(error)}); }
+      catch(error) {
+        prepareError=String(error).replace(/magnet:\?[^\s"]+/g,'[magnet]').slice(0,180);
+        logDiag('torrent','torrent_prepare → error',{reason:prepareError});
+      }
       if(prepared?.status==='ready'){
         const got={streamUrl:prepared.streamUrl,name:prepared.torrentName||prepared.fileName,torrentId:prepared.torrentId,playId:prepared.playId};
         if(torrentHeartbeatRef.current!==null)window.clearInterval(torrentHeartbeatRef.current);
@@ -813,8 +818,9 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         toast.error(message);
         return;
       } else {
-        logDiag('torrent', 'torrent_prepare → échec technique', { source: torrentCandidate.url.slice(0, 80), native: isNativeShell() });
-        console.warn(`[torrent] préparation impossible pour « ${torrentCandidate.label||'Torrent'} »`);
+        const reason=prepareError||'le moteur natif n’a pas récupéré les métadonnées ou les premières pièces';
+        logDiag('torrent', 'torrent_prepare → échec technique', { source: torrentCandidate.url.slice(0, 80), native: isNativeShell(), reason });
+        console.warn(`[torrent] torrent_prepare error reason=${reason} source=${torrentCandidate.label||'Torrent'}`);
         lastTorrentRef.current=false;setTorrentStarting(false);
         let nextTorrent=-1;
         for(let j=torrentCandidateIndex+1;j<listRef.current.length;j++){
@@ -829,7 +835,11 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         }
         let j=startI+1;
         while(j<listRef.current.length&&(!playable(listRef.current[j].url)||isTorrentUrl(listRef.current[j].url)))j++;
-        if(j<listRef.current.length){i=j;}else{setFailed(true);setViewBoth('player');return;}
+        if(j<listRef.current.length){i=j;}else{
+          setTorrentFailureReason(reason);
+          toast.error(`Ce torrent n'a pas pu démarrer (${reason}). Essayez une autre source.`);
+          setFailed(true);setViewBoth('player');return;
+        }
         break;
       }
       }
@@ -1230,7 +1240,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   const frame=<>{view==='player'&&frameSrc&&iframeVisible&&<iframe key={`${frameSrc}#${nonce}`} ref={ref} src={frameSrc} title={title} className="pb-frame" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="origin" onLoad={()=>{frameLoadedRef.current=true;setFrameWaking(false);}}/>}{overlaySingle}{hosterMode&&<iframe key={`embed#${idx}`} src={cur.url} title={`${title} · ${cur.label||'lecteur'}`} className="pb-frame" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="no-referrer"/>}{/* Phase 5.1 (P1-2) + P0-1 Fix 1.1 (5.11) — UNE SEULE carte d'échec,
 qui ne coexiste JAMAIS avec un autre overlay (machine à états ci-dessus).
 Elle porte désormais « Copier les logs » (P0-1 Fix 1.2 : diagnostic sans
-ADB, exigé par la mission). */}{showFail&&<div className="pb-fail"><div className="pb-fail-card glass"><CalendarClock className="pb-fail-ico" strokeWidth={1.6}/><h3>{liveExhausted&&kind==='live'?'Impossible de se reconnecter au flux live':cur?(lastTorrentRef.current?'Le torrent n\u2019a pas démarré':'Aucune source ne répond'):(kind==='live'?'Aucune source ne répond pour le moment':'Bientôt disponible sur Netfly')}</h3><p>{liveExhausted&&kind==='live'?'3 reconnexions automatiques ont échoué — le jeton du flux est probablement mort. Réessaie (URL fraîche) ou choisis une autre source.':cur?(lastTorrentRef.current?'Le moteur torrent n\u2019a pas reçu de données à temps (peers peu nombreux, connexion lente ou cleartext loopback bloqué par un APK ancien). Réessaie — les torrents peu seedés peuvent prendre 1-2 minutes.':`Les ${list.length} sources de ce titre ne répondent pas pour l'instant. Réessaie dans un moment.`):(kind==='live'?'Les sources de cette chaîne ne répondent pas pour l\'instant. Le serveur a tout essayé — réessaie dans un moment.':'Ce titre n\u2019a pas encore de source sur Netfly.')}</p><div className="pb-fail-actions">{(cur||kind==='live')&&<button className="glass-button glass-gold" onClick={()=>{if(kind==='live'&&onRetry)onRetry();else retry();}} data-testid="pb-retry">Réessayer</button>}<button className="glass-button" onClick={()=>{void copyRecentLogs(200).then((ok)=>toast[ok?'success':'error'](ok?'Logs copiés — colle-les dans le rapport':'Copie impossible — Paramètres → Logs'));}} data-testid="pb-copy-logs">Copier les logs</button><button className="glass-button" onClick={onClose}>Fermer</button></div></div></div>}</>;
+ADB, exigé par la mission). */}{showFail&&<div className="pb-fail"><div className="pb-fail-card glass"><CalendarClock className="pb-fail-ico" strokeWidth={1.6}/><h3>{liveExhausted&&kind==='live'?'Impossible de se reconnecter au flux live':cur?((lastTorrentRef.current||torrentFailureReason)?'Torrent indisponible':'Aucune source ne répond'):(kind==='live'?'Aucune source ne répond pour le moment':'Bientôt disponible sur Netfly')}</h3><p>{liveExhausted&&kind==='live'?'3 reconnexions automatiques ont échoué — le jeton du flux est probablement mort. Réessaie (URL fraîche) ou choisis une autre source.':cur?((lastTorrentRef.current||torrentFailureReason)?`Ce torrent n'a pas pu démarrer (${torrentFailureReason||'erreur de lecture du flux'}). Essaie une autre source.`:`Les ${list.length} sources de ce titre ne répondent pas pour l'instant. Réessaie dans un moment.`):(kind==='live'?'Les sources de cette chaîne ne répondent pas pour l\'instant. Le serveur a tout essayé — réessaie dans un moment.':'Ce titre n\u2019a pas encore de source sur Netfly.')}</p><div className="pb-fail-actions">{(cur||kind==='live')&&<button className="glass-button glass-gold" onClick={()=>{if(kind==='live'&&onRetry)onRetry();else retry();}} data-testid="pb-retry">Réessayer</button>}<button className="glass-button" onClick={()=>{void copyRecentLogs(200).then((ok)=>toast[ok?'success':'error'](ok?'Logs copiés — colle-les dans le rapport':'Copie impossible — Paramètres → Logs'));}} data-testid="pb-copy-logs">Copier les logs</button><button className="glass-button" onClick={onClose}>Fermer</button></div></div></div>}</>;
   // BUG 1 (QA réelle 2026-12) : le menu Sources est TOUJOURS accessible (le
   // bouton ne dépend plus du mode hébergeur) — l'utilisateur peut choisir un
   // lecteur externe même quand un flux direct joue.
