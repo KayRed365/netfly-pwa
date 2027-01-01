@@ -104,9 +104,15 @@ async function invokeWithTimeout<T>(cmd: string, args: Record<string, unknown>, 
   }
 }
 
-async function searchInstalled(plugins: InstalledPlugin[], query: string, timeoutMs = 6_000): Promise<NativeSearchHit[]> {
+async function searchInstalled(plugins: InstalledPlugin[], query: string): Promise<NativeSearchHit[]> {
   const t = tauri();
   if (!t?.event?.listen) return [];
+  const android = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
+  // Rust deliberately grants Android 20s for a cold DexClassLoader/dex2oat
+  // search. The old PWA hard-coded 5s and overrode that platform-safe budget,
+  // silently dropping valid providers on slower phones.
+  const perPluginTimeoutMs = android ? 20_000 : 5_000;
+  const commandWaitMs = perPluginTimeoutMs + 1_500;
   const found: NativeSearchHit[] = [];
   const byName = new Map(plugins.map((p) => [p.name, p]));
   let off: (() => void) | null = null;
@@ -126,9 +132,9 @@ async function searchInstalled(plugins: InstalledPlugin[], query: string, timeou
       invoke('jvm_search_plugins', {
         plugins: plugins.map((p) => ({ pluginPath: p.installedPath, name: p.name })),
         query,
-        timeoutMs: 5_000,
+        timeoutMs: perPluginTimeoutMs,
       }),
-      new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs); }),
+      new Promise((resolve) => { timer = setTimeout(resolve, commandWaitMs); }),
     ]).catch(() => undefined).finally(() => { if (timer !== undefined) clearTimeout(timer); });
   } finally { off?.(); }
   const seen = new Set<string>();
@@ -179,39 +185,93 @@ function writeNativeSearchCache(key: string, hits: NativeSearchHit[]): void {
 }
 
 async function loadLinksForHits(hits: NativeSearchHit[]): Promise<ExtractedSource[]> {
+  const android = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
+  // Android providers may need a longer first loadLinks() after DexClassLoader.
+  // Keep the eight-call batch bound, but don't discard them after the old 8s
+  // desktop budget.
+  const linkTimeoutMs = android ? 20_000 : NATIVE_LINK_TIMEOUT_MS;
+  const linkWaitMs = linkTimeoutMs + 1_000;
   const linkResults = await Promise.all(hits.slice(0, MAX_NATIVE_LINKS).map(async (h) => {
     const res = await invokeWithTimeout<BridgeResponse>(
       'jvm_load_links',
-      { pluginPath: h.pluginPath, data: h.data, timeoutMs: NATIVE_LINK_TIMEOUT_MS },
-      NATIVE_LINK_WAIT_MS,
+      { pluginPath: h.pluginPath, data: h.data, timeoutMs: linkTimeoutMs },
+      linkWaitMs,
     );
     return res?.ok ? normalizeNativeLinks(res.result).map((s) => ({ ...s, provider: h.plugin })) : [];
   }));
   return linkResults.flat();
 }
 
+async function ensureRelevantPlugins(): Promise<InstalledPlugin[]> {
+  const repos = (await loadProfileRepos().catch(() => [])).filter((repo) => repo.enabled);
+  const installedBefore = (await nativeExt.installed().catch(() => [])).filter((p) => !!p.installedPath);
+  if (!repos.length) return selectRelevantPlugins(installedBefore);
+
+  // Fetch only repo metadata (cached for one hour by the native repo manager).
+  // The previous startup reconciliation downloaded all 814 .cs3 files before
+  // a title was even searched. Select the same balanced FR/EN provider set
+  // first, then install only those providers, with Rust's four-download bound.
+  const manifests = await Promise.all(repos.map(async (repo) => {
+    try {
+      const plugins = await nativeExt.listPlugins(repo.url);
+      return plugins.map((plugin) => ({ ...plugin, repoUrl: plugin.repoUrl || repo.url }));
+    } catch (error) {
+      console.warn(`[native-sources] manifeste ignoré ${repo.name}:`, error);
+      return [];
+    }
+  }));
+  const candidates = manifests.flat();
+  if (!candidates.length) return selectRelevantPlugins(installedBefore);
+
+  const selectedMeta = await selectRelevantPlugins(candidates);
+  const uniqueMeta = [...new Map(selectedMeta.map((plugin) => [plugin.name, plugin])).values()];
+  if (!uniqueMeta.length) return [];
+
+  const installedByName = new Map(installedBefore.map((plugin) => [plugin.name, plugin]));
+  const missingByRepo = new Map<string, string[]>();
+  for (const plugin of uniqueMeta) {
+    if (installedByName.has(plugin.name)) continue;
+    const repoUrl = plugin.repoUrl;
+    if (!repoUrl) continue;
+    const names = missingByRepo.get(repoUrl) || [];
+    names.push(plugin.name);
+    missingByRepo.set(repoUrl, names);
+  }
+  await Promise.all([...missingByRepo.entries()].map(async ([repoUrl, names]) => {
+    try {
+      await nativeExt.installSelected(repoUrl, names);
+    } catch (error) {
+      console.warn(`[native-sources] installation ciblée échouée pour ${repoUrl}:`, error);
+    }
+  }));
+
+  const installedAfter = (await nativeExt.installed().catch(() => installedBefore)).filter((p) => !!p.installedPath);
+  const byName = new Map(installedAfter.map((plugin) => [plugin.name, plugin]));
+  const selected = uniqueMeta
+    .map((plugin) => byName.get(plugin.name))
+    .filter((plugin): plugin is InstalledPlugin => !!plugin?.installedPath);
+  console.info(`[native-sources] installation à la demande : ${selected.length}/${uniqueMeta.length} providers prêts (sur ${candidates.length} métadonnées, sans télécharger les autres)`);
+  return selected;
+}
+
 export async function nativeDirectSources(query: { title: string; originalTitle?: string; season?: number; episode?: number }): Promise<ExtractedSource[]> {
   if (!nativeExtensionsAvailable() || !query.title) return [];
-  const installed = (await nativeExt.installed().catch(() => [])).filter((p) => !!p.installedPath);
-  if (!installed.length) return [];
-  const selected = await selectRelevantPlugins(installed);
+  const selected = await ensureRelevantPlugins();
   if (!selected.length) return [];
   const terms = [query.title, query.originalTitle].filter(Boolean) as string[];
   const cacheKey = nativeSearchCacheKey(query, selected);
   const cachedHits = typeof localStorage !== 'undefined' ? readNativeSearchCache(cacheKey) : null;
 
-  // Le cache ne contient que les résultats de recherche (pages/provider data),
-  // jamais les URL finales signées : loadLinks est toujours relancé à neuf.
+  // Cache only search pages/provider data, never signed stream URLs.
   if (cachedHits?.length) {
     const cachedLinks: ExtractedSource[] = [];
     for (let offset = 0; offset < cachedHits.length; offset += MAX_NATIVE_LINKS) {
       cachedLinks.push(...await loadLinksForHits(cachedHits.slice(offset, offset + MAX_NATIVE_LINKS)));
-      if (dedupeSources(cachedLinks).length >= 12) break;
     }
     const cachedSources = dedupeSources(cachedLinks);
     if (cachedSources.length) {
       console.info(`[native-sources] cache 24h : ${cachedHits.length} hit(s) -> ${cachedSources.length} flux pour « ${query.title} »`);
-      return cachedSources.slice(0, 12);
+      return cachedSources;
     }
     try { localStorage.removeItem(cacheKey); } catch { /* stockage indisponible */ }
     console.info('[plugin-search] cache 24h invalide côté loadLinks — nouvelle recherche');
@@ -227,16 +287,16 @@ export async function nativeDirectSources(query: { title: string; originalTitle?
       allHits.push(...batchHits);
       const links = await loadLinksForHits(batchHits);
       allLinks.push(...links);
-      const total = dedupeSources(allLinks).length;
-      console.info(`[native-sources] lot ${Math.floor(offset / MAX_NATIVE_LINKS) + 1}/${Math.ceil(selected.length / MAX_NATIVE_LINKS)} : ${batch.length} plugin(s), ${batchHits.length} hit(s), ${links.length} flux (${total} cumulés)`);
-      if (total >= 12) break;
+      console.info(`[native-sources] lot ${Math.floor(offset / MAX_NATIVE_LINKS) + 1}/${Math.ceil(selected.length / MAX_NATIVE_LINKS)} : ${batch.length} plugin(s), ${batchHits.length} hit(s), ${links.length} flux (${dedupeSources(allLinks).length} cumulés)`);
     }
-    if (dedupeSources(allLinks).length >= 12) break;
+    // The localized title is tried first. Only fall back to the original
+    // title when it produced no direct links; don't double the search time.
+    if (dedupeSources(allLinks).length) break;
   }
 
   if (allHits.length) writeNativeSearchCache(cacheKey, allHits);
-  const sources = dedupeSources(allLinks).slice(0, 12);
-  console.log(`[native-sources] ${selected.length} provider(s) pertinents interrogés sur ${installed.length} installés -> ${sources.length} flux directs pour « ${query.title} »`);
+  const sources = dedupeSources(allLinks);
+  console.log(`[native-sources] ${selected.length} provider(s) pertinents interrogés -> ${sources.length} flux directs pour « ${query.title} »`);
   return sources;
 }
 void isDirectStream;
