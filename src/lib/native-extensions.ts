@@ -12,11 +12,10 @@
  * - La liste des dépôts (URL, nom, activé) est propre au PROFIL et stockée dans
  *   app_profile_repos via les RPC SECURITY DEFINER existantes. Le navigateur ne
  *   touche jamais la table.
- * - Les fichiers .cs3 vivent sur le disque de l'appareil. `reconcile()` aligne
- *   le disque sur la liste du profil : un dépôt activé est téléchargé
- *   (repo_install_all, cache d'une heure côté Rust, plugins déjà à jour
- *   ignorés), un dépôt désactivé ou supprimé voit ses .cs3 effacés
- *   (repo_remove_repo).
+ * - Les fichiers .cs3 vivent sur le disque de l'appareil. `reconcile()` ne
+ *   télécharge plus les centaines de plugins de chaque dépôt au démarrage :
+ *   il supprime seulement les fichiers des dépôts désactivés. Les providers
+ *   pertinents sont listés puis installés à la demande au premier titre recherché.
  * - Hors application native (navigateur classique), tout est inactif : on ne
  *   lit ni n'écrit rien côté disque, et l'écran affiche un message explicatif.
  */
@@ -302,8 +301,8 @@ export function validateRepoUrl(url: string): string | null {
 /* Actions utilisateur                                                 */
 /* ------------------------------------------------------------------ */
 
-/** Active / désactive un dépôt : enregistre en base puis aligne le disque.
- * Lève en cas d'échec d'installation : l'appelant (Extensions.tsx) l'affiche. */
+/** Active / désactive un dépôt : enregistre en base, sans téléchargement massif.
+ * Les providers pertinents sont installés lors d'une recherche réelle. */
 export async function setRepoEnabled(repo: ExtRepo, enabled: boolean): Promise<void> {
   await storeRepo(repo.url, repo.name, enabled);
   if (!nativeExtensionsAvailable()) return;
@@ -316,7 +315,7 @@ export async function setRepoEnabled(repo: ExtRepo, enabled: boolean): Promise<v
   }
 }
 
-/** Ajoute un dépôt personnalisé, activé, et lance son téléchargement. */
+/** Ajoute un dépôt personnalisé et vérifie son manifeste, sans télécharger tous ses plugins. */
 export async function addCustomRepo(url: string, name: string): Promise<{ ok: boolean; error?: string }> {
   const err = validateRepoUrl(url);
   if (err) return { ok: false, error: err };
@@ -342,9 +341,7 @@ export async function removeCustomRepo(repo: ExtRepo): Promise<void> {
   if (nativeExtensionsAvailable()) await nativeExt.removeRepo(repo.url);
 }
 
-/** Résultat d'une synchronisation : les échecs NE sont plus avalés.
- * Chaque dépôt en erreur est listé avec son message, pour affichage à l'écran
- * (bouton « Resynchroniser ») et journalisation côté natif. */
+/** Résultat du nettoyage des dépôts désactivés ; aucun .cs3 n'est téléchargé ici. */
 export interface ReconcileReport {
   installed: number;
   removed: number;
