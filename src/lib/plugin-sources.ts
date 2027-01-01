@@ -218,6 +218,36 @@ async function allCachedDead(sources: PluginSource[]): Promise<boolean> {
   } catch { return false; }
 }
 
+// Pool partagé de résolution load()->links : les dépôts ne créent pas chacun
+// leur propre pool. Les recherches de tous les plugins peuvent continuer à
+// paginer pendant que ce pool résout les candidats, sans tempête de requêtes.
+const PLUGIN_CHAIN_CONCURRENCY = 8;
+const pluginChainQueue: Array<() => void> = [];
+let activePluginChains = 0;
+
+function pumpPluginChains() {
+  while (activePluginChains < PLUGIN_CHAIN_CONCURRENCY && pluginChainQueue.length) {
+    const start = pluginChainQueue.shift();
+    if (start) start();
+  }
+}
+
+function schedulePluginChain(task: () => Promise<void>): Promise<void> {
+  return new Promise((resolve) => {
+    pluginChainQueue.push(() => {
+      activePluginChains++;
+      void task().catch((e) => {
+        console.log(`[plugin-sources] chaîne plugin échec : ${String(e).slice(0, 90)}`);
+      }).finally(() => {
+        activePluginChains = Math.max(0, activePluginChains - 1);
+        resolve();
+        pumpPluginChains();
+      });
+    });
+    pumpPluginChains();
+  });
+}
+
 /** Chaîne plugin complète pour UN dépôt (search -> load -> loadLinks).
  * Chaque source produite appelle `add` IMMÉDIATEMENT (cascade P0-2) — plus
  * d'accumulation jusqu'à la fin du dépôt. Les chaînes load->links des plugins
@@ -243,7 +273,7 @@ async function pluginSourcesForRepo(
     loadsAttempted: 0, loadsSucceeded: 0, linksAttempted: 0,
     linksSucceeded: 0, directSources: 0,
   };
-  const pendingChains = new Set<Promise<void>>();
+  const pendingChains: Promise<void>[] = [];
   let queried = 0;
   let total = 0;
   const emitProgress = () => onProgress({ repo, queried, total, page, ...stats });
@@ -297,14 +327,11 @@ async function pluginSourcesForRepo(
   };
 
   const scheduleChain = (c: { pluginUrl: string; p: { plugin?: string; pluginUrl?: string; results?: PluginSearchResult[] } }) => {
-    let task: Promise<void>;
-    task = runChain(c).catch((e) => {
-      console.log(`[plugin-sources] chaîne plugin échec : ${String(e).slice(0, 90)}`);
-    }).finally(() => {
-      pendingChains.delete(task);
+    const task = schedulePluginChain(async () => {
+      await runChain(c);
       emitProgress();
     });
-    pendingChains.add(task);
+    pendingChains.push(task);
   };
 
   // Recherche et résolution sont pipelinées : on n'attend plus la fin de
@@ -350,16 +377,13 @@ async function pluginSourcesForRepo(
     stats.matched += chains.length;
     emitProgress();
 
-    for (const chain of chains) {
-      if (pendingChains.size >= 8) await Promise.race(pendingChains);
-      scheduleChain(chain);
-    }
+    for (const chain of chains) scheduleChain(chain);
 
     if (search.nextOffset == null || search.nextOffset <= offset) break;
     offset = search.nextOffset;
   }
 
-  await Promise.allSettled([...pendingChains]);
+  await Promise.allSettled(pendingChains);
   onState(emitted > 0 ? 'done' : 'fail');
   console.log(`[plugin-sources] ${repo} : ${page} page(s), ${queried}/${total} plugin(s) interrogé(s), ${stats.responded} réponse(s), ${stats.candidates} candidat(s), ${emitted} source(s) émises`);
   return emitted;
