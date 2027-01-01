@@ -55,39 +55,70 @@ export interface TorrentStream {
   infoHash?: string;
 }
 
-/**
- * Résout un torrent/magnet en flux streamable via le moteur natif
- * (moteur Rust librqbit, EXE et APK). Rejette `null` hors shell natif —
- * la PWA navigateur n'héberge pas de moteur torrent.
- */
-export async function resolveTorrentStream(url: string, title?: string): Promise<TorrentStream | null> {
+export interface TorrentPlayReady {
+  status: 'ready';
+  playId: string;
+  torrentId: string;
+  streamUrl: string;
+  fileIndex: number;
+  fileName: string;
+  torrentName?: string;
+  alreadyActive: boolean;
+}
+export interface TorrentPlaySelection {
+  status: 'ambiguous' | 'not_found';
+  candidates: Array<{ index: number; name: string; size_bytes: number }>;
+  message: string;
+}
+export interface TorrentPlayConflict {
+  status: 'conflict';
+  owner: string;
+  message: string;
+}
+export type TorrentPlayOutcome = TorrentPlayReady | TorrentPlaySelection | TorrentPlayConflict;
+
+export async function prepareTorrentPlay(
+  url: string,
+  title: string,
+  season?: number,
+  episode?: number,
+  fileIndex?: number,
+): Promise<TorrentPlayOutcome | null> {
   const target = String(url || '').trim();
-  if (!isTorrentUrl(target)) return null;
-  // Le pont torrent n'existe que dans les apps natives (Tauri EXE / APK).
-  if (!isNativeShell()) return null;
+  if (!isTorrentUrl(target) || !isNativeShell()) return null;
   const t = tauri();
   if (!t?.core?.invoke) return null;
-  try {
-    // Contrat réel du shell (src-tauri/src/torrent.rs) :
-    //   torrent_add(source) -> { stream_url, id, name, output_dir, already_managed }
-    // `stream_url` est déjà le flux Range 206 loopback du fichier 0.
-    // L'ancien appel `plugin:netflytorrent|resolve` ne correspond à AUCUNE
-    // commande enregistrée : le moteur ne recevait jamais la source.
-    const res = await t.core.invoke<{ stream_url?: string; streamUrl?: string; id?: string; name?: string } | null>('torrent_add', {
-      source: target,
-    });
-    if (!res || !(res.stream_url || res.streamUrl)) return null;
-    const streamUrl = String(res.stream_url || res.streamUrl);
-    console.log(
-      `[torrent] moteur natif prêt pour « ${title || 'torrent'} » → ${streamUrl.slice(0, 48)}…`
-    );
+  const raw = await t.core.invoke<Record<string, unknown>>('torrent_prepare', {
+    source: target, title, season: season ?? null, episode: episode ?? null,
+    file_index: fileIndex ?? null,
+  });
+  if (!raw || typeof raw.status !== 'string') throw new Error('Réponse de préparation torrent invalide');
+  if (raw.status === 'ready') {
+    if (typeof raw.stream_url !== 'string' || typeof raw.play_id !== 'string') {
+      throw new Error('Session torrent prête sans URL ou identifiant de lecture');
+    }
     return {
-      streamUrl,
-      name: res.name ? String(res.name) : undefined,
-      infoHash: res.id ? String(res.id) : undefined,
+      status: 'ready', playId: raw.play_id, torrentId: String(raw.torrent_id || ''),
+      streamUrl: raw.stream_url, fileIndex: Number(raw.file_index ?? 0),
+      fileName: String(raw.file_name || title), torrentName: raw.torrent_name ? String(raw.torrent_name) : undefined,
+      alreadyActive: Boolean(raw.already_active),
     };
-  } catch (error) {
-    console.warn('[torrent] le moteur natif n\'a pas pu résoudre la source', error);
-    return null;
   }
+  if (raw.status === 'ambiguous' || raw.status === 'not_found') {
+    return { status: raw.status, candidates: Array.isArray(raw.candidates) ? raw.candidates as TorrentPlaySelection['candidates'] : [], message: String(raw.message || 'Sélection du fichier nécessaire') };
+  }
+  if (raw.status === 'conflict') return { status: 'conflict', owner: String(raw.owner || 'unknown'), message: String(raw.message || 'Torrent déjà utilisé') };
+  throw new Error(`État de préparation torrent inconnu : ${raw.status}`);
+}
+
+export async function heartbeatTorrentPlay(playId: string): Promise<void> {
+  const t = tauri();
+  if (!t?.core?.invoke) return;
+  await t.core.invoke('torrent_play_heartbeat', { play_id: playId });
+}
+
+export async function stopTorrentPlay(playId: string): Promise<void> {
+  const t = tauri();
+  if (!t?.core?.invoke) return;
+  await t.core.invoke('torrent_play_stop', { play_id: playId });
 }
