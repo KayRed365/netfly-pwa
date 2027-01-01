@@ -44,7 +44,7 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
 }
 
 const MAX_NATIVE_SEARCH_PLUGINS = 20;
-const MAX_NATIVE_LINKS = 8;
+const NATIVE_PLUGIN_CONCURRENCY = 8;
 const NATIVE_LINK_TIMEOUT_MS = 8_000;
 const NATIVE_LINK_WAIT_MS = 9_000;
 const NATIVE_SEARCH_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -191,7 +191,7 @@ async function loadLinksForHits(hits: NativeSearchHit[]): Promise<ExtractedSourc
   // desktop budget.
   const linkTimeoutMs = android ? 20_000 : NATIVE_LINK_TIMEOUT_MS;
   const linkWaitMs = linkTimeoutMs + 1_000;
-  const linkResults = await Promise.all(hits.slice(0, MAX_NATIVE_LINKS).map(async (h) => {
+  const linkResults = await Promise.all(hits.slice(0, NATIVE_PLUGIN_CONCURRENCY).map(async (h) => {
     const res = await invokeWithTimeout<BridgeResponse>(
       'jvm_load_links',
       { pluginPath: h.pluginPath, data: h.data, timeoutMs: linkTimeoutMs },
@@ -273,8 +273,8 @@ export async function nativeDirectSources(query: { title: string; originalTitle?
   // Cache only search pages/provider data, never signed stream URLs.
   if (cachedHits?.length) {
     const cachedLinks: ExtractedSource[] = [];
-    for (let offset = 0; offset < cachedHits.length; offset += MAX_NATIVE_LINKS) {
-      cachedLinks.push(...await loadLinksForHits(cachedHits.slice(offset, offset + MAX_NATIVE_LINKS)));
+    for (let offset = 0; offset < cachedHits.length; offset += NATIVE_PLUGIN_CONCURRENCY) {
+      cachedLinks.push(...await loadLinksForHits(cachedHits.slice(offset, offset + NATIVE_PLUGIN_CONCURRENCY)));
     }
     const cachedSources = dedupeSources(cachedLinks);
     if (cachedSources.length) {
@@ -288,14 +288,14 @@ export async function nativeDirectSources(query: { title: string; originalTitle?
   const allHits: NativeSearchHit[] = [];
   const allLinks: ExtractedSource[] = [];
   for (const term of terms.slice(0, 2)) {
-    for (let offset = 0; offset < selected.length; offset += MAX_NATIVE_LINKS) {
-      const batch = selected.slice(offset, offset + MAX_NATIVE_LINKS);
+    for (let offset = 0; offset < selected.length; offset += NATIVE_PLUGIN_CONCURRENCY) {
+      const batch = selected.slice(offset, offset + NATIVE_PLUGIN_CONCURRENCY);
       const batchHits = await searchInstalled(batch, term);
       if (!batchHits.length) continue;
       allHits.push(...batchHits);
       const links = await loadLinksForHits(batchHits);
       allLinks.push(...links);
-      console.info(`[native-sources] lot ${Math.floor(offset / MAX_NATIVE_LINKS) + 1}/${Math.ceil(selected.length / MAX_NATIVE_LINKS)} : ${batch.length} plugin(s), ${batchHits.length} hit(s), ${links.length} flux (${dedupeSources(allLinks).length} cumulés)`);
+      console.info(`[native-sources] lot ${Math.floor(offset / NATIVE_PLUGIN_CONCURRENCY) + 1}/${Math.ceil(selected.length / NATIVE_PLUGIN_CONCURRENCY)} : ${batch.length} plugin(s), ${batchHits.length} hit(s), ${links.length} flux (${dedupeSources(allLinks).length} cumulés)`);
     }
     // The localized title is tried first. Only fall back to the original
     // title when it produced no direct links; don't double the search time.
