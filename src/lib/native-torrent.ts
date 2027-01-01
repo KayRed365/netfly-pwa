@@ -20,6 +20,7 @@
  */
 
 import { isNativeShell } from '@/lib/native-shell';
+import { logDiag } from '@/lib/telemetry';
 import { isAndroidShell } from '@/lib/native-player-launch';
 
 type TauriWindow = Window & {
@@ -137,7 +138,13 @@ export async function resolveTorrentStream(url: string, title?: string): Promise
     console.log(`[torrent] ajout téléchargement « ${title || 'torrent'} » → ${streamUrl.slice(0, 48)}…`);
     return { streamUrl, name: res.name ? String(res.name) : undefined, infoHash: res.id ? String(res.id) : undefined };
   } catch (error) {
-    console.warn('[torrent] ajout au registre de téléchargement impossible', error);
+    const reason = String(error instanceof Error ? error.message : error).slice(0, 240);
+    logDiag('torrent', 'torrent_add error reason', {
+      reason,
+      magnet: target.slice(0, 120),
+      title: title || 'torrent',
+    });
+    console.warn('[torrent] ajout au registre de téléchargement impossible', { reason });
     return null;
   }
 }
