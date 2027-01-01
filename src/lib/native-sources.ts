@@ -58,10 +58,21 @@ async function searchInstalled(plugins: InstalledPlugin[], query: string, timeou
         if (data) found.push({ plugin: plugin.name, pluginPath: plugin.installedPath, data, name: String(r.name || r.title || data) });
       }
     });
+    // Le pont desktop a un timeout natif par défaut de 5 s. Au premier
+    // lancement, dex2jvm + load() peuvent dépasser ce budget : l'UI retirait
+    // alors l'écouteur avant l'arrivée des résultats et concluait à tort
+    // qu'aucun plugin n'avait trouvé de lien. Transmettre 20 s au pont et
+    // garder l'écoute ouverte un peu plus longtemps.
     await Promise.race([
-      invoke('jvm_search_plugins', { plugins: plugins.map((p) => ({ pluginPath: p.installedPath, name: p.name })), query }),
-      new Promise((resolve) => setTimeout(resolve, timeoutMs)),
-    ]).catch(() => undefined);
+      invoke('jvm_search_plugins', {
+        plugins: plugins.map((p) => ({ pluginPath: p.installedPath, name: p.name })),
+        query,
+        timeoutMs: 20_000,
+      }),
+      new Promise((resolve) => setTimeout(resolve, Math.max(timeoutMs, 22_000))),
+    ]).catch((error) => {
+      console.warn('[native-sources] recherche JVM interrompue', error);
+    });
   } finally { off?.(); }
   const seen = new Set<string>();
   return found.filter((x) => { const k = `${x.pluginPath}|${x.data}`; if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 8);
@@ -84,7 +95,7 @@ export async function nativeDirectSources(query: { title: string; originalTitle?
     if (links.length >= 12) break;
   }
   // Preuve CI (app.log) : la chaîne plugin -> loadLinks -> sources directes.
-  console.log(`[native-sources] loadLinks ${hits.length} plugin(s) interrogé(s) -> ${links.length} flux direct(s) pour « ${query.title} »`);
+  console.log(`[native-sources] ${installed.length} plugin(s) transmis au moteur JVM ; ${hits.length} résultat(s) de recherche exploitable(s) ; ${links.length} flux direct(s) extraits pour « ${query.title} »`);
   return dedupeSources(links).slice(0, 12);
 }
 
