@@ -37,9 +37,10 @@ export interface ExtRepo {
   builtin: boolean;
 }
 
-/** Dépôts intégrés (8) — GramFlix ajouté pour Senpai Stream côté serveur. */
+/** Dépôts intégrés (8) — GramFlix conservé mais désactivé : ses archives .cs3
+ * référencées renvoient actuellement 404 malgré un repo.json/plugins.json accessibles. */
 export const BUILTIN_REPOS: Array<Omit<ExtRepo, 'enabled' | 'builtin'> & { defaultEnabled: boolean }> = [
-  { url: 'https://raw.githubusercontent.com/tOntOnbOuLii/GramFlix/main/repo.json', name: 'GramFlix', note: 'Senpai Stream + providers FR (exécution serveur)', defaultEnabled: true },
+  { url: 'https://raw.githubusercontent.com/tOntOnbOuLii/GramFlix/main/repo.json', name: 'GramFlix', note: 'Désactivé automatiquement : archives .cs3 amont en 404', defaultEnabled: false },
   // MISSION 2026-12-18 : AnimeX est devenu un dépôt INDONÉSIEN (plugins.json :
   // 17 plugins, language « id » exclusivement — preuve curl) : le filtre fr/en
   // de repo_install_all le vidait → « résultat vide, non mis en cache », dépôt
@@ -247,6 +248,20 @@ export async function loadProfileRepos(): Promise<ExtRepo[]> {
   // CHANTIER 2 : un profil créé avant le déménagement des dépôts intégrés
   // garde des URLs mortes en base — migration vers les URLs vivantes ici.
   if (stored && stored.length > 0) stored = await migrateDeadBuiltins(stored);
+
+  // Les manifestes GramFlix répondent encore, mais les archives .cs3 listées
+  // par plugins.json échouent en 404. Désactiver aussi les profils historiques
+  // qui avaient déjà ce dépôt activé, avant tout reconcile/téléchargement.
+  if (stored) {
+    const gramFlix = stored.find((s) => s.url === 'https://raw.githubusercontent.com/tOntOnbOuLii/GramFlix/main/repo.json');
+    if (gramFlix?.enabled) {
+      const persisted = await storeRepo(gramFlix.url, gramFlix.name || 'GramFlix', false);
+      stored = stored.map((s) => s.url === gramFlix.url ? { ...s, enabled: false } : s);
+      console.warn('[plugins] GramFlix désactivé automatiquement : archives .cs3 amont en HTTP 404');
+      if (!persisted) console.warn('[plugins] état GramFlix désactivé localement ; persistance profil à réessayer');
+    }
+  }
+
   const byUrl = new Map<string, StoredRepo>((stored || []).map((s) => [s.url, s]));
 
   if (stored && stored.length === 0) {
