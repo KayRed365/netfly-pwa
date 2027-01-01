@@ -91,6 +91,7 @@ export default defineConfig(({ mode }) => {
       }
     })
   ].filter(Boolean),
+  esbuild: { target: 'es2015' },
   build: {
     // Android 9 devices can ship an old System WebView (Chrome 66).
     // Transpile optional chaining, nullish coalescing and newer syntax so
