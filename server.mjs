@@ -1104,7 +1104,7 @@ async function handlePluginSearch(req, res) {
       return send(res, 200, JSON.stringify(cached), cors);
     }
     const SEARCH_TIMEOUT = 25_000; // P57 P0-1 : 90 s → 25 s par plugin (timeout loggé ci-dessous)
-    const results = new Array(targets.length);
+    const pageResults = new Array(targets.length);
     let cursor = 0;
     const workers = Array.from({ length: Math.min(8, targets.length) }, async () => {
       for (;;) {
@@ -1113,19 +1113,19 @@ async function handlePluginSearch(req, res) {
         const p = targets[index];
       try {
         const r = await resolverPost('/plugin/search', { plugin: p.url, query: title }, SEARCH_TIMEOUT);
-        const results = Array.isArray(r.results) ? r.results : [];
-        console.log(`[plugin-attempt] plugin=${p.name} action=search status=${r.ok ? 'success' : 'fail'} results=${results.length}${r.error ? ` (${String(r.error).slice(0, 90)})` : ''}`);
-        results[index] = { plugin: p.name, pluginUrl: p.url, ok: !!r.ok, error: r.error || undefined,
-                 results: results.map((x) => ({ name: x.name, url: x.url, type: x.type || null })) };
+        const providerResults = Array.isArray(r.results) ? r.results : [];
+        console.log(`[plugin-attempt] plugin=${p.name} action=search status=${r.ok ? 'success' : 'fail'} results=${providerResults.length}${r.error ? ` (${String(r.error).slice(0, 90)})` : ''}`);
+        pageResults[index] = { plugin: p.name, pluginUrl: p.url, ok: !!r.ok, error: r.error || undefined,
+                 results: providerResults.map((x) => ({ name: x.name, url: x.url, type: x.type || null })) };
       } catch (e) {
         if (String(e && e.name) === 'TimeoutError') console.log(`[plugin] timeout après ${Math.round(SEARCH_TIMEOUT / 1000)}s — plugin ignoré : ${p.name}`);
         console.log(`[plugin-attempt] plugin=${p.name} action=search status=fail (${String(e && e.message).slice(0, 90)})`);
-        results[index] = { plugin: p.name, pluginUrl: p.url, ok: false, error: String(e && e.message) };
+        pageResults[index] = { plugin: p.name, pluginUrl: p.url, ok: false, error: String(e && e.message) };
       }
       }
     });
     await Promise.all(workers);
-    const plugins = results.filter(Boolean);
+    const plugins = pageResults.filter(Boolean);
     const sources = [];
     for (const p of plugins) {
       for (const r of p.results || []) {
