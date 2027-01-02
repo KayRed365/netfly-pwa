@@ -290,7 +290,10 @@ async function ensureRelevantPlugins(): Promise<InstalledPlugin[]> {
   return selected;
 }
 
-export async function nativeDirectSources(query: { title: string; originalTitle?: string; season?: number; episode?: number }): Promise<ExtractedSource[]> {
+export async function nativeDirectSources(
+  query: { title: string; originalTitle?: string; season?: number; episode?: number },
+  onSources?: (sources: ExtractedSource[]) => void,
+): Promise<ExtractedSource[]> {
   if (!nativeExtensionsAvailable() || !query.title) return [];
   const selected = await ensureRelevantPlugins();
   if (!selected.length) return [];
@@ -303,6 +306,8 @@ export async function nativeDirectSources(query: { title: string; originalTitle?
     const cachedLinks: ExtractedSource[] = [];
     for (let offset = 0; offset < cachedHits.length; offset += NATIVE_PLUGIN_CONCURRENCY) {
       cachedLinks.push(...await loadLinksForHits(cachedHits.slice(offset, offset + NATIVE_PLUGIN_CONCURRENCY)));
+      const partial = dedupeSources(cachedLinks);
+      if (partial.length) onSources?.(partial);
     }
     const cachedSources = dedupeSources(cachedLinks);
     if (cachedSources.length) {
@@ -313,37 +318,56 @@ export async function nativeDirectSources(query: { title: string; originalTitle?
     console.info('[plugin-search] cache 24h invalide côté loadLinks — nouvelle recherche');
   }
 
-  const allHits: NativeSearchHit[] = [];
-  const allLinks: ExtractedSource[] = [];
-  const withLoadSlot = createSemaphore(NATIVE_PLUGIN_CONCURRENCY);
-  for (const term of terms.slice(0, 2)) {
-    const searchStartedAt = Date.now();
-    const termLinks: ExtractedSource[] = [];
-    const loadTasks: Promise<void>[] = [];
-    // Send all relevant providers in one native call. Kotlin/desktop already
-    // enforce an eight-search semaphore; Android streams each completed
-    // provider event so loadLinks overlaps the remaining search waves.
-    const termHits = await searchInstalled(selected, term, (hit) => {
-      loadTasks.push(withLoadSlot(() => loadLinksForHits([hit])).then((links) => {
-        termLinks.push(...links);
-        console.info(`[plugin-loadLinks] ${hit.plugin} -> ${links.length} flux en ${Date.now() - searchStartedAt}ms`);
-      }).catch((error) => {
-        console.warn(`[plugin-loadLinks] ${hit.plugin} échec:`, error);
-      }));
-    });
-    await Promise.allSettled(loadTasks);
-    allHits.push(...termHits);
-    allLinks.push(...termLinks);
-    console.info(`[native-sources] ${selected.length} provider(s), ${termHits.length} hit(s), ${termLinks.length} flux en ${Date.now() - searchStartedAt}ms (${dedupeSources(allLinks).length} cumulés)`);
-    // The localized title is tried first. Only fall back to the original
-    // title when it produced no direct links; don't double the search time.
-    if (dedupeSources(allLinks).length) break;
-  }
-
-  if (allHits.length) writeNativeSearchCache(cacheKey, allHits);
-  const sources = dedupeSources(allLinks);
-  console.log(`[native-sources] ${selected.length} provider(s) pertinents interrogés -> ${sources.length} flux directs pour « ${query.title} »`);
-  return sources;
+  const firstSources = new Promise<ExtractedSource[]>((resolve) => {
+    let settled = false;
+    const publish = (sources: ExtractedSource[]) => {
+      if (!sources.length) return;
+      try { onSources?.(sources); } catch (error) { console.warn('[native-sources] onSources:', error); }
+      if (!settled) { settled = true; resolve(sources); }
+    };
+    void (async () => {
+      const allHits: NativeSearchHit[] = [];
+      const allLinks: ExtractedSource[] = [];
+      const withLoadSlot = createSemaphore(NATIVE_PLUGIN_CONCURRENCY);
+      try {
+        for (const term of terms.slice(0, 2)) {
+          const searchStartedAt = Date.now();
+          const termLinks: ExtractedSource[] = [];
+          const loadTasks: Promise<void>[] = [];
+          // Search all selected providers in one bounded native call. Android
+          // emits each completed plugin immediately; loadLinks overlaps the
+          // remaining search waves and publishes sources as soon as they exist.
+          const termHits = await searchInstalled(selected, term, (hit) => {
+            loadTasks.push(withLoadSlot(() => loadLinksForHits([hit])).then((links) => {
+              termLinks.push(...links);
+              const partial = dedupeSources([...allLinks, ...termLinks]);
+              if (partial.length) publish(partial);
+              console.info(`[plugin-loadLinks] ${hit.plugin} -> ${links.length} flux en ${Date.now() - searchStartedAt}ms`);
+            }).catch((error) => {
+              console.warn(`[plugin-loadLinks] ${hit.plugin} échec:`, error);
+            }));
+          });
+          await Promise.allSettled(loadTasks);
+          allHits.push(...termHits);
+          allLinks.push(...termLinks);
+          console.info(`[native-sources] ${selected.length} provider(s), ${termHits.length} hit(s), ${termLinks.length} flux en ${Date.now() - searchStartedAt}ms (${dedupeSources(allLinks).length} cumulés)`);
+          if (dedupeSources(allLinks).length) break;
+        }
+        if (allHits.length) writeNativeSearchCache(cacheKey, allHits);
+        const sources = dedupeSources(allLinks);
+        if (sources.length) publish(sources);
+        else if (!settled) { settled = true; resolve([]); }
+        console.log(`[native-sources] ${selected.length} provider(s) pertinents interrogés -> ${sources.length} flux directs pour « ${query.title} »`);
+      } catch (error) {
+        if (!settled) { settled = true; resolve([]); }
+        console.warn('[native-sources] cascade failed:', error);
+      }
+    })();
+  });
+  // With a progress callback, return on the first playable result while the
+  // remaining provider tasks continue and publish incremental updates.
+  if (onSources) return firstSources;
+  return firstSources;
 }
 void isDirectStream;
 
