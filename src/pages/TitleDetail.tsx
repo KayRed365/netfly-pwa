@@ -199,6 +199,13 @@ export default function TitleDetail() {
       kind: 'series',
       season: sn,
       episode: epNum,
+      fastOnly: true,
+      onSources: (list) => {
+        const options = buildPlayOptions(list, []);
+        if (!options.length) return;
+        const episodeLabel = `Saison ${sn} · Épisode ${String(epNum).padStart(2, '0')}`;
+        setPlayer((prev) => prev && prev.sub?.startsWith(episodeLabel) ? { ...prev, options } : prev);
+      },
     }).catch(() => []);
     // Bras COMPLET : sources catalogue (lent côté serveur, 3,4-6,9 s mesuré,
     // souvent 0 source) + fusion + extraction des hébergeurs + dédup.
@@ -368,6 +375,8 @@ export default function TitleDetail() {
         originalTitle: details.original_title,
         year: details.year,
         kind: 'movie',
+        fastOnly: true,
+        onSources: (list) => { if (!cancelled) setExtracted(list); },
       })
         .then((list) => !cancelled && setExtracted(list))
         .finally(() => !cancelled && setExtractState('done'));
