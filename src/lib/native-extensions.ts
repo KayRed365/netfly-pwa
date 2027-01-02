@@ -12,11 +12,10 @@
  * - La liste des dépôts (URL, nom, activé) est propre au PROFIL et stockée dans
  *   app_profile_repos via les RPC SECURITY DEFINER existantes. Le navigateur ne
  *   touche jamais la table.
- * - Les fichiers .cs3 vivent sur le disque de l'appareil. `reconcile()` aligne
- *   le disque sur la liste du profil : un dépôt activé est téléchargé
- *   (repo_install_all, cache d'une heure côté Rust, plugins déjà à jour
- *   ignorés), un dépôt désactivé ou supprimé voit ses .cs3 effacés
- *   (repo_remove_repo).
+ * - Les fichiers .cs3 vivent sur le disque de l'appareil. `reconcile()` ne
+ *   télécharge plus les centaines de plugins de chaque dépôt au démarrage :
+ *   il supprime seulement les fichiers des dépôts désactivés. Les providers
+ *   pertinents sont listés puis installés à la demande au premier titre recherché.
  * - Hors application native (navigateur classique), tout est inactif : on ne
  *   lit ni n'écrit rien côté disque, et l'écran affiche un message explicatif.
  */
@@ -39,7 +38,7 @@ export interface ExtRepo {
 
 /** Dépôts intégrés (8) — GramFlix ajouté pour Senpai Stream côté serveur. */
 export const BUILTIN_REPOS: Array<Omit<ExtRepo, 'enabled' | 'builtin'> & { defaultEnabled: boolean }> = [
-  { url: 'https://raw.githubusercontent.com/tOntOnbOuLii/GramFlix/main/repo.json', name: 'GramFlix', note: 'Senpai Stream + providers FR (exécution serveur)', defaultEnabled: true },
+  { url: 'https://raw.githubusercontent.com/tOntOnbOuLii/GramFlix/main/repo.json', name: 'GramFlix', note: 'Senpai Stream + providers FR (exécution serveur)', defaultEnabled: false },
   // MISSION 2026-12-18 : AnimeX est devenu un dépôt INDONÉSIEN (plugins.json :
   // 17 plugins, language « id » exclusivement — preuve curl) : le filtre fr/en
   // de repo_install_all le vidait → « résultat vide, non mis en cache », dépôt
@@ -180,8 +179,15 @@ const TYPES: string[] = [];
 
 export const nativeExt = {
   installed: () => invoke<InstalledPlugin[]>('repo_installed_plugins'),
+  // Read repository metadata without downloading every .cs3 file.
+  listPlugins: (repoUrl: string) =>
+    invoke<InstalledPlugin[]>('repo_list_plugins', { repoUrl, languages: LANGS, types: TYPES }),
+  // Install only the providers selected for the current title. Rust keeps the
+  // same four-download concurrency and repository conflict protections.
+  installSelected: (repoUrl: string, selectedNames: string[]) =>
+    invoke<InstalledPlugin[]>('repo_install_all', { repoUrl, languages: LANGS, types: TYPES, force: false, selectedNames }),
   installAll: (repoUrl: string, force = false) =>
-    invoke<InstalledPlugin[]>('repo_install_all', { repoUrl, languages: LANGS, types: TYPES, force }),
+    invoke<InstalledPlugin[]>('repo_install_all', { repoUrl, languages: LANGS, types: TYPES, force, selectedNames: null }),
   removeRepo: (repoUrl: string) => invoke<number>('repo_remove_repo', { repoUrl }),
   async onProgress(cb: (p: InstallProgress) => void): Promise<() => void> {
     const listen = tauri()?.event?.listen;
@@ -249,6 +255,23 @@ export async function loadProfileRepos(): Promise<ExtRepo[]> {
   // CHANTIER 2 : un profil créé avant le déménagement des dépôts intégrés
   // garde des URLs mortes en base — migration vers les URLs vivantes ici.
   if (stored && stored.length > 0) stored = await migrateDeadBuiltins(stored);
+
+  // GramFlix still serves its manifest, but its listed .cs3 archives return
+  // 404. Disable the builtin for new profiles and migrate old enabled profiles
+  // before any provider selection can attempt those downloads.
+  const gramFlixUrl = 'https://raw.githubusercontent.com/tOntOnbOuLii/GramFlix/main/repo.json';
+  const gramFlixStored = stored?.find((repo) => repo.url === gramFlixUrl);
+  if (gramFlixStored?.enabled) {
+    await storeRepo(gramFlixUrl, gramFlixStored.name || 'GramFlix', false);
+    if (nativeExtensionsAvailable()) {
+      await nativeExt.removeRepo(gramFlixUrl).catch((error) =>
+        console.warn('[extensions] nettoyage GramFlix impossible:', error)
+      );
+    }
+    stored = stored!.map((repo) => repo.url === gramFlixUrl ? { ...repo, enabled: false } : repo);
+    console.info('[extensions] GramFlix désactivé : archives .cs3 en HTTP 404');
+  }
+
   const byUrl = new Map<string, StoredRepo>((stored || []).map((s) => [s.url, s]));
 
   if (stored && stored.length === 0) {
@@ -295,16 +318,21 @@ export function validateRepoUrl(url: string): string | null {
 /* Actions utilisateur                                                 */
 /* ------------------------------------------------------------------ */
 
-/** Active / désactive un dépôt : enregistre en base puis aligne le disque.
- * Lève en cas d'échec d'installation : l'appelant (Extensions.tsx) l'affiche. */
+/** Active / désactive un dépôt : enregistre en base, sans téléchargement massif.
+ * Les providers pertinents sont installés lors d'une recherche réelle. */
 export async function setRepoEnabled(repo: ExtRepo, enabled: boolean): Promise<void> {
   await storeRepo(repo.url, repo.name, enabled);
   if (!nativeExtensionsAvailable()) return;
-  if (enabled) await nativeExt.installAll(repo.url);
-  else await nativeExt.removeRepo(repo.url);
+  if (enabled) {
+    // No bulk download on toggle: relevant providers are installed lazily
+    // when a title is searched.
+    console.info(`[extensions] ${repo.name} activé — installation des providers à la demande`);
+  } else {
+    await nativeExt.removeRepo(repo.url);
+  }
 }
 
-/** Ajoute un dépôt personnalisé, activé, et lance son téléchargement. */
+/** Ajoute un dépôt personnalisé et vérifie son manifeste, sans télécharger tous ses plugins. */
 export async function addCustomRepo(url: string, name: string): Promise<{ ok: boolean; error?: string }> {
   const err = validateRepoUrl(url);
   if (err) return { ok: false, error: err };
@@ -313,9 +341,11 @@ export async function addCustomRepo(url: string, name: string): Promise<{ ok: bo
   if (!ok) return { ok: false, error: "Impossible d'enregistrer le dépôt sur ton compte." };
   if (nativeExtensionsAvailable()) {
     try {
-      await nativeExt.installAll(clean, true);
+      // Validate and cache the manifest only; .cs3 files are installed when
+      // their providers are selected for an actual title search.
+      await nativeExt.listPlugins(clean);
     } catch (e) {
-      return { ok: false, error: `Dépôt enregistré, mais le téléchargement a échoué : ${String(e)}` };
+      return { ok: false, error: `Dépôt enregistré, mais le manifeste est inaccessible : ${String(e)}` };
     }
   }
   return { ok: true };
@@ -328,9 +358,7 @@ export async function removeCustomRepo(repo: ExtRepo): Promise<void> {
   if (nativeExtensionsAvailable()) await nativeExt.removeRepo(repo.url);
 }
 
-/** Résultat d'une synchronisation : les échecs NE sont plus avalés.
- * Chaque dépôt en erreur est listé avec son message, pour affichage à l'écran
- * (bouton « Resynchroniser ») et journalisation côté natif. */
+/** Résultat du nettoyage des dépôts désactivés ; aucun .cs3 n'est téléchargé ici. */
 export interface ReconcileReport {
   installed: number;
   removed: number;
@@ -393,15 +421,10 @@ async function reconcileNow(repos: ExtRepo[]): Promise<ReconcileReport> {
       failures.push({ repo: r.name, error: readableError(e) });
     }
   }
+  // Enabled repositories are NOT bulk-installed here. Their metadata is
+  // fetched only when a title search needs providers; this avoids downloading
+  // hundreds of unused .cs3 files during app/profile startup.
   let installedCount = 0;
-  for (const r of repos.filter((x) => x.enabled)) {
-    // eslint-disable-next-line no-await-in-loop
-    try {
-      await nativeExt.installAll(r.url);
-    } catch (e) {
-      failures.push({ repo: r.name, error: readableError(e) });
-    }
-  }
   try {
     installedCount = (await nativeExt.installed()).length;
   } catch (e) {

@@ -31,6 +31,7 @@ const BFF = '';
  * sont déjà là (CloudStream-like). */
 const STREMIO_CACHE_TTL = 60 * 60 * 1000;
 const stremioCache = new Map<string, { at: number; list: StremioTorrent[] }>();
+const stremioInFlight = new Map<string, Promise<StremioTorrent[]>>();
 
 function stremioCacheKey(o: { imdbId?: string; token?: string; kind: 'movie' | 'series'; season?: number; episode?: number }): string {
   return `${o.token ? `token:${o.token}` : `imdb:${o.imdbId || ''}`}|${o.kind}|${o.season ?? 1}x${o.episode ?? 1}`;
@@ -46,45 +47,54 @@ export async function resolveImdbId(
   if (opts.kind) q.set('kind', opts.kind);
   try {
     const r = await fetch(`${BFF}/imdb-suggest?${q.toString()}`, { signal: AbortSignal.timeout(12_000) });
-    if (!r.ok) return null;
+    if (!r.ok) { console.warn(`[stremio] IMDb suggest HTTP ${r.status} pour « ${title} »`); return null; }
     const j = await r.json() as { ok?: boolean; imdb_id?: string; title?: string; year?: number | null };
-    if (!j.ok || !j.imdb_id) return null;
+    if (!j.ok || !j.imdb_id) { console.warn(`[stremio] IMDb introuvable pour « ${title} »`, j); return null; }
     return { imdbId: j.imdb_id, title: j.title || title, year: j.year ?? null };
-  } catch {
+  } catch (error) {
+    console.warn(`[stremio] IMDb suggest réseau indisponible pour « ${title} »`, error);
     return null;
   }
 }
 
-export async function stremioStreams(opts: {
-  imdbId?: string;
-  token?: string;
-  kind: 'movie' | 'series';
-  season?: number;
-  episode?: number;
-}): Promise<StremioTorrent[]> {
-  const ck = stremioCacheKey(opts);
-  const hit = stremioCache.get(ck);
-  if (hit && Date.now() - hit.at < STREMIO_CACHE_TTL) {
-    console.log(`[stremio] cache module HIT : ${hit.list.length} torrent(s) (${ck})`);
-    return hit.list;
-  }
+export async function stremioStreams(opts: { token?: string; imdbId?: string; kind: 'movie'|'series'; season?: number; episode?: number }): Promise<StremioTorrent[]> {
   if (!opts.token && !opts.imdbId) return [];
-  const q = new URLSearchParams({
-    type: opts.kind === 'series' ? 'series' : 'movie',
-    season: String(opts.season ?? 1),
-    episode: String(opts.episode ?? 1),
-  });
-  if (opts.token) q.set('token', opts.token);
-  else q.set('imdb', opts.imdbId!);
+  const ck = stremioCacheKey(opts);
+  const cached = stremioCache.get(ck);
+  if (cached && Date.now() - cached.at < STREMIO_CACHE_TTL) return cached.list;
+  // Title-detail preheat and PlayerBridge can overlap. Share one BFF request
+  // instead of launching two 12-second addon fan-outs for the same episode.
+  const pending = stremioInFlight.get(ck);
+  if (pending) return pending;
+
+  const request = (async(): Promise<StremioTorrent[]> => {
+    const startedAt = Date.now();
+    try {
+      const qs = new URLSearchParams({ type: opts.kind });
+      if (opts.token) qs.set('token', opts.token);
+      if (opts.imdbId) qs.set('imdb', opts.imdbId);
+      if (opts.season != null) qs.set('season', String(opts.season));
+      if (opts.episode != null) qs.set('episode', String(opts.episode));
+      const r = await fetch(`${BFF}/stremio-streams?${qs}`, {
+        signal: AbortSignal.timeout(18_000),
+      });
+      if (!r.ok) { console.warn(`[stremio] BFF HTTP ${r.status} pour token=${opts.token ? 'oui' : 'non'} type=${opts.kind}`); return []; }
+      const j = await r.json();
+      const list: StremioTorrent[] = Array.isArray(j.streams) ? j.streams : [];
+      console.log(`[stremio] BFF ${list.length} torrent(s) en ${Date.now() - startedAt}ms (HTTP ${r.status}, ${opts.kind})`);
+      if (!list.length) console.warn(`[stremio] BFF réponse vide pour ${opts.token ? 'token' : opts.imdbId} type=${opts.kind}`, j);
+      if (list.length) stremioCache.set(ck, { at: Date.now(), list });
+      return list;
+    } catch (error) {
+      console.warn('[stremio] BFF torrents réseau indisponible', error);
+      return [];
+    }
+  })();
+  stremioInFlight.set(ck, request);
   try {
-    const r = await fetch(`${BFF}/stremio-streams?${q.toString()}`, { signal: AbortSignal.timeout(30_000) });
-    if (!r.ok) return [];
-    const j = await r.json() as { ok?: boolean; streams?: StremioTorrent[] };
-    const list = Array.isArray(j.streams) ? j.streams : [];
-    if (list.length) stremioCache.set(ck, { at: Date.now(), list });
-    return list;
-  } catch {
-    return [];
+    return await request;
+  } finally {
+    if (stremioInFlight.get(ck) === request) stremioInFlight.delete(ck);
   }
 }
 

@@ -207,8 +207,8 @@ export default function Extensions() {
           <div>
             <p className="text-xl font-semibold">Extensions</p>
             <p className="text-[13px] text-white/45">
-              Active un dépôt : toutes ses sources se téléchargent automatiquement. Aucun bouton
-              « Installer » à cliquer source par source.
+              Les providers utiles sont téléchargés à la demande lors d'une recherche. Netfly ne
+              télécharge plus des centaines de modules inutiles au démarrage.
             </p>
           </div>
         </div>
@@ -235,7 +235,7 @@ export default function Extensions() {
             <p className="text-[13px] text-white/70">
               {showProgress
                 ? `Téléchargement des sources : ${progress!.done}/${progress!.total}${progress!.name ? ` · ${progress!.name}` : ''}`
-                : 'Synchronisation avec ton profil…'}
+: 'Nettoyage des modules des dépôts désactivés…'}
             </p>
           </div>
         )}
@@ -300,7 +300,7 @@ export default function Extensions() {
                   {native && (
                     <button type="button" className="pf-btn" onClick={resync} disabled={syncing} data-testid="sync-button">
                       <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} strokeWidth={1.75} />
-                      Resynchroniser
+                      Nettoyer
                     </button>
                   )}
                 </div>
@@ -325,7 +325,7 @@ export default function Extensions() {
             <div className="set-card">
               {plugins.length === 0 ? (
                 <p className="px-1 py-4 text-[13px] text-white/45">
-                  Aucune source pour l'instant. Active un dépôt, le téléchargement démarre tout seul.
+                  Aucun provider installé pour l'instant. Les modules pertinents seront téléchargés automatiquement à la première recherche.
                 </p>
               ) : (
                 plugins.map((p) => (

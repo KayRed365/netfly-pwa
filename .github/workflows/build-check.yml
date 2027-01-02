@@ -149,18 +149,22 @@ jobs:
           if (!result.ok || !url) throw new Error('DANZ 1: aucune source lisible retournée');
           NODE
 
-      - name: Downloads natifs — vérifier APK R2 et EXE GitHub
+      - name: Downloads natifs — vérifier APK R2 et EXE versionné GitHub
         if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           APK_URL="https://netfly.netflyapp.workers.dev/download/android/netfly-latest-arm64.apk"
-          EXE_URL="https://github.com/KayRed365/netfly-native/releases/download/native-latest/Netfly-latest-x64-setup.exe"
+          RELEASE_JSON="$(curl -fsSL --retry 3 --retry-delay 2 -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/KayRed365/netfly-native/releases/tags/native-latest)"
+          EXE_URL="$(node -e 'const r=JSON.parse(process.argv[1]);const a=(r.assets||[]).find(x=>/^Netfly_.*_x64-setup\.exe$/.test(x.name));if(!a)throw new Error("No versioned x64 installer in native-latest release");console.log(a.browser_download_url)' "$RELEASE_JSON")"
           APK_STATUS="$(curl -sS -L -r 0-0 -o /dev/null -w '%{http_code}' "$APK_URL")"
-          EXE_STATUS="$(curl -sS -L -I -o /dev/null -w '%{http_code}' "$EXE_URL")"
+          EXE_STATUS="$(curl -sS -L -r 0-0 -o /dev/null -w '%{http_code}' "$EXE_URL")"
           echo "APK download endpoint HTTP: $APK_STATUS"
+          echo "EXE versioned release asset: $EXE_URL"
           echo "EXE download endpoint HTTP: $EXE_STATUS"
           [[ "$APK_STATUS" == "200" || "$APK_STATUS" == "206" ]]
-          [[ "$EXE_STATUS" == "200" ]]
+          [[ "$EXE_STATUS" == "200" || "$EXE_STATUS" == "206" ]]
 
       - name: Browser playback test — HLS AVC sample in Cloudflare Player
         if: always()

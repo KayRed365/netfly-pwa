@@ -1532,13 +1532,14 @@ function stremioParse(title) {
 }
 
 async function fetchOneAddon(name, url, ms) {
+  const startedAt = Date.now();
   try {
     const r = await fetch(url, {
       headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (Netfly) AppleWebKit/537.36' },
       signal: AbortSignal.timeout(ms),
     });
     if (!r.ok) {
-      console.warn(`[stremio] ${name} HTTP ${r.status}`);
+      console.warn(`[stremio-addon] ${name} HTTP ${r.status} in ${Date.now() - startedAt}ms`);
       return [];
     }
     const j = await r.json();
@@ -1559,9 +1560,10 @@ async function fetchOneAddon(name, url, ms) {
         lang: meta.lang,
       });
     }
+    console.log(`[stremio-addon] ${name} ${out.length}/${list.length} torrent(s) in ${Date.now() - startedAt}ms`);
     return out;
   } catch (e) {
-    console.warn(`[stremio] ${name} échec : ${String(e && e.message).slice(0, 90)}`);
+    console.warn(`[stremio-addon] ${name} échec après ${Date.now() - startedAt}ms : ${String(e && e.message).slice(0, 90)}`);
     return [];
   }
 }
@@ -1641,11 +1643,16 @@ async function handleCrashReport(req, res) {
   }
 }
 
+const stremioTokenCache = new Map();
+const STREMIO_TOKEN_CACHE_TTL = 6 * 60 * 60 * 1000;
+
 async function handleStremioStreams(req, res) {
+  const lookupStartedAt = Date.now();
   const cors = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'private, max-age=21600' };
   if (req.method === 'OPTIONS') return send(res, 204, '', { ...cors, 'Access-Control-Allow-Methods': 'GET, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' });
   const q = new URL(req.url, 'http://x').searchParams;
-  let type = q.get('type') === 'movie' ? 'movie' : 'series';
+  const requestedType = q.get('type') || q.get('kind');
+  let type = requestedType === 'movie' ? 'movie' : 'series';
   let imdb = (q.get('imdb') || '').slice(0, 20);
   const season = Math.max(1, Number(q.get('season')) || 1);
   const episode = Math.max(1, Number(q.get('episode')) || 1);
@@ -1656,16 +1663,29 @@ async function handleStremioStreams(req, res) {
   // les titres — Spider-Man servi pour Gravity Falls, Vikings pour Autre…
   // Empoisonnement du cache 6 h, bouton Télécharger désactivé côté fiche.
   if (!imdb && token && API_UPSTREAM && API_KEY) {
-    try {
-      const r = await fetch(`${API_UPSTREAM}/v2/title/${encodeURIComponent(token)}/external`, {
-        headers: API_KEY ? { 'X-API-Key': API_KEY } : {}, signal: AbortSignal.timeout(12_000),
-      });
-      if (r.ok) {
-        const j = await r.json();
-        if (j?.imdb_id) imdb = String(j.imdb_id);
-        if (j?.kind) type = j.kind === 'series' ? 'series' : 'movie';
+    const tokenHit = stremioTokenCache.get(token);
+    if (tokenHit && tokenHit.expiresAt > Date.now()) {
+      imdb = tokenHit.imdb;
+      type = tokenHit.type;
+      console.log(`[stremio] token→IMDb cache hit ${imdb} in ${Date.now() - lookupStartedAt}ms`);
+    } else {
+      try {
+        const r = await fetch(`${API_UPSTREAM}/v2/title/${encodeURIComponent(token)}/external`, {
+          headers: API_KEY ? { 'X-API-Key': API_KEY } : {}, signal: AbortSignal.timeout(12_000),
+        });
+        if (r.ok) {
+          const j = await r.json();
+          if (j?.imdb_id) {
+            imdb = String(j.imdb_id);
+            if (j?.kind) type = j.kind === 'series' ? 'series' : 'movie';
+            if (stremioTokenCache.size >= 5000) stremioTokenCache.delete(stremioTokenCache.keys().next().value);
+            stremioTokenCache.set(token, { imdb, type, expiresAt: Date.now() + STREMIO_TOKEN_CACHE_TTL });
+          }
+        }
+      } catch (e) {
+        console.warn(`[stremio] token→IMDb échec après ${Date.now() - lookupStartedAt}ms : ${String(e && e.message).slice(0, 90)}`);
       }
-    } catch { /* résolution amont indisponible : imdb= requis dans ce cas */ }
+    }
   }
   // P57 P0-1 : cache serveur 6 h par (imdb:type:s:e) — les listes torrent sont
   // quasi stables (seeders varient, pas le contenu) et les addons publics
@@ -1674,7 +1694,7 @@ async function handleStremioStreams(req, res) {
   const cacheKey = `st|${imdb}:${type}:${season}:${episode}`;
   const cachedStreams = resolveCacheGet(cacheKey);
   if (cachedStreams) {
-    console.log(`[stremio] cache hit ${imdb} S${season}E${episode} → ${cachedStreams.count} torrent(s)`);
+    console.log(`[stremio] cache hit ${imdb} S${season}E${episode} → ${cachedStreams.count} torrent(s) in ${Date.now() - lookupStartedAt}ms`);
     return send(res, 200, JSON.stringify({ ...cachedStreams, cached: true }), cors);
   }
   if (!/^tt\d{5,12}$/.test(imdb)) return send(res, 400, JSON.stringify({ ok: false, error: 'imdb introuvable (token illisible ou amont indisponible)' }), cors);
@@ -1700,7 +1720,7 @@ async function handleStremioStreams(req, res) {
     if (qb !== qa) return qb - qa;
     return (b.seeders || 0) - (a.seeders || 0);
   });
-  console.log(`[stremio] ${imdb} S${season}E${episode} → ${streams.length} torrent(s) depuis ${addons.length} addons`);
+  console.log(`[stremio] ${imdb} S${season}E${episode} → ${streams.length} torrent(s) depuis ${addons.length} addons en ${Date.now() - lookupStartedAt}ms`);
   const stremioPayload = { ok: true, imdb, type, count: streams.length, streams };
   if (streams.length) resolveCachePut(cacheKey, stremioPayload, 'stremio');
   return send(res, 200, JSON.stringify(stremioPayload), cors);
