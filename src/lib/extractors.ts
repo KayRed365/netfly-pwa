@@ -341,7 +341,10 @@ export async function extractedSources(p: ExtractQuery): Promise<ExtractedSource
   }
   try {
     if (p.fastOnly) {
-      const native = await nativeSources(p, p.onSources);
+      const native = await nativeSources(p, (sources) => {
+        if (sources.length) CACHE.set(key, { at: Date.now(), data: sources });
+        p.onSources?.(sources);
+      });
       if (native.length) CACHE.set(key, { at: Date.now(), data: native });
       return native;
     }
