@@ -213,21 +213,46 @@ function writeNativeSearchCache(key: string, hits: NativeSearchHit[]): void {
   try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), hits } satisfies NativeSearchCacheEntry)); } catch { /* quota / privacy mode */ }
 }
 
-async function loadLinksForHits(hits: NativeSearchHit[]): Promise<ExtractedSource[]> {
+async function loadLinksForHits(
+  hits: NativeSearchHit[],
+  onPartial?: (hit: NativeSearchHit, source: ExtractedSource) => void,
+): Promise<ExtractedSource[]> {
   const android = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
   // Eight-second per-provider budget; Kotlin returns links captured before
-  // timeout, so one slow extractor cannot hold the whole source search.
+  // timeout, and streams each link callback before the final response.
   const linkTimeoutMs = NATIVE_LINK_TIMEOUT_MS;
   const linkWaitMs = linkTimeoutMs + 1_000;
-  const linkResults = await Promise.all(hits.slice(0, NATIVE_PLUGIN_CONCURRENCY).map(async (h) => {
-    const res = await invokeWithTimeout<BridgeResponse>(
-      'jvm_load_links',
-      { pluginPath: h.pluginPath, data: h.data, timeoutMs: linkTimeoutMs },
-      linkWaitMs,
-    );
-    return res?.ok ? normalizeNativeLinks(res.result).map((s) => ({ ...s, provider: h.plugin })) : [];
-  }));
-  return linkResults.flat();
+  const partials: ExtractedSource[] = [];
+  let off: (() => void) | null = null;
+  try {
+    if (android && onPartial) {
+      const listener = await addPluginListener<{ pluginPath?: string; data?: string; source?: unknown }>(
+        'netflyplayer',
+        'cloudstream-load-link',
+        (payload) => {
+          const hit = hits.find((item) => item.pluginPath === payload.pluginPath && item.data === payload.data);
+          if (!hit || !payload.source) return;
+          const source = normalizeNativeLinks([payload.source])
+            .map((item) => ({ ...item, provider: hit.plugin }))[0];
+          if (!source) return;
+          partials.push(source);
+          try { onPartial(hit, source); } catch (error) { console.warn('[plugin-loadLinks] partial callback:', error); }
+        },
+      );
+      off = () => { void listener.unregister(); };
+    }
+    const linkResults = await Promise.all(hits.slice(0, NATIVE_PLUGIN_CONCURRENCY).map(async (h) => {
+      const res = await invokeWithTimeout<BridgeResponse>(
+        'jvm_load_links',
+        { pluginPath: h.pluginPath, data: h.data, timeoutMs: linkTimeoutMs },
+        linkWaitMs,
+      );
+      return res?.ok ? normalizeNativeLinks(res.result).map((s) => ({ ...s, provider: h.plugin })) : [];
+    }));
+    return dedupeSources([...partials, ...linkResults.flat()]);
+  } finally {
+    off?.();
+  }
 }
 
 async function ensureRelevantPlugins(): Promise<InstalledPlugin[]> {
@@ -351,7 +376,10 @@ export async function nativeDirectSources(
         // emits each completed plugin immediately; loadLinks overlaps the
         // remaining search waves and publishes sources as soon as they exist.
         const termHits = await searchInstalled(selected, term, (hit) => {
-          loadTasks.push(withLoadSlot(() => loadLinksForHits([hit])).then((links) => {
+          loadTasks.push(withLoadSlot(() => loadLinksForHits([hit], (_hit, source) => {
+            termLinks.push(source);
+            publish(dedupeSources([...allLinks, ...termLinks]));
+          })).then((links) => {
             termLinks.push(...links);
             publish(dedupeSources([...allLinks, ...termLinks]));
             console.info(`[plugin-loadLinks] ${hit.plugin} -> ${links.length} flux en ${Date.now() - searchStartedAt}ms`);
