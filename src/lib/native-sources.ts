@@ -318,56 +318,56 @@ export async function nativeDirectSources(
     console.info('[plugin-search] cache 24h invalide côté loadLinks — nouvelle recherche');
   }
 
-  const firstSources = new Promise<ExtractedSource[]>((resolve) => {
-    let settled = false;
-    const publish = (sources: ExtractedSource[]) => {
-      if (!sources.length) return;
-      try { onSources?.(sources); } catch (error) { console.warn('[native-sources] onSources:', error); }
-      if (!settled) { settled = true; resolve(sources); }
-    };
-    void (async () => {
-      const allHits: NativeSearchHit[] = [];
-      const allLinks: ExtractedSource[] = [];
-      const withLoadSlot = createSemaphore(NATIVE_PLUGIN_CONCURRENCY);
-      try {
-        for (const term of terms.slice(0, 2)) {
-          const searchStartedAt = Date.now();
-          const termLinks: ExtractedSource[] = [];
-          const loadTasks: Promise<void>[] = [];
-          // Search all selected providers in one bounded native call. Android
-          // emits each completed plugin immediately; loadLinks overlaps the
-          // remaining search waves and publishes sources as soon as they exist.
-          const termHits = await searchInstalled(selected, term, (hit) => {
-            loadTasks.push(withLoadSlot(() => loadLinksForHits([hit])).then((links) => {
-              termLinks.push(...links);
-              const partial = dedupeSources([...allLinks, ...termLinks]);
-              if (partial.length) publish(partial);
-              console.info(`[plugin-loadLinks] ${hit.plugin} -> ${links.length} flux en ${Date.now() - searchStartedAt}ms`);
-            }).catch((error) => {
-              console.warn(`[plugin-loadLinks] ${hit.plugin} échec:`, error);
-            }));
-          });
-          await Promise.allSettled(loadTasks);
-          allHits.push(...termHits);
-          allLinks.push(...termLinks);
-          console.info(`[native-sources] ${selected.length} provider(s), ${termHits.length} hit(s), ${termLinks.length} flux en ${Date.now() - searchStartedAt}ms (${dedupeSources(allLinks).length} cumulés)`);
-          if (dedupeSources(allLinks).length) break;
-        }
-        if (allHits.length) writeNativeSearchCache(cacheKey, allHits);
-        const sources = dedupeSources(allLinks);
-        if (sources.length) publish(sources);
-        else if (!settled) { settled = true; resolve([]); }
-        console.log(`[native-sources] ${selected.length} provider(s) pertinents interrogés -> ${sources.length} flux directs pour « ${query.title} »`);
-      } catch (error) {
-        if (!settled) { settled = true; resolve([]); }
-        console.warn('[native-sources] cascade failed:', error);
+  let resolveFirst!: (sources: ExtractedSource[]) => void;
+  let firstSettled = false;
+  const firstSources = new Promise<ExtractedSource[]>((resolve) => { resolveFirst = resolve; });
+  const publish = (sources: ExtractedSource[]) => {
+    if (!sources.length) return;
+    try { onSources?.(sources); } catch (error) { console.warn('[native-sources] onSources:', error); }
+    if (!firstSettled) { firstSettled = true; resolveFirst(sources); }
+  };
+  const work = (async (): Promise<ExtractedSource[]> => {
+    const allHits: NativeSearchHit[] = [];
+    const allLinks: ExtractedSource[] = [];
+    const withLoadSlot = createSemaphore(NATIVE_PLUGIN_CONCURRENCY);
+    try {
+      for (const term of terms.slice(0, 2)) {
+        const searchStartedAt = Date.now();
+        const termLinks: ExtractedSource[] = [];
+        const loadTasks: Promise<void>[] = [];
+        // Search all selected providers in one bounded native call. Android
+        // emits each completed plugin immediately; loadLinks overlaps the
+        // remaining search waves and publishes sources as soon as they exist.
+        const termHits = await searchInstalled(selected, term, (hit) => {
+          loadTasks.push(withLoadSlot(() => loadLinksForHits([hit])).then((links) => {
+            termLinks.push(...links);
+            publish(dedupeSources([...allLinks, ...termLinks]));
+            console.info(`[plugin-loadLinks] ${hit.plugin} -> ${links.length} flux en ${Date.now() - searchStartedAt}ms`);
+          }).catch((error) => {
+            console.warn(`[plugin-loadLinks] ${hit.plugin} échec:`, error);
+          }));
+        });
+        await Promise.allSettled(loadTasks);
+        allHits.push(...termHits);
+        allLinks.push(...termLinks);
+        console.info(`[native-sources] ${selected.length} provider(s), ${termHits.length} hit(s), ${termLinks.length} flux en ${Date.now() - searchStartedAt}ms (${dedupeSources(allLinks).length} cumulés)`);
+        if (dedupeSources(allLinks).length) break;
       }
-    })();
-  });
-  // With a progress callback, return on the first playable result while the
-  // remaining provider tasks continue and publish incremental updates.
-  if (onSources) return firstSources;
-  return firstSources;
+      if (allHits.length) writeNativeSearchCache(cacheKey, allHits);
+      const sources = dedupeSources(allLinks);
+      if (sources.length) publish(sources);
+      else if (!firstSettled) { firstSettled = true; resolveFirst([]); }
+      console.log(`[native-sources] ${selected.length} provider(s) pertinents interrogés -> ${sources.length} flux directs pour « ${query.title} »`);
+      return sources;
+    } catch (error) {
+      if (!firstSettled) { firstSettled = true; resolveFirst([]); }
+      console.warn('[native-sources] cascade failed:', error);
+      return [];
+    }
+  })();
+  // A fast-path caller receives the first playable source immediately while
+  // the full provider cascade continues; normal callers still receive all.
+  return onSources ? Promise.race([firstSources, work]) : work;
 }
 void isDirectStream;
 
