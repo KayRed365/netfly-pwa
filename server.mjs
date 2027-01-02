@@ -1576,6 +1576,36 @@ function normImdb(s) {
   return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
+async function suggestImdbForTitle(title, year = 0, kind = null) {
+  const clean = String(title || '').trim().slice(0, 100);
+  if (!clean) return null;
+  const letter = normImdb(clean).charAt(0) || 'a';
+  try {
+    const r = await fetch(`https://v2.sg.media-imdb.com/suggestion/${encodeURIComponent(letter)}/${encodeURIComponent(clean.toLowerCase().slice(0, 60))}.json`, {
+      headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (Netfly)' },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!r.ok) return null;
+    const j = await r.json();
+    const needle = normImdb(clean);
+    const entries = (Array.isArray(j?.d) ? j.d : []).filter((e) => /^tt\d+$/.test(String(e.id || '')));
+    let best = null;
+    for (const e of entries) {
+      const candidate = normImdb(e.l || '');
+      if (!candidate || (candidate !== needle && !candidate.includes(needle) && !needle.includes(candidate))) continue;
+      const eYear = Number(e.y) || 0;
+      const yearOk = !year || !eYear || Math.abs(eYear - year) <= 1;
+      const kindOk = !kind || !e.qid || (kind === 'series' ? /TV/i.test(e.qid) : /movie/i.test(e.qid));
+      const score = (candidate === needle ? 3 : 1) + (yearOk ? 1 : 0) + (kindOk ? 1 : 0);
+      if (!best || score > best.score) best = { score, e };
+    }
+    if (!best) return null;
+    return { imdb: String(best.e.id), title: best.e.l, year: Number(best.e.y) || null, qid: best.e.qid || null };
+  } catch {
+    return null;
+  }
+}
+
 async function handleImdbSuggest(req, res) {
   const cors = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=3600' };
   if (req.method === 'OPTIONS') return send(res, 204, '', { ...cors, 'Access-Control-Allow-Methods': 'GET, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' });
@@ -1678,9 +1708,42 @@ async function handleStremioStreams(req, res) {
           if (j?.imdb_id) {
             imdb = String(j.imdb_id);
             if (j?.kind) type = j.kind === 'series' ? 'series' : 'movie';
-            if (stremioTokenCache.size >= 5000) stremioTokenCache.delete(stremioTokenCache.keys().next().value);
-            stremioTokenCache.set(token, { imdb, type, expiresAt: Date.now() + STREMIO_TOKEN_CACHE_TTL });
           }
+        }
+        // A title can exist in the catalogue while its external IMDb mapping
+        // is absent. Resolve by original/localized title + year before saying
+        // "no source"; this distinguishes a missing mapping from zero torrents.
+        if (!imdb) {
+          try {
+            const metaResponse = await fetch(`${API_UPSTREAM}/v2/title/${encodeURIComponent(token)}`, {
+              headers: API_KEY ? { 'X-API-Key': API_KEY } : {},
+              signal: AbortSignal.timeout(8_000),
+            });
+            if (metaResponse.ok) {
+              const raw = await metaResponse.json();
+              const meta = raw?.data && typeof raw.data === 'object' ? raw.data : raw;
+              const metaTitle = String(meta?.title || meta?.name || '').trim();
+              const originalTitle = String(meta?.original_title || meta?.originalTitle || '').trim();
+              const year = Number(meta?.year || meta?.release_year) || 0;
+              const metaKind = meta?.kind === 'series' || meta?.type === 'series' ? 'series' : 'movie';
+              type = metaKind;
+              const candidates = [...new Set([originalTitle, metaTitle].filter(Boolean))];
+              for (const candidate of candidates) {
+                const match = await suggestImdbForTitle(candidate, year, metaKind);
+                if (match?.imdb) {
+                  imdb = match.imdb;
+                  console.info(`[stremio] token→IMDb fallback ${token} → ${imdb} (${candidate}, ${year || 'année inconnue'})`);
+                  break;
+                }
+              }
+            }
+          } catch (fallbackError) {
+            console.warn(`[stremio] token→IMDb fallback échec : ${String(fallbackError?.message || fallbackError).slice(0, 100)}`);
+          }
+        }
+        if (imdb) {
+          if (stremioTokenCache.size >= 5000) stremioTokenCache.delete(stremioTokenCache.keys().next().value);
+          stremioTokenCache.set(token, { imdb, type, expiresAt: Date.now() + STREMIO_TOKEN_CACHE_TTL });
         }
       } catch (e) {
         console.warn(`[stremio] token→IMDb échec après ${Date.now() - lookupStartedAt}ms : ${String(e && e.message).slice(0, 90)}`);
