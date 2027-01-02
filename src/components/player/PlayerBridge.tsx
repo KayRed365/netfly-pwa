@@ -807,7 +807,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         // Le serveur loopback a déjà préparé le fichier : on l'ouvre dans
         // ExoPlayer intégré à Netfly, au lieu d'envoyer /torrents/.../stream
         // dans l'iframe HTML5 (qui renvoyait MEDIA_ERROR après la sonde 206).
-        if(isAndroidShell()){
+        if(isNativeShell()){
           setTorrentStarting(false);
           setNativeLaunched(false);
           setNativeBusy(true);
@@ -815,11 +815,11 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
           setNativeBusy(false);
           if(opened){
             setNativeLaunched(true);
-            logDiag('torrent','loopback stream ouvert dans ExoPlayer',{file:got.name||null,infoHash:got.infoHash||null});
-            console.info('[torrent] lecture Android routée vers ExoPlayer natif');
+            logDiag('torrent',isAndroidShell()?'loopback stream ouvert dans ExoPlayer':'loopback stream ouvert dans MPV',{file:got.name||null,infoHash:got.infoHash||null});
+            console.info(isAndroidShell()?'[torrent] lecture Android routée vers ExoPlayer natif':'[torrent] lecture desktop routée vers MPV natif');
             return;
           }
-          console.warn('[torrent] ExoPlayer natif indisponible — repli WebView');
+          console.warn('[torrent] lecteur natif indisponible — repli WebView');
         }
 
         setFrameSrc(buildPlayerUrl({src:got.streamUrl,title,sub:sub||(got.name?`${got.name} · Torrent`:title),kind:playerKind,t:lastT.current,titleToken:skipToken,season:skipToken?season:undefined,episode:skipToken?episode:undefined,hasNext:!!(skipToken&&hasNext&&onNextEpisode)}));
