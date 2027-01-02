@@ -219,9 +219,10 @@ async function loadLinksForHits(
   onPartial?: (hit: NativeSearchHit, source: ExtractedSource) => void,
 ): Promise<ExtractedSource[]> {
   const android = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
-  // Eight-second per-provider budget; Kotlin returns links captured before
-  // timeout, and streams each link callback before the final response.
-  const linkTimeoutMs = NATIVE_LINK_TIMEOUT_MS;
+  // Android loadLinks may first resolve a CloudStream show URL through
+  // provider.load(); allow up to 20s for that stage, while streaming the first
+  // extractor link immediately. Desktop keeps the shorter 8s budget.
+  const linkTimeoutMs = android ? 20_000 : NATIVE_LINK_TIMEOUT_MS;
   const linkWaitMs = linkTimeoutMs + 1_000;
   const partials: ExtractedSource[] = [];
   let off: (() => void) | null = null;
