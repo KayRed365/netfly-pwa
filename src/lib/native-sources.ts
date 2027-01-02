@@ -215,10 +215,9 @@ function writeNativeSearchCache(key: string, hits: NativeSearchHit[]): void {
 
 async function loadLinksForHits(hits: NativeSearchHit[]): Promise<ExtractedSource[]> {
   const android = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
-  // Android providers may need a longer first loadLinks() after DexClassLoader.
-  // Keep the eight-call batch bound, but don't discard them after the old 8s
-  // desktop budget.
-  const linkTimeoutMs = android ? NATIVE_LINK_TIMEOUT_MS : NATIVE_LINK_TIMEOUT_MS;
+  // Eight-second per-provider budget; Kotlin returns links captured before
+  // timeout, so one slow extractor cannot hold the whole source search.
+  const linkTimeoutMs = NATIVE_LINK_TIMEOUT_MS;
   const linkWaitMs = linkTimeoutMs + 1_000;
   const linkResults = await Promise.all(hits.slice(0, NATIVE_PLUGIN_CONCURRENCY).map(async (h) => {
     const res = await invokeWithTimeout<BridgeResponse>(
