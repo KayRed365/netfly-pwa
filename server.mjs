@@ -1725,7 +1725,8 @@ async function handleStremioStreams(req, res) {
               const metaTitle = String(meta?.title || meta?.name || '').trim();
               const originalTitle = String(meta?.original_title || meta?.originalTitle || '').trim();
               const year = Number(meta?.year || meta?.release_year) || 0;
-              const metaKind = meta?.kind === 'series' || meta?.type === 'series' ? 'series' : 'movie';
+              const kindHint = String(meta?.kind || meta?.type || '').toLowerCase();
+              const metaKind = /series|tv/.test(kindHint) ? 'series' : 'movie';
               type = metaKind;
               const candidates = [...new Set([originalTitle, metaTitle].filter(Boolean))];
               for (const candidate of candidates) {
