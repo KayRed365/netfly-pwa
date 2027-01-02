@@ -129,7 +129,7 @@ async function searchInstalled(
   // Rust deliberately grants Android 20s for a cold DexClassLoader/dex2oat
   // search. The old PWA hard-coded 5s and overrode that platform-safe budget,
   // silently dropping valid providers on slower phones.
-  const perPluginTimeoutMs = android ? 12_000 : 5_000;
+  const perPluginTimeoutMs = android ? 20_000 : 5_000;
   const commandWaitMs = Math.ceil(plugins.length / NATIVE_PLUGIN_CONCURRENCY) * perPluginTimeoutMs + 1_500;
   const startedAt = Date.now();
   const found: NativeSearchHit[] = [];
