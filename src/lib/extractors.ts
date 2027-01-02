@@ -45,6 +45,10 @@ export interface ExtractQuery {
   /** Obsolète (BUG 1) : plus aucun filtrage — les lecteurs hébergeurs sont
    *  TOUJOURS conservés (badge gris « Lecteur externe »). */
   embeds?: boolean;
+  /** Return native sources as soon as the first provider resolves, while the
+   *  remaining providers continue and call onSources with cumulative results. */
+  fastOnly?: boolean;
+  onSources?: (sources: ExtractedSource[]) => void;
 }
 
 const DECOY = /test-videos\.co\.uk|bigbuckbunny|big_buck_bunny/i;
@@ -314,11 +318,14 @@ export function mergeSourceLists(native: ExtractedSource[], player: ExtractedSou
 }
 
 /** Sources natives, chargées paresseusement : hors application native, []. */
-async function nativeSources(p: ExtractQuery): Promise<ExtractedSource[]> {
+async function nativeSources(p: ExtractQuery, onSources?: (sources: ExtractedSource[]) => void): Promise<ExtractedSource[]> {
   if (typeof window === 'undefined' || !(window as unknown as { __TAURI__?: unknown }).__TAURI__) return [];
   try {
     const m = await import('./native-sources');
-    return await m.nativeDirectSources({ title: p.title, originalTitle: p.originalTitle, season: p.season, episode: p.episode });
+    return await m.nativeDirectSources(
+      { title: p.title, originalTitle: p.originalTitle, season: p.season, episode: p.episode },
+      onSources,
+    );
   } catch {
     return [];
   }
@@ -328,8 +335,19 @@ export async function extractedSources(p: ExtractQuery): Promise<ExtractedSource
   if (!p.title) return [];
   const key = JSON.stringify(p);
   const hit = CACHE.get(key);
-  if (hit && Date.now() - hit.at < TTL) return hit.data;
+  if (hit && Date.now() - hit.at < TTL) {
+    p.onSources?.(hit.data);
+    return hit.data;
+  }
   try {
+    if (p.fastOnly) {
+      const native = await nativeSources(p, (sources) => {
+        if (sources.length) CACHE.set(key, { at: Date.now(), data: sources });
+        p.onSources?.(sources);
+      });
+      if (native.length) CACHE.set(key, { at: Date.now(), data: native });
+      return native;
+    }
     const [native, vod, anime] = await Promise.all([
       nativeSources(p).catch(() => [] as ExtractedSource[]),
       PLAYER_URL ? sourcesForGroup(p).catch(() => [] as ExtractedSource[]) : Promise.resolve([] as ExtractedSource[]),

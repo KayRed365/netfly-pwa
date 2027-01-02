@@ -1,5 +1,6 @@
 /**
- * Démarrage natif : télécharge les plugins .cs3 dès l'ouverture de l'EXE / APK.
+ * Démarrage natif : prépare le pont et nettoie les dépôts désactivés.
+ * Les plugins .cs3 pertinents sont installés à la demande lors d'une recherche.
  *
  * Les commandes Rust sont joignables via window.__TAURI__ (withGlobalTauri).
  * Cet objet peut être injecté après le premier rendu React : on attend donc
@@ -114,6 +115,6 @@ export async function bootstrapNativePlugins(): Promise<void> {
 
   const ready = report.installed;
   const failures = report.failures.length;
-  nlog('info', `${TAG} terminé : ${ready} source(s) prête(s), ${failures} dépôt(s) en échec`);
+  nlog('info', `${TAG} terminé : ${ready} provider(s) déjà installés, ${failures} dépôt(s) en échec ; les autres seront installés à la demande`);
   window.dispatchEvent(new CustomEvent('netfly:extensions-reconciled', { detail: { count: ready, failures } }));
 }

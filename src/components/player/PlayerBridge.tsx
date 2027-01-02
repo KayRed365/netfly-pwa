@@ -313,7 +313,8 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // Comet) ajoutés APPEND-ONLY au menu Sources — jamais de doublon d'URL, le
   // badge violet « Torrent » est déjà rendu par le menu (CHANTIER 15).
   const [stremioSources,setStremioSources]=useState<BridgeSource[]>([]);
-  const stremioAskedRef=useRef(false);
+  const [stremioPending,setStremioPending]=useState(false);
+  const stremioQueryKeyRef=useRef('');
   const list=useMemo(()=>base.map((s)=>extracted[s.url]?{...s,url:extracted[s.url].url,label:extracted[s.url].label||s.label}:s).concat(stremioSources.length?[...stremioSources]:[]),[base,extracted,stremioSources]);
   // Dernière liste rendue : les relances asynchrones (prévol BUG 4) lisent
   // toujours la liste FRAÎCHE même après un remplacement d'URL re-extraite.
@@ -344,27 +345,49 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   // l'effect vit APRÈS la déclaration de `view` (la dep array est évaluée au
   // rendu ; un placement avant la déclaration lèverait un TDZ ReferenceError).
   useEffect(()=>{
-    if(kind==='live'||stremioAskedRef.current||!titleToken||!title)return;
+    const stremioKey=`${kind}|${titleToken||''}|${title}|${season??0}x${episode??0}`;
+    if(kind==='live'||!titleToken||!title||stremioQueryKeyRef.current===stremioKey)return;
     if(view!=='player')return;
-    stremioAskedRef.current=true;
+    stremioQueryKeyRef.current=stremioKey;
+    setStremioPending(true);
     const ctrl=new AbortController();
+    let finished=false;
     (async()=>{
       const kindOuter=kind==='episode'?'series':'movie';
-      const streams=await stremioStreams({token:titleToken,kind:kindOuter,season,episode});
-      if(ctrl.signal.aborted)return;
-      if(ctrl.signal.aborted||!streams.length)return;
-      console.log(`[stremio] ${streams.length} torrent(s) ajoutés au menu Sources (${title})`);
-      setStremioSources(streams.slice(0,12).map((s:StremioTorrent)=>({
-        url:s.url,
-        label:torrentLabel(s),
-        lang:s.lang||undefined,
-        quality:s.quality||undefined,
-        addon:s.addon,
-        seeders:s.seeders,
-        infoHash:s.infoHash,
-      } as BridgeSource)));
-    })().catch(()=>{/* silencieux : les sources directes restent prioritaires */});
-    return()=>ctrl.abort();
+      try {
+        const streams=await stremioStreams({token:titleToken,kind:kindOuter,season,episode});
+        if(ctrl.signal.aborted)return;
+        if(!streams.length){
+          logDiag('stremio','aucun torrent retourné par le BFF',{title,hasToken:Boolean(titleToken),kind:kindOuter,season:season??null,episode:episode??null});
+          console.warn(`[stremio] aucun torrent retourné pour « ${title} » — vérifier le token IMDb et la réponse BFF`);
+          return;
+        }
+        console.log(`[stremio] ${streams.length} torrent(s) reçus sans troncature arbitraire (${title})`);
+        logDiag('stremio',`${streams.length} torrents reçus du BFF`,{title,kind:kindOuter,season:season??null,episode:episode??null});
+        setStremioSources(streams.map((s:StremioTorrent)=>({
+          url:s.url,
+          label:torrentLabel(s),
+          lang:s.lang||undefined,
+          quality:s.quality||undefined,
+          addon:s.addon,
+          seeders:s.seeders,
+          infoHash:s.infoHash,
+        } as BridgeSource)));
+      } catch(error) {
+        logDiag('stremio','échec de récupération des torrents',{title,error:String(error).slice(0,180)});
+        console.warn('[stremio] récupération échouée',error);
+      } finally {
+        finished=true;
+        if(!ctrl.signal.aborted)setStremioPending(false);
+      }
+    })();
+    return()=>{
+      ctrl.abort();
+      if(!finished){
+        stremioQueryKeyRef.current='';
+        setStremioPending(false);
+      }
+    };
   },[view,kind,titleToken,title,season,episode]);
   const [playerIdx,setPlayerIdx]=useState(0),playerAlive=useRef(false),[failed,setFailed]=useState(false),[cinema,setCinema]=useState(false),[nonce,setNonce]=useState(0),[realHeight,setRealHeight]=useState(0);
   // PHASE 7.1 (QA 2026-12) : sources « client-power » retirées hors app native
@@ -784,7 +807,7 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
         // Le serveur loopback a déjà préparé le fichier : on l'ouvre dans
         // ExoPlayer intégré à Netfly, au lieu d'envoyer /torrents/.../stream
         // dans l'iframe HTML5 (qui renvoyait MEDIA_ERROR après la sonde 206).
-        if(isAndroidShell()){
+        if(isNativeShell()){
           setTorrentStarting(false);
           setNativeLaunched(false);
           setNativeBusy(true);
@@ -792,11 +815,11 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
           setNativeBusy(false);
           if(opened){
             setNativeLaunched(true);
-            logDiag('torrent','loopback stream ouvert dans ExoPlayer',{file:got.name||null,infoHash:got.infoHash||null});
-            console.info('[torrent] lecture Android routée vers ExoPlayer natif');
+            logDiag('torrent',isAndroidShell()?'loopback stream ouvert dans ExoPlayer':'loopback stream ouvert dans MPV',{file:got.name||null,infoHash:got.infoHash||null});
+            console.info(isAndroidShell()?'[torrent] lecture Android routée vers ExoPlayer natif':'[torrent] lecture desktop routée vers MPV natif');
             return;
           }
-          console.warn('[torrent] ExoPlayer natif indisponible — repli WebView');
+          console.warn('[torrent] lecteur natif indisponible — repli WebView');
         }
 
         setFrameSrc(buildPlayerUrl({src:got.streamUrl,title,sub:sub||(got.name?`${got.name} · Torrent`:title),kind:playerKind,t:lastT.current,titleToken:skipToken,season:skipToken?season:undefined,episode:skipToken?episode:undefined,hasNext:!!(skipToken&&hasNext&&onNextEpisode)}));
@@ -1167,19 +1190,23 @@ export default function PlayerBridge({sources,title,sub,kind='movie',startAt=0,d
   //   fail > nativeLaunched > liveReconnecting > torrentStarting > nativeBusy
   //        > probe > extract > loading/cascade > frameWaking
   // ================================================================
-  const showFail=failed||(kind!=='live'&&!cur&&!loading&&!cascadeRunning);
+  // Ne jamais annoncer « aucune source » avant la réponse du lookup torrent BFF.
+  const showFail=(failed&&!stremioPending)||(kind!=='live'&&!cur&&!loading&&!cascadeRunning&&!stremioPending);
   const overlaySingle=showFail?null
     :nativeLaunched?(
-      <div className="pb-extract"><PlayCircle className="pb-fail-ico" strokeWidth={1.6}/><h3>Lecture dans le lecteur natif</h3><p>ExoPlayer lit « {title} » dans l'application Netfly. Les menus Sources/Audio de la PWA restent ici — fermez le lecteur natif ou cette fenêtre pour revenir au lecteur intégré.</p><div className="pb-fail-actions"><button className="glass-button" onClick={onClose}>Fermer</button></div></div>
+      <div className="pb-extract"><PlayCircle className="pb-fail-ico" strokeWidth={1.6}/><h3>Lecteur natif lancé</h3><p>{isApk?<>ExoPlayer a reçu « {title} » dans l'application Netfly.</>:<>mpv a reçu « {title} » dans sa fenêtre de lecture.</>} Le lancement est confirmé ; l'image et le décodage doivent encore être confirmés par les logs du lecteur.</p><div className="pb-fail-actions"><button className="glass-button" onClick={onClose}>Fermer</button></div></div>
     )
     :liveReconnecting?(
       <div className="pb-extract" data-testid="live-reconnecting"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Flux expiré, reconnexion en cours…</h3><p>La chaîne est relancée automatiquement avec une URL fraîche (tentative {liveReconnectsRef.current}/3).</p></div>
     )
+    :stremioPending&&!cur&&!torrentStarting&&!nativeBusy?(
+      <div className="pb-extract" data-testid="stremio-pending"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Recherche des torrents…</h3><p>Netfly interroge les catalogues torrent. L'absence de résultat ne sera annoncée qu'après leur réponse.</p></div>
+    )
     :torrentStarting&&view==='player'?(
       <div className="pb-extract" data-testid="torrent-starting"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Le moteur torrent démarre…</h3><p>Recherche des pairs et des premières pièces — cela peut prendre 20 à 30 secondes. La lecture suivra automatiquement.</p></div>
     )
-    :view==='player'&&isApk&&nativeBusy&&!nativeLaunched?(
-      <div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><p>Lancement du lecteur natif (demande explicite)…</p></div>
+    :view==='player'&&isNativeShell()&&nativeBusy&&!nativeLaunched?(
+      <div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><p>Lancement du lecteur natif…</p></div>
     )
     :view==='probe'?(
       <div className="pb-extract"><Loader2 className="h-6 w-6 animate-spin text-[var(--gold-bright)]"/><h3>Vérification du flux…</h3><p>Le flux direct est testé avant lancement ; une source muette est contournée automatiquement.</p></div>
@@ -1238,13 +1265,13 @@ ADB, exigé par la mission). */}{showFail&&<div className="pb-fail"><div classNa
   // Libellé nettoyé : le statut est porté par le badge, pas par le texte.
   const menuLabel=(s:BridgeSource,fallback:string)=>{const parts=(s.label||fallback).split('·').map(p=>p.trim()).filter(p=>p&&!/^(flux direct|flux extrait|lecteur externe|lecteur)$/i.test(p)&&!/^(\d{3,4})p$/i.test(p));return parts.join(' · ')||fallback;};
   const resLabel=(s:BridgeSource)=>{const h=heightOf(s);return h?`${h}p · `:'';};
-  const sourceMenu=menuOpen&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setMenu(false);}}/><div className="pb-srcmenu glass" role="menu" data-testid="sources-menu" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Sources</h4>{counterText&&<div className="pb-srccount" data-testid="sources-counter">{counterText}</div>}{pluginsPending>0&&<div className="pb-srcprog" data-testid="sources-progress" role="progressbar" aria-label="Recherche des plugins" aria-valuemin={0} aria-valuemax={pluginProg.pluginsTotal||pluginProg.reposTotal} aria-valuenow={pluginProg.pluginsTotal?pluginProg.pluginsQueried:pluginProg.reposDone}><div className="pb-srcprog-bar" style={{width:`${Math.round(100*(pluginProg.pluginsTotal?pluginProg.pluginsQueried:pluginProg.reposDone)/Math.max(1,pluginProg.pluginsTotal||pluginProg.reposTotal))}%`}}/></div>}{menuItemsShown.map(({s,i})=>{const direct=playable(s.url);const mkvOnly=mkvBlocked(s.url);const isMkv=isMkvSource(s.url);const isTorrent=typeof isTorrentUrl==='function'&&isTorrentUrl(s.url);return <button key={i} type="button" role="menuitem" data-testid="source-item" data-source-kind={mkvOnly||isMkv?'mkv':isTorrent?'torrent':direct?'direct':'external'} aria-disabled={mkvOnly||undefined} className={i===idx?'on':''} onMouseDown={e=>e.preventDefault()} onClick={()=>{if(mkvOnly){setMkvModal(true);}else if(isMkv&&isApk){setMenu(false);nativeAskOpen(s);}else{go(i);}}}><span>{menuLabel(s,`Source ${i+1}`)}<small>{resLabel(s)}<span className={isTorrent?'pb-badge pb-badge-torrent':direct?'pb-badge pb-badge-direct':'pb-badge pb-badge-external'} data-testid="source-badge">{mkvOnly?'MKV — utilisez l\'app native':isMkv?'MKV · lecteur natif (facultatif)':isTorrent?(isApk||isNativeShell()?'Torrent':'Torrent · app native requise'):direct?'Flux direct':'Lecteur externe'}</span></small></span>{i===idx&&<Check className="h-4 w-4" strokeWidth={2.2}/>}</button>;})}</div></>;
+  const sourceMenu=menuOpen&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setMenu(false);}}/><div className="pb-srcmenu glass" role="menu" data-testid="sources-menu" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Sources</h4>{counterText&&<div className="pb-srccount" data-testid="sources-counter">{counterText}</div>}{pluginsPending&&<div className="pb-srcprog" data-testid="sources-progress" role="progressbar" aria-label="Recherche des plugins" aria-valuemin={0} aria-valuemax={pluginProg.pluginsTotal||pluginProg.reposTotal} aria-valuenow={pluginProg.pluginsTotal?pluginProg.pluginsQueried:pluginProg.reposDone}><div className="pb-srcprog-bar" style={{width:`${Math.round(100*(pluginProg.pluginsTotal?pluginProg.pluginsQueried:pluginProg.reposDone)/Math.max(1,pluginProg.pluginsTotal||pluginProg.reposTotal))}%`}}/></div>}{menuItemsShown.map(({s,i})=>{const direct=playable(s.url);const mkvOnly=mkvBlocked(s.url);const isMkv=isMkvSource(s.url);const isTorrent=typeof isTorrentUrl==='function'&&isTorrentUrl(s.url);return <button key={i} type="button" role="menuitem" data-testid="source-item" data-source-kind={mkvOnly||isMkv?'mkv':isTorrent?'torrent':direct?'direct':'external'} aria-disabled={mkvOnly||undefined} className={i===idx?'on':''} onMouseDown={e=>e.preventDefault()} onClick={()=>{if(mkvOnly){setMkvModal(true);}else if(isMkv&&isApk){setMenu(false);nativeAskOpen(s);}else{go(i);}}}><span>{menuLabel(s,`Source ${i+1}`)}<small>{resLabel(s)}<span className={isTorrent?'pb-badge pb-badge-torrent':direct?'pb-badge pb-badge-direct':'pb-badge pb-badge-external'} data-testid="source-badge">{mkvOnly?'MKV — utilisez l\'app native':isMkv?'MKV · lecteur natif (facultatif)':isTorrent?(isApk||isNativeShell()?'Torrent':'Torrent · app native requise'):direct?'Flux direct':'Lecteur externe'}</span></small></span>{i===idx&&<Check className="h-4 w-4" strokeWidth={2.2}/>}</button>;})}</div></>;
   // CHANTIER 14 : modal MKV — format non lisible par le navigateur (H.265/AV1,
   // AC3/EAC3/DTS…), lisible par mpv (EXE) et ExoPlayer (APK).
   const mkvModalEl=mkvModal&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setMkvModal(false);}}/><div className="pb-srcmenu glass" role="dialog" aria-modal="true" aria-label="Application native requise" data-testid="mkv-modal" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Ce format nécessite l'application native</h4><p className="pb-audio-hint">Cette source est au format MKV/WebM (codecs H.265, AV1, AC3/DTS…) que le navigateur ne décode pas. L'application Netfly (Windows / Android) la lit en HD via mpv ou ExoPlayer.</p><div style={{display:'flex',gap:12,alignItems:'center',marginTop:8}}><a href={APK_URL} download data-testid="mkv-modal-apk" style={{textDecoration:'underline',color:'var(--gold-bright,#e8b64c)'}}>Obtenir l'application (APK)</a><button type="button" data-testid="mkv-modal-close" onClick={()=>setMkvModal(false)}>Fermer</button></div></div></>;
   // P0-3 : modal « Lire dans le lecteur natif ? » — DEMANDE EXPLICITE (opt-in).
   // « Continuer dans la PWA » (Annuler) = la lecture reste dans la WebView.
-  const nativeAskEl=nativeAsk&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setNativeAsk(null);}}/><div className="pb-srcmenu glass" role="dialog" aria-modal="true" aria-label="Lire dans le lecteur natif ?" data-testid="native-ask-modal" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Lire dans le lecteur natif ?</h4><p className="pb-audio-hint">Cette piste MKV/H.265 peut être lue par ExoPlayer hors de la WebView. Par défaut, la lecture reste DANS Netfly (menus Sources, Audio et sous-titres disponibles). Annuler = rester dans le lecteur intégré.</p><div style={{display:'flex',gap:12,alignItems:'center',marginTop:8,flexWrap:'wrap'}}><button type="button" className="glass-button glass-gold" data-testid="native-ask-go" onClick={nativeAskGo}>Ouvrir avec le lecteur natif</button><button type="button" data-testid="native-ask-cancel" onClick={()=>setNativeAsk(null)}>Continuer dans la PWA</button></div></div></>;
+  const nativeAskEl=nativeAsk&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setNativeAsk(null);}}/><div className="pb-srcmenu glass" role="dialog" aria-modal="true" aria-label="Lire dans le lecteur natif ?" data-testid="native-ask-modal" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Lire dans le lecteur natif ?</h4><p className="pb-audio-hint">Cette piste MKV/H.265 peut être lue hors de la WebView : ExoPlayer sur Android, mpv sur Windows. Par défaut, la lecture reste DANS Netfly (menus Sources, Audio et sous-titres disponibles).</p><div style={{display:'flex',gap:12,alignItems:'center',marginTop:8,flexWrap:'wrap'}}><button type="button" className="glass-button glass-gold" data-testid="native-ask-go" onClick={nativeAskGo}>Ouvrir avec le lecteur natif</button><button type="button" data-testid="native-ask-cancel" onClick={()=>setNativeAsk(null)}>Continuer dans la PWA</button></div></div></>;
   // Feature C : un torrent n'est PAS lisible dans un navigateur (aucun moteur
   // BitTorrent) — modal « Utilisez l'app native », jamais de saut silencieux.
   const torrentAskEl=torrentNativeAsk&&<><div className="pb-veil" aria-hidden="true" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setTorrentNativeAsk(null);}}/><div className="pb-srcmenu glass" role="dialog" aria-modal="true" aria-label="Utilisez l'app native" data-testid="torrent-native-modal" onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}><h4>Disponible dans l'app Netfly</h4><p className="pb-audio-hint">Lecture en streaming et téléchargement de « {torrentNativeAsk} » sont disponibles dans l'app Netfly.</p><div className="pb-fail-actions"><a className="glass-button glass-gold" href={APK_URL} download data-testid="torrent-native-apk">Obtenir l'app Android</a><button type="button" className="glass-button" data-testid="torrent-native-cancel" onClick={()=>setTorrentNativeAsk(null)}>Fermer</button></div></div></>;

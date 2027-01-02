@@ -444,9 +444,9 @@ function runCascade(entry: LiveCascade, opts: { title: string; season?: number; 
   };
   // Tous les dépôts activés du profil sont interrogés. La limite historique
   // de quatre masquait silencieusement les dépôts supplémentaires.
-  entry.totalRepos = repos.length;
+  entry.totalRepos = opts.repos.length;
   entry.promise = Promise.allSettled(
-    repos.map(async (repo) => {
+    opts.repos.map(async (repo) => {
       try {
         return await pluginSourcesForRepo(repo, titleNorm, opts, add, (state) => {
           entry.states[repo] = state;

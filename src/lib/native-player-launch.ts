@@ -9,8 +9,8 @@
  * WebView. Si la commande native est indisponible ou refuse, l'appelant garde
  * son repli historique (pont iframe).
  *
- * Desktop (EXE) : pas de changement — l'iframe reste le chemin par défaut, la
- * commande `play` n'existe qu'en APK.
+ * Desktop (EXE) : les torrents et médias directs sont ouverts par la
+ * commande Tauri `mpv_play` dans le MPV livré avec l'installateur.
  */
 
 type TauriWindow = Window & {
@@ -33,9 +33,9 @@ export function isAndroidShell(): boolean {
 }
 
 /**
- * Ouvre la lecture dans ExoPlayer natif. Résout `true` si l'activité est
- * démarrée, `false` dans tout autre cas (desktop, pont absent, refus) —
- * l'appelant continue alors son chemin normal sans bruit.
+ * Ouvre la lecture dans le lecteur natif : ExoPlayer sur Android,
+ * MPV sur desktop. Résout `true` si le lecteur accepte la demande ;
+ * `false` si le pont natif est absent ou refuse la lecture.
  */
 export async function launchNativePlayer(opts: {
   url: string;
@@ -44,20 +44,29 @@ export async function launchNativePlayer(opts: {
   audioUrl?: string;
   audioDelayMs?: number;
 }): Promise<boolean> {
-  if (!isAndroidShell()) return false;
   const t = tauri();
   if (!t?.core?.invoke) return false;
   try {
-    const res = await t.core.invoke<{ started?: boolean }>('plugin:netflyplayer|play', {
+    if (isAndroidShell()) {
+      const res = await t.core.invoke<{ started?: boolean }>('plugin:netflyplayer|play', {
+        url: opts.url,
+        title: opts.title ?? null,
+        subtitleUrl: opts.subtitleUrl ?? null,
+        audioUrl: opts.audioUrl ?? null,
+        audioDelayMs: opts.audioDelayMs ?? 0,
+      });
+      return Boolean(res && (res as { started?: boolean }).started !== false);
+    }
+    // Tauri desktop: use the bundled MPV engine instead of sending MKV/HEVC
+    // torrent streams into the embedded WebView video element.
+    await t.core.invoke('mpv_play', {
       url: opts.url,
-      title: opts.title ?? null,
-      subtitleUrl: opts.subtitleUrl ?? null,
       audioUrl: opts.audioUrl ?? null,
-      audioDelayMs: opts.audioDelayMs ?? 0,
+      title: opts.title ?? null,
     });
-    return Boolean(res && (res as { started?: boolean }).started !== false);
+    return true;
   } catch (error) {
-    console.warn('[native-player] lancement ExoPlayer refusé, repli pont iframe', error);
+    console.warn('[native-player] lancement du lecteur natif refusé, repli WebView', error);
     return false;
   }
 }

@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import TitleCard from '@/components/ui/title-card';
 import type { LightboxSource } from '@/components/ui/lightbox';
-import { certificationsOf, type TitleCard } from '@/lib/catalog';
+import { certificationsOf, type TitleCard as CatalogTitleCard } from '@/lib/catalog';
 import { filterForKids } from '@/lib/kids-filter';
 import { normalizeSimilar, type TitleExtra, type SeriesInfo } from '@/lib/catalog-extra';
 
@@ -237,8 +237,8 @@ export function TitleExtrasSections({ extra, onOpenImage }: { extra: TitleExtra 
  * « Contenu masqué » au clic (clics fantômes). Profil non restreint : les
  * similaires passent inchangés (filterForKids ne filtre qu'un profil restreint).
  */
-function SimilarRow({ similar }: { similar: TitleCard[] }) {
-  const [shown, setShown] = useState<TitleCard[] | null>(null);
+function SimilarRow({ similar }: { similar: CatalogTitleCard[] }) {
+  const [shown, setShown] = useState<CatalogTitleCard[] | null>(null);
   const key = similar.map((s) => s.id).join('|');
   useEffect(() => {
     let cancelled = false;

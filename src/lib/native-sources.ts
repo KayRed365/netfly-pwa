@@ -1,4 +1,5 @@
-import { nativeExtensionsAvailable, nativeExt, loadProfileRepos, type InstalledPlugin } from '@/lib/native-extensions';
+import { addPluginListener } from '@tauri-apps/api/core';
+import { nativeExtensionsAvailable, nativeExt, loadProfileRepos, setRepoEnabled, type InstalledPlugin } from '@/lib/native-extensions';
 import { dedupeSources, type ExtractedSource } from '@/lib/extractors';
 import { isDirectStream, normalizeNativeLinks as normalizePure } from '@/lib/native-sources-pure';
 
@@ -44,11 +45,24 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
 }
 
 const MAX_NATIVE_SEARCH_PLUGINS = 20;
-const MAX_NATIVE_LINKS = 8;
+const NATIVE_PLUGIN_CONCURRENCY = 8;
 const NATIVE_LINK_TIMEOUT_MS = 8_000;
 const NATIVE_LINK_WAIT_MS = 9_000;
 const NATIVE_SEARCH_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const NATIVE_SEARCH_CACHE_PREFIX = 'netfly_native_search_v1:';
+
+// Global loadLinks bound: search callbacks can arrive from many providers at
+// once, but never run more than eight native extractor calls concurrently.
+function createSemaphore(limit: number) {
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    if (active >= limit) await new Promise<void>((resolve) => waiting.push(resolve));
+    active++;
+    try { return await task(); }
+    finally { active--; waiting.shift()?.(); }
+  };
+}
 
 /** Sélection équilibrée des providers actifs FR/EN, sans lancer les 814 plugins. */
 async function selectRelevantPlugins(installed: InstalledPlugin[]): Promise<InstalledPlugin[]> {
@@ -104,42 +118,64 @@ async function invokeWithTimeout<T>(cmd: string, args: Record<string, unknown>, 
   }
 }
 
-async function searchInstalled(plugins: InstalledPlugin[], query: string, timeoutMs = 6_000): Promise<NativeSearchHit[]> {
+async function searchInstalled(
+  plugins: InstalledPlugin[],
+  query: string,
+  onHit?: (hit: NativeSearchHit) => void,
+): Promise<NativeSearchHit[]> {
   const t = tauri();
   if (!t?.event?.listen) return [];
+  const android = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
+  // Rust deliberately grants Android 20s for a cold DexClassLoader/dex2oat
+  // search. The old PWA hard-coded 5s and overrode that platform-safe budget,
+  // silently dropping valid providers on slower phones.
+  const perPluginTimeoutMs = android ? 20_000 : 5_000;
+  const commandWaitMs = Math.ceil(plugins.length / NATIVE_PLUGIN_CONCURRENCY) * perPluginTimeoutMs + 1_500;
+  const startedAt = Date.now();
   const found: NativeSearchHit[] = [];
+  const seen = new Set<string>();
   const byName = new Map(plugins.map((p) => [p.name, p]));
   let off: (() => void) | null = null;
+  const handlePayload = (raw: SearchEnvelope) => {
+    const payload = raw.data || raw;
+    const pluginName = payload.plugin || '';
+    const plugin = byName.get(pluginName) || plugins.find((p) => p.name === pluginName);
+    if (!plugin?.installedPath) return;
+    const results = payload.results || [];
+    console.info(`[plugin-search] ${plugin.name} -> ${results.length} résultat(s) en ${Date.now() - startedAt}ms`);
+    for (const r of results) {
+      const data = String(r.data || r.url || '');
+      const key = `${plugin.installedPath}|${data}`;
+      // Keep every distinct result from a provider. Limiting to its first
+      // search hit hid exact sequel matches when a provider ranked a sibling
+      // film first; the global loadLinks semaphore controls the work instead.
+      if (!data || seen.has(key)) continue;
+      seen.add(key);
+      const hit = { plugin: plugin.name, pluginPath: plugin.installedPath, data, name: String(r.name || r.title || data) };
+      found.push(hit);
+      try { onHit?.(hit); } catch (error) { console.warn(`[plugin-search] onHit ${plugin.name}:`, error); }
+    }
+  };
   try {
-    off = await t.event.listen<SearchEnvelope>('cloudstream-search-result', (e) => {
-      const payload = e.payload.data || e.payload;
-      const pluginName = payload.plugin || '';
-      const plugin = byName.get(pluginName) || plugins.find((p) => p.name === pluginName);
-      if (!plugin?.installedPath) return;
-      for (const r of payload.results || []) {
-        const data = String(r.data || r.url || '');
-        if (data) found.push({ plugin: plugin.name, pluginPath: plugin.installedPath, data, name: String(r.name || r.title || data) });
-      }
-    });
+    if (android) {
+      // Kotlin emits one namespaced plugin event per provider completion;
+      // this lets loadLinks start while the other DexClassLoader searches run.
+      const listener = await addPluginListener<SearchEnvelope>('netflyplayer', 'cloudstream-search-result', handlePayload);
+      off = () => { void listener.unregister(); };
+    } else {
+      off = await t.event.listen<SearchEnvelope>('cloudstream-search-result', (e) => handlePayload(e.payload));
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
       invoke('jvm_search_plugins', {
         plugins: plugins.map((p) => ({ pluginPath: p.installedPath, name: p.name })),
         query,
-        timeoutMs: 5_000,
+        timeoutMs: perPluginTimeoutMs,
       }),
-      new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs); }),
+      new Promise((resolve) => { timer = setTimeout(resolve, commandWaitMs); }),
     ]).catch(() => undefined).finally(() => { if (timer !== undefined) clearTimeout(timer); });
   } finally { off?.(); }
-  const seen = new Set<string>();
-  const perPlugin = new Map<string, NativeSearchHit>();
-  for (const hit of found) {
-    const key = `${hit.pluginPath}|${hit.data}`;
-    if (seen.has(key) || perPlugin.has(hit.pluginPath)) continue;
-    seen.add(key);
-    perPlugin.set(hit.pluginPath, hit);
-  }
-  return [...perPlugin.values()].slice(0, plugins.length);
+  return found;
 }
 
 function nativeSearchCacheKey(query: { title: string; originalTitle?: string; season?: number; episode?: number }, selected: InstalledPlugin[]): string {
@@ -178,66 +214,234 @@ function writeNativeSearchCache(key: string, hits: NativeSearchHit[]): void {
   try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), hits } satisfies NativeSearchCacheEntry)); } catch { /* quota / privacy mode */ }
 }
 
-async function loadLinksForHits(hits: NativeSearchHit[]): Promise<ExtractedSource[]> {
-  const linkResults = await Promise.all(hits.slice(0, MAX_NATIVE_LINKS).map(async (h) => {
-    const res = await invokeWithTimeout<BridgeResponse>(
-      'jvm_load_links',
-      { pluginPath: h.pluginPath, data: h.data, timeoutMs: NATIVE_LINK_TIMEOUT_MS },
-      NATIVE_LINK_WAIT_MS,
-    );
-    return res?.ok ? normalizeNativeLinks(res.result).map((s) => ({ ...s, provider: h.plugin })) : [];
-  }));
-  return linkResults.flat();
+async function loadLinksForHits(
+  hits: NativeSearchHit[],
+  onPartial?: (hit: NativeSearchHit, source: ExtractedSource) => void,
+): Promise<ExtractedSource[]> {
+  const android = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
+  // Some CloudStream providers resolve the show page before emitting links.
+  // Allow 25s for that provider-specific step; Android and desktop both stream
+  // each emitted link immediately, so the UI does not wait for the final list.
+  const linkTimeoutMs = 25_000;
+  const linkWaitMs = linkTimeoutMs + 1_000;
+  const partials: ExtractedSource[] = [];
+  let off: (() => void) | null = null;
+  try {
+    if (onPartial) {
+      const handlePartial = (payload: { pluginPath?: string; data?: string; source?: unknown }) => {
+        const hit = hits.find((item) => item.pluginPath === payload.pluginPath && item.data === payload.data);
+        if (!hit || !payload.source) return;
+        const source = normalizeNativeLinks([payload.source])
+          .map((item) => ({ ...item, provider: hit.plugin }))[0];
+        if (!source) return;
+        partials.push(source);
+        try { onPartial(hit, source); } catch (error) { console.warn('[plugin-loadLinks] partial callback:', error); }
+      };
+      if (android) {
+        const listener = await addPluginListener<{ pluginPath?: string; data?: string; source?: unknown }>(
+          'netflyplayer',
+          'cloudstream-load-link',
+          handlePartial,
+        );
+        off = () => { void listener.unregister(); };
+      } else {
+        const t = tauri();
+        if (t?.event?.listen) {
+          off = await t.event.listen('cloudstream-load-link', (event) => {
+            handlePartial(event.payload as { pluginPath?: string; data?: string; source?: unknown });
+          });
+        }
+      }
+    }
+    const linkResults = await Promise.all(hits.slice(0, NATIVE_PLUGIN_CONCURRENCY).map(async (h) => {
+      const res = await invokeWithTimeout<BridgeResponse>(
+        'jvm_load_links',
+        { pluginPath: h.pluginPath, data: h.data, timeoutMs: linkTimeoutMs },
+        linkWaitMs,
+      );
+      return res?.ok ? normalizeNativeLinks(res.result).map((s) => ({ ...s, provider: h.plugin })) : [];
+    }));
+    return dedupeSources([...partials, ...linkResults.flat()]);
+  } finally {
+    off?.();
+  }
 }
 
-export async function nativeDirectSources(query: { title: string; originalTitle?: string; season?: number; episode?: number }): Promise<ExtractedSource[]> {
+async function ensureRelevantPlugins(): Promise<InstalledPlugin[]> {
+  const repos = (await loadProfileRepos().catch(() => [])).filter((repo) => repo.enabled);
+  const installedBefore = (await nativeExt.installed().catch(() => [])).filter((p) => !!p.installedPath);
+  if (!repos.length) return selectRelevantPlugins(installedBefore);
+
+  // Fetch only repo metadata (cached for one hour by the native repo manager).
+  // The previous startup reconciliation downloaded all 814 .cs3 files before
+  // a title was even searched. Select the same balanced FR/EN provider set
+  // first, then install only those providers, with Rust's four-download bound.
+  const manifests = await Promise.all(repos.map(async (repo) => {
+    try {
+      const plugins = await nativeExt.listPlugins(repo.url);
+      return plugins.map((plugin) => ({ ...plugin, repoUrl: plugin.repoUrl || repo.url }));
+    } catch (error) {
+      console.warn(`[native-sources] manifeste ignoré ${repo.name}:`, error);
+      return [];
+    }
+  }));
+  const candidates = manifests.flat();
+  if (!candidates.length) return selectRelevantPlugins(installedBefore);
+
+  const selectedMeta = await selectRelevantPlugins(candidates);
+  const uniqueMeta = [...new Map(selectedMeta.map((plugin) => [plugin.name, plugin])).values()];
+  if (!uniqueMeta.length) return [];
+
+  const installedByName = new Map(installedBefore.map((plugin) => [plugin.name, plugin]));
+  const missingByRepo = new Map<string, string[]>();
+  for (const plugin of uniqueMeta) {
+    if (installedByName.has(plugin.name)) continue;
+    const repoUrl = plugin.repoUrl;
+    if (!repoUrl) continue;
+    const names = missingByRepo.get(repoUrl) || [];
+    names.push(plugin.name);
+    missingByRepo.set(repoUrl, names);
+  }
+  await Promise.all([...missingByRepo.entries()].map(async ([repoUrl, names]) => {
+    try {
+      await nativeExt.installSelected(repoUrl, names);
+    } catch (error) {
+      const reason = String(error);
+      console.warn(`[native-sources] installation ciblée échouée pour ${repoUrl}:`, reason);
+      const failedRepo = repos.find((repo) => repo.url === repoUrl);
+      if (failedRepo?.name === 'GramFlix' && /\b404\b/.test(reason)) {
+        await setRepoEnabled(failedRepo, false).catch((disableError) =>
+          console.warn('[native-sources] désactivation GramFlix après 404 impossible:', disableError)
+        );
+        console.warn('[native-sources] GramFlix désactivé automatiquement après HTTP 404 sur ses archives .cs3');
+      }
+    }
+  }));
+
+  const installedAfter = (await nativeExt.installed().catch(() => installedBefore)).filter((p) => !!p.installedPath);
+  const byName = new Map(installedAfter.map((plugin) => [plugin.name, plugin]));
+  const selected = uniqueMeta
+    .map((plugin) => byName.get(plugin.name))
+    .filter((plugin): plugin is InstalledPlugin => !!plugin?.installedPath);
+  console.info(`[native-sources] installation à la demande : ${selected.length}/${uniqueMeta.length} providers prêts (sur ${candidates.length} métadonnées, sans télécharger les autres)`);
+  return selected;
+}
+
+export async function nativeDirectSources(
+  query: { title: string; originalTitle?: string; season?: number; episode?: number },
+  onSources?: (sources: ExtractedSource[]) => void,
+): Promise<ExtractedSource[]> {
+  const overallStartedAt = Date.now();
+  let firstSourceLogged = false;
   if (!nativeExtensionsAvailable() || !query.title) return [];
-  const installed = (await nativeExt.installed().catch(() => [])).filter((p) => !!p.installedPath);
-  if (!installed.length) return [];
-  const selected = await selectRelevantPlugins(installed);
+  const selected = await ensureRelevantPlugins();
   if (!selected.length) return [];
   const terms = [query.title, query.originalTitle].filter(Boolean) as string[];
   const cacheKey = nativeSearchCacheKey(query, selected);
   const cachedHits = typeof localStorage !== 'undefined' ? readNativeSearchCache(cacheKey) : null;
 
-  // Le cache ne contient que les résultats de recherche (pages/provider data),
-  // jamais les URL finales signées : loadLinks est toujours relancé à neuf.
+  // Cache only search pages/provider data, never signed stream URLs.
   if (cachedHits?.length) {
-    const cachedLinks: ExtractedSource[] = [];
-    for (let offset = 0; offset < cachedHits.length; offset += MAX_NATIVE_LINKS) {
-      cachedLinks.push(...await loadLinksForHits(cachedHits.slice(offset, offset + MAX_NATIVE_LINKS)));
-      if (dedupeSources(cachedLinks).length >= 12) break;
-    }
-    const cachedSources = dedupeSources(cachedLinks);
-    if (cachedSources.length) {
-      console.info(`[native-sources] cache 24h : ${cachedHits.length} hit(s) -> ${cachedSources.length} flux pour « ${query.title} »`);
-      return cachedSources.slice(0, 12);
-    }
-    try { localStorage.removeItem(cacheKey); } catch { /* stockage indisponible */ }
-    console.info('[plugin-search] cache 24h invalide côté loadLinks — nouvelle recherche');
+    let resolveFirstCached!: (sources: ExtractedSource[]) => void;
+    let firstCachedSettled = false;
+    const firstCached = new Promise<ExtractedSource[]>((resolve) => { resolveFirstCached = resolve; });
+    const cachedWork = (async () => {
+      const cachedLinks: ExtractedSource[] = [];
+      for (let offset = 0; offset < cachedHits.length; offset += NATIVE_PLUGIN_CONCURRENCY) {
+        const chunk = cachedHits.slice(offset, offset + NATIVE_PLUGIN_CONCURRENCY);
+        cachedLinks.push(...await loadLinksForHits(chunk, (_hit, source) => {
+          cachedLinks.push(source);
+          const partial = dedupeSources(cachedLinks);
+          try { onSources?.(partial); } catch (error) { console.warn('[native-sources] cached onSources:', error); }
+          if (partial.length && !firstCachedSettled) {
+            firstCachedSettled = true;
+            firstSourceLogged = true;
+            console.info(`[native-sources] first source from cache in ${Date.now() - overallStartedAt}ms`);
+            resolveFirstCached(partial);
+          }
+        }));
+        const partial = dedupeSources(cachedLinks);
+        if (partial.length) {
+          try { onSources?.(partial); } catch (error) { console.warn('[native-sources] cached onSources:', error); }
+          if (!firstCachedSettled) {
+            firstCachedSettled = true;
+            if (!firstSourceLogged) console.info(`[native-sources] first source from cache in ${Date.now() - overallStartedAt}ms`);
+            firstSourceLogged = true;
+            resolveFirstCached(partial);
+          }
+        }
+      }
+      const cachedSources = dedupeSources(cachedLinks);
+      if (cachedSources.length) {
+        console.info(`[native-sources] cache 24h : ${cachedHits.length} hit(s) -> ${cachedSources.length} flux pour « ${query.title} »`);
+        if (!firstCachedSettled) { firstCachedSettled = true; resolveFirstCached(cachedSources); }
+        return cachedSources;
+      }
+      try { localStorage.removeItem(cacheKey); } catch { /* stockage indisponible */ }
+      console.info('[plugin-search] cache 24h invalide côté loadLinks — nouvelle recherche');
+      if (!firstCachedSettled) { firstCachedSettled = true; resolveFirstCached([]); }
+      return [];
+    })();
+    return onSources ? Promise.race([firstCached, cachedWork]) : cachedWork;
   }
 
-  const allHits: NativeSearchHit[] = [];
-  const allLinks: ExtractedSource[] = [];
-  for (const term of terms.slice(0, 2)) {
-    for (let offset = 0; offset < selected.length; offset += MAX_NATIVE_LINKS) {
-      const batch = selected.slice(offset, offset + MAX_NATIVE_LINKS);
-      const batchHits = await searchInstalled(batch, term);
-      if (!batchHits.length) continue;
-      allHits.push(...batchHits);
-      const links = await loadLinksForHits(batchHits);
-      allLinks.push(...links);
-      const total = dedupeSources(allLinks).length;
-      console.info(`[native-sources] lot ${Math.floor(offset / MAX_NATIVE_LINKS) + 1}/${Math.ceil(selected.length / MAX_NATIVE_LINKS)} : ${batch.length} plugin(s), ${batchHits.length} hit(s), ${links.length} flux (${total} cumulés)`);
-      if (total >= 12) break;
+  let resolveFirst!: (sources: ExtractedSource[]) => void;
+  let firstSettled = false;
+  const firstSources = new Promise<ExtractedSource[]>((resolve) => { resolveFirst = resolve; });
+  const publish = (sources: ExtractedSource[]) => {
+    if (!sources.length) return;
+    if (!firstSourceLogged) {
+      firstSourceLogged = true;
+      console.info(`[native-sources] first playable source in ${Date.now() - overallStartedAt}ms`);
     }
-    if (dedupeSources(allLinks).length >= 12) break;
-  }
-
-  if (allHits.length) writeNativeSearchCache(cacheKey, allHits);
-  const sources = dedupeSources(allLinks).slice(0, 12);
-  console.log(`[native-sources] ${selected.length} provider(s) pertinents interrogés sur ${installed.length} installés -> ${sources.length} flux directs pour « ${query.title} »`);
-  return sources;
+    try { onSources?.(sources); } catch (error) { console.warn('[native-sources] onSources:', error); }
+    if (!firstSettled) { firstSettled = true; resolveFirst(sources); }
+  };
+  const work = (async (): Promise<ExtractedSource[]> => {
+    const allHits: NativeSearchHit[] = [];
+    const allLinks: ExtractedSource[] = [];
+    const withLoadSlot = createSemaphore(NATIVE_PLUGIN_CONCURRENCY);
+    try {
+      for (const term of terms.slice(0, 2)) {
+        const searchStartedAt = Date.now();
+        const termLinks: ExtractedSource[] = [];
+        const loadTasks: Promise<void>[] = [];
+        // Search all selected providers in one bounded native call. Android
+        // emits each completed plugin immediately; loadLinks overlaps the
+        // remaining search waves and publishes sources as soon as they exist.
+        const termHits = await searchInstalled(selected, term, (hit) => {
+          loadTasks.push(withLoadSlot(() => loadLinksForHits([hit], (_hit, source) => {
+            termLinks.push(source);
+            publish(dedupeSources([...allLinks, ...termLinks]));
+          })).then((links) => {
+            termLinks.push(...links);
+            publish(dedupeSources([...allLinks, ...termLinks]));
+            console.info(`[plugin-loadLinks] ${hit.plugin} -> ${links.length} flux en ${Date.now() - searchStartedAt}ms`);
+          }).catch((error) => {
+            console.warn(`[plugin-loadLinks] ${hit.plugin} échec:`, error);
+          }));
+        });
+        await Promise.allSettled(loadTasks);
+        allHits.push(...termHits);
+        allLinks.push(...termLinks);
+        console.info(`[native-sources] ${selected.length} provider(s), ${termHits.length} hit(s), ${termLinks.length} flux en ${Date.now() - searchStartedAt}ms (${dedupeSources(allLinks).length} cumulés)`);
+        if (dedupeSources(allLinks).length) break;
+      }
+      if (allHits.length) writeNativeSearchCache(cacheKey, allHits);
+      const sources = dedupeSources(allLinks);
+      if (sources.length) publish(sources);
+      else if (!firstSettled) { firstSettled = true; resolveFirst([]); }
+      console.log(`[native-sources] ${selected.length} provider(s) pertinents interrogés -> ${sources.length} flux directs pour « ${query.title} »`);
+      return sources;
+    } catch (error) {
+      if (!firstSettled) { firstSettled = true; resolveFirst([]); }
+      console.warn('[native-sources] cascade failed:', error);
+      return [];
+    }
+  })();
+  // A fast-path caller receives the first playable source immediately while
+  // the full provider cascade continues; normal callers still receive all.
+  return onSources ? Promise.race([firstSources, work]) : work;
 }
 void isDirectStream;
 
