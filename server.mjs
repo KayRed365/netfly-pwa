@@ -1580,13 +1580,23 @@ async function suggestImdbForTitle(title, year = 0, kind = null) {
   const clean = String(title || '').trim().slice(0, 100);
   if (!clean) return null;
   const letter = normImdb(clean).charAt(0) || 'a';
+  const encoded = encodeURIComponent(clean.toLowerCase().slice(0, 60)).replace(/%20/g, '+');
+  const urls = [
+    `https://v3.sg.media-imdb.com/suggestion/x/${encoded}.json`,
+    `https://v2.sg.media-imdb.com/suggestion/${encodeURIComponent(letter)}/${encoded}.json`,
+  ];
   try {
-    const r = await fetch(`https://v2.sg.media-imdb.com/suggestion/${encodeURIComponent(letter)}/${encodeURIComponent(clean.toLowerCase().slice(0, 60))}.json`, {
-      headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (Netfly)' },
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!r.ok) return null;
-    const j = await r.json();
+    let j = null;
+    for (const url of urls) {
+      try {
+        const r = await fetch(url, {
+          headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (Netfly)' },
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (r.ok) { j = await r.json(); break; }
+      } catch { /* try the compatibility endpoint */ }
+    }
+    if (!j) return null;
     const needle = normImdb(clean);
     const entries = (Array.isArray(j?.d) ? j.d : []).filter((e) => /^tt\d+$/.test(String(e.id || '')));
     let best = null;
