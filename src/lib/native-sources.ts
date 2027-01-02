@@ -219,29 +219,39 @@ async function loadLinksForHits(
   onPartial?: (hit: NativeSearchHit, source: ExtractedSource) => void,
 ): Promise<ExtractedSource[]> {
   const android = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
-  // Android loadLinks may first resolve a CloudStream show URL through
-  // provider.load(); allow up to 20s for that stage, while streaming the first
-  // extractor link immediately. Desktop keeps the shorter 8s budget.
-  const linkTimeoutMs = android ? 20_000 : NATIVE_LINK_TIMEOUT_MS;
+  // Some CloudStream providers resolve the show page before emitting links.
+  // Allow 25s for that provider-specific step; Android and desktop both stream
+  // each emitted link immediately, so the UI does not wait for the final list.
+  const linkTimeoutMs = 25_000;
   const linkWaitMs = linkTimeoutMs + 1_000;
   const partials: ExtractedSource[] = [];
   let off: (() => void) | null = null;
   try {
-    if (android && onPartial) {
-      const listener = await addPluginListener<{ pluginPath?: string; data?: string; source?: unknown }>(
-        'netflyplayer',
-        'cloudstream-load-link',
-        (payload) => {
-          const hit = hits.find((item) => item.pluginPath === payload.pluginPath && item.data === payload.data);
-          if (!hit || !payload.source) return;
-          const source = normalizeNativeLinks([payload.source])
-            .map((item) => ({ ...item, provider: hit.plugin }))[0];
-          if (!source) return;
-          partials.push(source);
-          try { onPartial(hit, source); } catch (error) { console.warn('[plugin-loadLinks] partial callback:', error); }
-        },
-      );
-      off = () => { void listener.unregister(); };
+    if (onPartial) {
+      const handlePartial = (payload: { pluginPath?: string; data?: string; source?: unknown }) => {
+        const hit = hits.find((item) => item.pluginPath === payload.pluginPath && item.data === payload.data);
+        if (!hit || !payload.source) return;
+        const source = normalizeNativeLinks([payload.source])
+          .map((item) => ({ ...item, provider: hit.plugin }))[0];
+        if (!source) return;
+        partials.push(source);
+        try { onPartial(hit, source); } catch (error) { console.warn('[plugin-loadLinks] partial callback:', error); }
+      };
+      if (android) {
+        const listener = await addPluginListener<{ pluginPath?: string; data?: string; source?: unknown }>(
+          'netflyplayer',
+          'cloudstream-load-link',
+          handlePartial,
+        );
+        off = () => { void listener.unregister(); };
+      } else {
+        const t = tauri();
+        if (t?.event?.listen) {
+          off = await t.event.listen('cloudstream-load-link', (event) => {
+            handlePartial(event.payload as { pluginPath?: string; data?: string; source?: unknown });
+          });
+        }
+      }
     }
     const linkResults = await Promise.all(hits.slice(0, NATIVE_PLUGIN_CONCURRENCY).map(async (h) => {
       const res = await invokeWithTimeout<BridgeResponse>(
