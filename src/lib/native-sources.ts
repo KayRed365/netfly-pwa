@@ -51,6 +51,19 @@ const NATIVE_LINK_WAIT_MS = 9_000;
 const NATIVE_SEARCH_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const NATIVE_SEARCH_CACHE_PREFIX = 'netfly_native_search_v1:';
 
+// Global loadLinks bound: search callbacks can arrive from many providers at
+// once, but never run more than eight native extractor calls concurrently.
+function createSemaphore(limit: number) {
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    if (active >= limit) await new Promise<void>((resolve) => waiting.push(resolve));
+    active++;
+    try { return await task(); }
+    finally { active--; waiting.shift()?.(); }
+  };
+}
+
 /** Sélection équilibrée des providers actifs FR/EN, sans lancer les 814 plugins. */
 async function selectRelevantPlugins(installed: InstalledPlugin[]): Promise<InstalledPlugin[]> {
   const repos = await loadProfileRepos().catch(() => []);
@@ -303,6 +316,7 @@ export async function nativeDirectSources(query: { title: string; originalTitle?
 
   const allHits: NativeSearchHit[] = [];
   const allLinks: ExtractedSource[] = [];
+  const withLoadSlot = createSemaphore(NATIVE_PLUGIN_CONCURRENCY);
   for (const term of terms.slice(0, 2)) {
     for (let offset = 0; offset < selected.length; offset += NATIVE_PLUGIN_CONCURRENCY) {
       const batch = selected.slice(offset, offset + NATIVE_PLUGIN_CONCURRENCY);
@@ -312,7 +326,7 @@ export async function nativeDirectSources(query: { title: string; originalTitle?
       const batchHits = await searchInstalled(batch, term, (hit) => {
         // Start loadLinks as soon as each plugin emits its search event instead
         // of waiting for every provider in the batch to finish searching.
-        loadTasks.push(loadLinksForHits([hit]).then((links) => {
+        loadTasks.push(withLoadSlot(() => loadLinksForHits([hit])).then((links) => {
           batchLinks.push(...links);
           console.info(`[plugin-loadLinks] ${hit.plugin} -> ${links.length} flux en ${Date.now() - batchStartedAt}ms`);
         }).catch((error) => {
