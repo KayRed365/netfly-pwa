@@ -303,19 +303,31 @@ export async function nativeDirectSources(
 
   // Cache only search pages/provider data, never signed stream URLs.
   if (cachedHits?.length) {
-    const cachedLinks: ExtractedSource[] = [];
-    for (let offset = 0; offset < cachedHits.length; offset += NATIVE_PLUGIN_CONCURRENCY) {
-      cachedLinks.push(...await loadLinksForHits(cachedHits.slice(offset, offset + NATIVE_PLUGIN_CONCURRENCY)));
-      const partial = dedupeSources(cachedLinks);
-      if (partial.length) onSources?.(partial);
-    }
-    const cachedSources = dedupeSources(cachedLinks);
-    if (cachedSources.length) {
-      console.info(`[native-sources] cache 24h : ${cachedHits.length} hit(s) -> ${cachedSources.length} flux pour « ${query.title} »`);
-      return cachedSources;
-    }
-    try { localStorage.removeItem(cacheKey); } catch { /* stockage indisponible */ }
-    console.info('[plugin-search] cache 24h invalide côté loadLinks — nouvelle recherche');
+    let resolveFirstCached!: (sources: ExtractedSource[]) => void;
+    let firstCachedSettled = false;
+    const firstCached = new Promise<ExtractedSource[]>((resolve) => { resolveFirstCached = resolve; });
+    const cachedWork = (async () => {
+      const cachedLinks: ExtractedSource[] = [];
+      for (let offset = 0; offset < cachedHits.length; offset += NATIVE_PLUGIN_CONCURRENCY) {
+        cachedLinks.push(...await loadLinksForHits(cachedHits.slice(offset, offset + NATIVE_PLUGIN_CONCURRENCY)));
+        const partial = dedupeSources(cachedLinks);
+        if (partial.length) {
+          try { onSources?.(partial); } catch (error) { console.warn('[native-sources] cached onSources:', error); }
+          if (!firstCachedSettled) { firstCachedSettled = true; resolveFirstCached(partial); }
+        }
+      }
+      const cachedSources = dedupeSources(cachedLinks);
+      if (cachedSources.length) {
+        console.info(`[native-sources] cache 24h : ${cachedHits.length} hit(s) -> ${cachedSources.length} flux pour « ${query.title} »`);
+        if (!firstCachedSettled) { firstCachedSettled = true; resolveFirstCached(cachedSources); }
+        return cachedSources;
+      }
+      try { localStorage.removeItem(cacheKey); } catch { /* stockage indisponible */ }
+      console.info('[plugin-search] cache 24h invalide côté loadLinks — nouvelle recherche');
+      if (!firstCachedSettled) { firstCachedSettled = true; resolveFirstCached([]); }
+      return [];
+    })();
+    return onSources ? Promise.race([firstCached, cachedWork]) : cachedWork;
   }
 
   let resolveFirst!: (sources: ExtractedSource[]) => void;
