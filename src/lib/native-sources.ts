@@ -129,8 +129,8 @@ async function searchInstalled(
   // Rust deliberately grants Android 20s for a cold DexClassLoader/dex2oat
   // search. The old PWA hard-coded 5s and overrode that platform-safe budget,
   // silently dropping valid providers on slower phones.
-  const perPluginTimeoutMs = android ? 20_000 : 5_000;
-  const commandWaitMs = perPluginTimeoutMs + 1_500;
+  const perPluginTimeoutMs = android ? 12_000 : 5_000;
+  const commandWaitMs = Math.ceil(plugins.length / NATIVE_PLUGIN_CONCURRENCY) * perPluginTimeoutMs + 1_500;
   const startedAt = Date.now();
   const found: NativeSearchHit[] = [];
   const seen = new Set<string>();
@@ -218,7 +218,7 @@ async function loadLinksForHits(hits: NativeSearchHit[]): Promise<ExtractedSourc
   // Android providers may need a longer first loadLinks() after DexClassLoader.
   // Keep the eight-call batch bound, but don't discard them after the old 8s
   // desktop budget.
-  const linkTimeoutMs = android ? 20_000 : NATIVE_LINK_TIMEOUT_MS;
+  const linkTimeoutMs = android ? NATIVE_LINK_TIMEOUT_MS : NATIVE_LINK_TIMEOUT_MS;
   const linkWaitMs = linkTimeoutMs + 1_000;
   const linkResults = await Promise.all(hits.slice(0, NATIVE_PLUGIN_CONCURRENCY).map(async (h) => {
     const res = await invokeWithTimeout<BridgeResponse>(
@@ -318,27 +318,24 @@ export async function nativeDirectSources(query: { title: string; originalTitle?
   const allLinks: ExtractedSource[] = [];
   const withLoadSlot = createSemaphore(NATIVE_PLUGIN_CONCURRENCY);
   for (const term of terms.slice(0, 2)) {
-    for (let offset = 0; offset < selected.length; offset += NATIVE_PLUGIN_CONCURRENCY) {
-      const batch = selected.slice(offset, offset + NATIVE_PLUGIN_CONCURRENCY);
-      const batchStartedAt = Date.now();
-      const batchLinks: ExtractedSource[] = [];
-      const loadTasks: Promise<void>[] = [];
-      const batchHits = await searchInstalled(batch, term, (hit) => {
-        // Start loadLinks as soon as each plugin emits its search event instead
-        // of waiting for every provider in the batch to finish searching.
-        loadTasks.push(withLoadSlot(() => loadLinksForHits([hit])).then((links) => {
-          batchLinks.push(...links);
-          console.info(`[plugin-loadLinks] ${hit.plugin} -> ${links.length} flux en ${Date.now() - batchStartedAt}ms`);
-        }).catch((error) => {
-          console.warn(`[plugin-loadLinks] ${hit.plugin} échec:`, error);
-        }));
-      });
-      await Promise.allSettled(loadTasks);
-      if (!batchHits.length) continue;
-      allHits.push(...batchHits);
-      allLinks.push(...batchLinks);
-      console.info(`[native-sources] lot ${Math.floor(offset / NATIVE_PLUGIN_CONCURRENCY) + 1}/${Math.ceil(selected.length / NATIVE_PLUGIN_CONCURRENCY)} : ${batch.length} plugin(s), ${batchHits.length} hit(s), ${batchLinks.length} flux (${dedupeSources(allLinks).length} cumulés) en ${Date.now() - batchStartedAt}ms`);
-    }
+    const searchStartedAt = Date.now();
+    const termLinks: ExtractedSource[] = [];
+    const loadTasks: Promise<void>[] = [];
+    // Send all relevant providers in one native call. Kotlin/desktop already
+    // enforce an eight-search semaphore; Android streams each completed
+    // provider event so loadLinks overlaps the remaining search waves.
+    const termHits = await searchInstalled(selected, term, (hit) => {
+      loadTasks.push(withLoadSlot(() => loadLinksForHits([hit])).then((links) => {
+        termLinks.push(...links);
+        console.info(`[plugin-loadLinks] ${hit.plugin} -> ${links.length} flux en ${Date.now() - searchStartedAt}ms`);
+      }).catch((error) => {
+        console.warn(`[plugin-loadLinks] ${hit.plugin} échec:`, error);
+      }));
+    });
+    await Promise.allSettled(loadTasks);
+    allHits.push(...termHits);
+    allLinks.push(...termLinks);
+    console.info(`[native-sources] ${selected.length} provider(s), ${termHits.length} hit(s), ${termLinks.length} flux en ${Date.now() - searchStartedAt}ms (${dedupeSources(allLinks).length} cumulés)`);
     // The localized title is tried first. Only fall back to the original
     // title when it produced no direct links; don't double the search time.
     if (dedupeSources(allLinks).length) break;
