@@ -334,7 +334,13 @@ export async function nativeDirectSources(
     const cachedWork = (async () => {
       const cachedLinks: ExtractedSource[] = [];
       for (let offset = 0; offset < cachedHits.length; offset += NATIVE_PLUGIN_CONCURRENCY) {
-        cachedLinks.push(...await loadLinksForHits(cachedHits.slice(offset, offset + NATIVE_PLUGIN_CONCURRENCY)));
+        const chunk = cachedHits.slice(offset, offset + NATIVE_PLUGIN_CONCURRENCY);
+        cachedLinks.push(...await loadLinksForHits(chunk, (_hit, source) => {
+          cachedLinks.push(source);
+          const partial = dedupeSources(cachedLinks);
+          try { onSources?.(partial); } catch (error) { console.warn('[native-sources] cached onSources:', error); }
+          if (partial.length && !firstCachedSettled) { firstCachedSettled = true; resolveFirstCached(partial); }
+        }));
         const partial = dedupeSources(cachedLinks);
         if (partial.length) {
           try { onSources?.(partial); } catch (error) { console.warn('[native-sources] cached onSources:', error); }
