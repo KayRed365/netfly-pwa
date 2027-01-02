@@ -1760,7 +1760,10 @@ async function handleStremioStreams(req, res) {
     console.log(`[stremio] cache hit ${imdb} S${season}E${episode} → ${cachedStreams.count} torrent(s) in ${Date.now() - lookupStartedAt}ms`);
     return send(res, 200, JSON.stringify({ ...cachedStreams, cached: true }), cors);
   }
-  if (!/^tt\d{5,12}$/.test(imdb)) return send(res, 400, JSON.stringify({ ok: false, error: 'imdb introuvable (token illisible ou amont indisponible)' }), cors);
+  if (!/^tt\d{5,12}$/.test(imdb)) {
+    console.warn(`[stremio] aucun IMDb résolu pour token=${token || 'absent'} type=${type} — aucune requête addon envoyée`);
+    return send(res, 400, JSON.stringify({ ok: false, error: 'IMDb introuvable : titre non résolu, aucun addon interrogé' }), cors);
+  }
   const streamPath = type === 'movie' ? `stream/movie/${imdb}.json` : `stream/series/${imdb}:${season}:${episode}.json`;
   const addons = [
     { name: 'Torrentio', url: `https://torrentio.strem.fun/${streamPath}` },
