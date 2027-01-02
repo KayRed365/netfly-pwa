@@ -134,7 +134,6 @@ async function searchInstalled(
   const startedAt = Date.now();
   const found: NativeSearchHit[] = [];
   const seen = new Set<string>();
-  const perPlugin = new Set<string>();
   const byName = new Map(plugins.map((p) => [p.name, p]));
   let off: (() => void) | null = null;
   const handlePayload = (raw: SearchEnvelope) => {
@@ -147,9 +146,8 @@ async function searchInstalled(
     for (const r of results) {
       const data = String(r.data || r.url || '');
       const key = `${plugin.installedPath}|${data}`;
-      if (!data || seen.has(key) || perPlugin.has(plugin.installedPath)) continue;
+      if (!data || seen.has(key)) continue;
       seen.add(key);
-      perPlugin.add(plugin.installedPath);
       const hit = { plugin: plugin.name, pluginPath: plugin.installedPath, data, name: String(r.name || r.title || data) };
       found.push(hit);
       try { onHit?.(hit); } catch (error) { console.warn(`[plugin-search] onHit ${plugin.name}:`, error); }
