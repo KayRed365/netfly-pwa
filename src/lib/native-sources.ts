@@ -1,3 +1,4 @@
+import { addPluginListener } from '@tauri-apps/api/core';
 import { nativeExtensionsAvailable, nativeExt, loadProfileRepos, setRepoEnabled, type InstalledPlugin } from '@/lib/native-extensions';
 import { dedupeSources, type ExtractedSource } from '@/lib/extractors';
 import { isDirectStream, normalizeNativeLinks as normalizePure } from '@/lib/native-sources-pure';
@@ -123,25 +124,33 @@ async function searchInstalled(
   const perPlugin = new Set<string>();
   const byName = new Map(plugins.map((p) => [p.name, p]));
   let off: (() => void) | null = null;
+  const handlePayload = (raw: SearchEnvelope) => {
+    const payload = raw.data || raw;
+    const pluginName = payload.plugin || '';
+    const plugin = byName.get(pluginName) || plugins.find((p) => p.name === pluginName);
+    if (!plugin?.installedPath) return;
+    const results = payload.results || [];
+    console.info(`[plugin-search] ${plugin.name} -> ${results.length} résultat(s) en ${Date.now() - startedAt}ms`);
+    for (const r of results) {
+      const data = String(r.data || r.url || '');
+      const key = `${plugin.installedPath}|${data}`;
+      if (!data || seen.has(key) || perPlugin.has(plugin.installedPath)) continue;
+      seen.add(key);
+      perPlugin.add(plugin.installedPath);
+      const hit = { plugin: plugin.name, pluginPath: plugin.installedPath, data, name: String(r.name || r.title || data) };
+      found.push(hit);
+      try { onHit?.(hit); } catch (error) { console.warn(`[plugin-search] onHit ${plugin.name}:`, error); }
+    }
+  };
   try {
-    off = await t.event.listen<SearchEnvelope>('cloudstream-search-result', (e) => {
-      const payload = e.payload.data || e.payload;
-      const pluginName = payload.plugin || '';
-      const plugin = byName.get(pluginName) || plugins.find((p) => p.name === pluginName);
-      if (!plugin?.installedPath) return;
-      const results = payload.results || [];
-      console.info(`[plugin-search] ${plugin.name} -> ${results.length} résultat(s) en ${Date.now() - startedAt}ms`);
-      for (const r of results) {
-        const data = String(r.data || r.url || '');
-        const key = `${plugin.installedPath}|${data}`;
-        if (!data || seen.has(key) || perPlugin.has(plugin.installedPath)) continue;
-        seen.add(key);
-        perPlugin.add(plugin.installedPath);
-        const hit = { plugin: plugin.name, pluginPath: plugin.installedPath, data, name: String(r.name || r.title || data) };
-        found.push(hit);
-        try { onHit?.(hit); } catch (error) { console.warn(`[plugin-search] onHit ${plugin.name}:`, error); }
-      }
-    });
+    if (android) {
+      // Kotlin emits one namespaced plugin event per provider completion;
+      // this lets loadLinks start while the other DexClassLoader searches run.
+      const listener = await addPluginListener<SearchEnvelope>('netflyplayer', 'cloudstream-search-result', handlePayload);
+      off = () => { void listener.unregister(); };
+    } else {
+      off = await t.event.listen<SearchEnvelope>('cloudstream-search-result', (e) => handlePayload(e.payload));
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
       invoke('jvm_search_plugins', {
