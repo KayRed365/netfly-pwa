@@ -320,6 +320,8 @@ export async function nativeDirectSources(
   query: { title: string; originalTitle?: string; season?: number; episode?: number },
   onSources?: (sources: ExtractedSource[]) => void,
 ): Promise<ExtractedSource[]> {
+  const overallStartedAt = Date.now();
+  let firstSourceLogged = false;
   if (!nativeExtensionsAvailable() || !query.title) return [];
   const selected = await ensureRelevantPlugins();
   if (!selected.length) return [];
@@ -340,12 +342,22 @@ export async function nativeDirectSources(
           cachedLinks.push(source);
           const partial = dedupeSources(cachedLinks);
           try { onSources?.(partial); } catch (error) { console.warn('[native-sources] cached onSources:', error); }
-          if (partial.length && !firstCachedSettled) { firstCachedSettled = true; resolveFirstCached(partial); }
+          if (partial.length && !firstCachedSettled) {
+            firstCachedSettled = true;
+            firstSourceLogged = true;
+            console.info(`[native-sources] first source from cache in ${Date.now() - overallStartedAt}ms`);
+            resolveFirstCached(partial);
+          }
         }));
         const partial = dedupeSources(cachedLinks);
         if (partial.length) {
           try { onSources?.(partial); } catch (error) { console.warn('[native-sources] cached onSources:', error); }
-          if (!firstCachedSettled) { firstCachedSettled = true; resolveFirstCached(partial); }
+          if (!firstCachedSettled) {
+            firstCachedSettled = true;
+            if (!firstSourceLogged) console.info(`[native-sources] first source from cache in ${Date.now() - overallStartedAt}ms`);
+            firstSourceLogged = true;
+            resolveFirstCached(partial);
+          }
         }
       }
       const cachedSources = dedupeSources(cachedLinks);
@@ -367,6 +379,10 @@ export async function nativeDirectSources(
   const firstSources = new Promise<ExtractedSource[]>((resolve) => { resolveFirst = resolve; });
   const publish = (sources: ExtractedSource[]) => {
     if (!sources.length) return;
+    if (!firstSourceLogged) {
+      firstSourceLogged = true;
+      console.info(`[native-sources] first playable source in ${Date.now() - overallStartedAt}ms`);
+    }
     try { onSources?.(sources); } catch (error) { console.warn('[native-sources] onSources:', error); }
     if (!firstSettled) { firstSettled = true; resolveFirst(sources); }
   };
